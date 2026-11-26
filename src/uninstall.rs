@@ -84,9 +84,26 @@ fn close_taskbar(dir: &Path) {
     crate::shell::restore_windows_taskbar();
 }
 
-/// The taskbar add-on's files beside this exe.
+/// The add-ons' files beside this exe (taskbar, Ambience).
 fn taskbar_files(dir: &Path) -> Vec<PathBuf> {
-    ["exe", "old", "new"].iter().map(|x| dir.join(format!("nookly-taskbar.{x}"))).collect()
+    ["nookly-taskbar", "nookly-ambience"].iter().flat_map(|n| ["exe", "old", "new"].map(|x| dir.join(format!("{n}.{x}")))).collect()
+}
+
+/// Close the Ambience add-on beside this exe (wait up to 3 s).
+fn close_ambience(dir: &Path) {
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("NooklyAmbience"), None) {
+            if !h.0.is_null() && window_exe(h).is_some_and(|p| p.parent().is_some_and(|d| same_file(d, dir))) {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                for _ in 0..30 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if !IsWindow(Some(h)).as_bool() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What uninstalling would do, one step per line (also the --dry-run output).
@@ -94,7 +111,11 @@ pub fn plan(keep_data: bool) -> Vec<String> {
     let exe = exe();
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut v = vec!["close Nookly if this copy is running".to_string(), "disconnect Hermes, Claude Code and Codex".to_string()];
-    if taskbar_files(&dir).iter().any(|f| f.exists()) {
+    let files = taskbar_files(&dir);
+    if files.iter().any(|f| f.exists() && f.file_stem().is_some_and(|n| n == "nookly-ambience")) {
+        v.insert(1, "close and delete the Ambience add-on".into());
+    }
+    if files.iter().any(|f| f.exists() && f.file_stem().is_some_and(|n| n == "nookly-taskbar")) {
         v.insert(1, "close and delete the taskbar add-on (Windows' own taskbar comes back)".into());
     }
     if crate::tray::startup_points_here() {
@@ -163,6 +184,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     let dir = exe().parent().map(Path::to_path_buf).unwrap_or_default();
     close_taskbar(&dir);
+    close_ambience(&dir);
     for f in taskbar_files(&dir) {
         // (Its program may take a moment to end.)
         for _ in 0..20 {

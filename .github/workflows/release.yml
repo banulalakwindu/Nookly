@@ -79,6 +79,18 @@ jobs:
           $v = '${{ needs.check.outputs.version }}'
           Copy-Item target\release\nookly-taskbar.exe "dist\NooklyTaskbar-$v.exe"
 
+      # The Ambience add-on the same way (Settings > Ambience). Skipped
+      # while it isn't built yet.
+      - name: Ambience add-on
+        shell: pwsh
+        run: |
+          $v = '${{ needs.check.outputs.version }}'
+          if (Test-Path target\release\nookly-ambience.exe) {
+            Copy-Item target\release\nookly-ambience.exe "dist\NooklyAmbience-$v.exe"
+          } else {
+            Write-Host "nookly-ambience.exe isn't built: no Ambience add-on in this release"
+          }
+
       - name: Checksum and notes
         id: pick
         shell: pwsh
@@ -90,6 +102,11 @@ jobs:
           $t = Get-ChildItem "dist\NooklyTaskbar-*.exe" | Select-Object -First 1
           $tsha = (Get-FileHash $t.FullName -Algorithm SHA256).Hash.ToLower()
           "bar=$($t.FullName)" >> $env:GITHUB_OUTPUT
+          $a = Get-ChildItem "dist\NooklyAmbience-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($a) {
+            $asha = (Get-FileHash $a.FullName -Algorithm SHA256).Hash.ToLower()
+            "amb=$($a.FullName)" >> $env:GITHUB_OUTPUT
+          }
           # The CHANGELOG section for this version is the release notes.
           $v = '${{ needs.check.outputs.version }}'
           $lines = Get-Content CHANGELOG.md -Encoding utf8
@@ -106,6 +123,10 @@ jobs:
           $out += ""
           $out += "SHA-256 of $($t.Name) (the optional taskbar add-on, installed from inside Nookly): ``$tsha``"
           $out += ""
+          if ($a) {
+            $out += "SHA-256 of $($a.Name) (the optional Ambience add-on, installed from inside Nookly): ``$asha``"
+            $out += ""
+          }
           $out += 'Windows may say "Windows protected your PC": click More info, then Run anyway (the app is not code-signed yet).'
           Set-Content -Path notes.md -Value $out -Encoding utf8
 
@@ -125,6 +146,7 @@ jobs:
           files: |
             ${{ steps.pick.outputs.file }}
             ${{ steps.pick.outputs.bar }}
+            ${{ steps.pick.outputs.amb }}
           make_latest: true
 
       - name: Wait, then publish again
@@ -145,6 +167,7 @@ jobs:
           files: |
             ${{ steps.pick.outputs.file }}
             ${{ steps.pick.outputs.bar }}
+            ${{ steps.pick.outputs.amb }}
           make_latest: true
 
       - name: Wait longer, then publish again
@@ -162,4 +185,5 @@ jobs:
           files: |
             ${{ steps.pick.outputs.file }}
             ${{ steps.pick.outputs.bar }}
+            ${{ steps.pick.outputs.amb }}
           make_latest: true

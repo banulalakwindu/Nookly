@@ -401,11 +401,9 @@ pub struct App {
     pub deferred: Vec<Deferred>,
     /// The mascot on the Windows taskbar (Settings > Mascot > Taskbar).
     pet: Option<crate::taskbar::Pet>,
-    /// The taskbar add-on's process while it runs (Settings > Taskbar), how
-    /// often it has quit unexpectedly this session, and when to try again.
-    bar: Option<std::process::Child>,
-    bar_fails: u32,
-    bar_retry: f64,
+    /// The add-ons the notch runs (Settings > Taskbar, Settings > Ambience),
+    /// in `ADDONS` order.
+    addons: [AddOnRun; 2],
     /// The widget feed shared with the taskbar, and the module behind each
     /// of its widgets (to open its panel when the taskbar asks).
     feed: Option<crate::feed::Writer>,
@@ -422,12 +420,6 @@ pub struct App {
     surf_faces: Vec<crate::surfaces::Face>,
     /// The faces are drawn ten times a second (one of them moves).
     faces_fast: bool,
-    /// The taskbar add-on is being brought to this version.
-    bar_updating: bool,
-    /// The add-on update failed this session (it's tried at the next start).
-    bar_update_tried: bool,
-    /// The add-on is of this version (looked up once).
-    bar_ver_ok: bool,
     /// What the taskbar's layout uses: the layout, and for each feature
     /// whether a widget on it comes from there.
     bar_mods: std::cell::RefCell<(String, Vec<bool>)>,
@@ -495,9 +487,11 @@ pub fn release_single_instance() {
 pub fn shutdown() {
     APP.with(|a| {
         if let Ok(mut g) = a.try_borrow_mut() {
-            // Quitting Nookly takes its taskbar with it.
+            // Quitting Nookly takes its add-ons with it.
             if let Some(app) = g.as_mut() {
-                app.stop_bar();
+                for i in 0..ADDONS.len() {
+                    app.stop_addon(i);
+                }
             }
             std::mem::forget(g.take());
         }
@@ -705,9 +699,7 @@ impl App {
                 tip: None,
                 deferred: Vec::new(),
                 pet: None,
-                bar: None,
-                bar_fails: 0,
-                bar_retry: 0.0,
+                addons: Default::default(),
                 feed: None,
                 feed_mods: Vec::new(),
                 surf: None,
@@ -715,9 +707,6 @@ impl App {
                 surf_cache: std::collections::HashMap::new(),
                 surf_faces: Vec::new(),
                 faces_fast: false,
-                bar_updating: false,
-                bar_update_tried: false,
-                bar_ver_ok: false,
                 bar_mods: Default::default(),
                 bar_keyed: false,
                 bar_out: true,
@@ -1029,7 +1018,9 @@ impl App {
         self.update_make_room();
         self.update_mood();
         self.sync_pet();
-        self.sync_bar();
+        for i in 0..ADDONS.len() {
+            self.sync_addon(i);
+        }
         self.push_feed();
         self.push_faces();
         self.sync_fast();
@@ -1040,83 +1031,98 @@ impl App {
         self.tick_frame = !asked;
     }
 
-    // ---------------------------------------------------- taskbar add-on
+    // ------------------------------------------------------------ add-ons
 
     /// The taskbar add-on is installed (Settings > Taskbar > Download) and
     /// switched on.
     pub fn bar_wanted(&self) -> bool {
-        self.settings.extra.get("taskbar_on").is_some_and(|v| v == "1") && bar_exe().is_some() && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed)
+        self.addon_wanted(BAR)
     }
 
-    /// Start, watch or stop the taskbar add-on to match the setting. If it
-    /// quits unexpectedly the Windows taskbar comes back at once, and it's
-    /// started again after a pause (2, 4, 8 s; then it stays off until the
-    /// switch is turned off and on).
-    pub fn sync_bar(&mut self) {
-        // A test run: the taskbar on screen belongs to the real Nookly.
+    /// An add-on is installed and switched on (and this isn't a test run).
+    pub fn addon_wanted(&self, i: usize) -> bool {
+        let spec = ADDONS[i];
+        self.settings.extra.get(spec.on_key).is_some_and(|v| v == "1") && addon_exe(spec).is_some() && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Start, watch or stop an add-on to match its setting. If it quits
+    /// unexpectedly it's started again after a pause (2, 4, 8 s; then it
+    /// stays off until the switch is turned off and on); the taskbar also
+    /// brings the Windows taskbar back at once.
+    pub fn sync_addon(&mut self, i: usize) {
+        // A test run: the add-ons on screen belong to the real Nookly.
         if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let want = self.bar_wanted();
-        // Its shortcut is taken only while it's on.
-        if want != self.bar_keyed {
+        let spec = ADDONS[i];
+        let want = self.addon_wanted(i);
+        // The taskbar's shortcut is taken only while it's on.
+        if spec.taskbar && want != self.bar_keyed {
             self.bar_keyed = want;
             self.sync_hotkeys();
         }
         let t = self.t();
-        if let Some(c) = self.bar.as_mut() {
+        let run = &mut self.addons[i];
+        if let Some(c) = run.child.as_mut() {
             if let Ok(Some(_)) = c.try_wait() {
-                self.bar = None;
-                crate::shell::restore_windows_taskbar();
+                run.child = None;
+                if spec.taskbar {
+                    crate::shell::restore_windows_taskbar();
+                }
                 if want {
-                    self.bar_fails += 1;
-                    self.bar_retry = t + 2f64.powi(self.bar_fails as i32);
+                    run.fails += 1;
+                    run.retry = t + 2f64.powi(run.fails as i32);
                 }
             }
         }
-        // A taskbar already running (started before Nookly restarted, say)
-        // is kept, not started twice.
-        // An add-on from another version (Nookly updated): the matching one
-        // first (the old one keeps working until it's here).
+        // One already running (started before Nookly restarted, say) is
+        // kept, not started twice.
+        // One from another version (Nookly updated): the matching one first
+        // (the old one keeps working until it's here).
         // (The add-on writes its version when it starts; one from before
         // that, or another version, is replaced.)
-        if !self.bar_ver_ok && bar_exe().is_some() {
-            self.bar_ver_ok = crate::store::read("taskbar_version.txt").trim() == env!("CARGO_PKG_VERSION");
+        let installed = addon_exe(spec).is_some();
+        if !run.ver_ok && installed {
+            run.ver_ok = crate::store::read(spec.kind.version_file).trim() == env!("CARGO_PKG_VERSION");
         }
-        if !self.bar_ver_ok && bar_exe().is_some() && !self.bar_updating && !self.bar_update_tried && !cfg!(debug_assertions) {
-            self.bar_updating = true;
+        if !run.ver_ok && installed && !run.updating && !run.update_tried && !cfg!(debug_assertions) {
+            run.updating = true;
             if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-                crate::modules::update::get_addon(dir.join("nookly-taskbar.exe"), || {});
+                crate::modules::update::get_addon(spec.kind, dir.join(spec.kind.exe), || {});
             }
         }
-        if self.bar_updating && *crate::modules::update::ADDON.lock().unwrap() != crate::modules::update::AddOn::Busy {
-            let ok = *crate::modules::update::ADDON.lock().unwrap() == crate::modules::update::AddOn::Idle;
-            self.bar_updating = false;
-            self.bar_update_tried = true;
+        if run.updating && !spec.kind.busy() {
+            let ok = spec.kind.state() == crate::modules::update::AddOn::Idle;
+            run.updating = false;
+            run.update_tried = true;
             if ok {
                 // Recorded only once it's really here (a failed download is
                 // tried again at the next start; the old one works meanwhile).
-                self.settings.extra.insert("bar_version".into(), env!("CARGO_PKG_VERSION").into());
+                self.settings.extra.insert(spec.version_key.into(), env!("CARGO_PKG_VERSION").into());
                 self.settings.save();
-                if self.bar.is_some() || bar_window().is_some() {
+                if self.addons[i].child.is_some() || addon_window(spec).is_some() {
                     // The new one takes over.
-                    self.stop_bar();
+                    self.stop_addon(i);
                 }
             }
         }
-        let running = self.bar.is_some() || bar_window().is_some();
-        let busy = *crate::modules::update::ADDON.lock().unwrap() == crate::modules::update::AddOn::Busy;
-        if want && !running && !busy && self.bar_fails <= 3 && t >= self.bar_retry {
-            if let Some(exe) = bar_exe() {
-                self.bar = std::process::Command::new(exe).arg("--from-notch").spawn().ok();
-                self.place();
+        let run = &self.addons[i];
+        let running = run.child.is_some() || addon_window(spec).is_some();
+        if want && !running && !spec.kind.busy() && run.fails <= 3 && t >= run.retry {
+            if let Some(exe) = addon_exe(spec) {
+                self.addons[i].child = std::process::Command::new(exe).arg("--from-notch").spawn().ok();
+                if spec.taskbar {
+                    self.place();
+                }
             }
         } else if !want {
-            self.bar_fails = 0;
+            self.addons[i].fails = 0;
             if running {
-                self.stop_bar();
-                self.place();
-            } else if crate::shell::hidden_by_us() && bar_window().is_none() {
+                self.stop_addon(i);
+                if spec.taskbar {
+                    self.place();
+                }
+            } else if spec.taskbar && crate::shell::hidden_by_us() && addon_window(spec).is_none() {
                 // Left hidden by a taskbar that's gone (a crash, a restart).
                 crate::shell::restore_windows_taskbar();
             }
@@ -1125,17 +1131,23 @@ impl App {
 
     /// Close the taskbar add-on and put the Windows taskbar back.
     pub fn stop_bar(&mut self) {
-        // A test run: the taskbar on screen belongs to the real Nookly.
+        self.stop_addon(BAR);
+    }
+
+    /// Close an add-on (the taskbar also puts the Windows taskbar back).
+    pub fn stop_addon(&mut self, i: usize) {
+        // A test run: the add-ons on screen belong to the real Nookly.
         if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let child = self.bar.take();
-        if let Some(h) = bar_window() {
+        let spec = ADDONS[i];
+        let child = self.addons[i].child.take();
+        if let Some(h) = addon_window(spec) {
             unsafe {
                 let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
             for _ in 0..30 {
-                if bar_window().is_none() {
+                if addon_window(spec).is_none() {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1147,31 +1159,62 @@ impl App {
                 let _ = c.wait();
             }
         }
-        crate::shell::restore_windows_taskbar();
+        if spec.taskbar {
+            crate::shell::restore_windows_taskbar();
+        }
     }
 
-    /// Settings > Taskbar > Download taskbar. (The download itself comes
-    /// with the release flow; until then a copy built next to nookly.exe is
-    /// what counts as installed.)
-    /// Settings > Taskbar > Download taskbar: get the add-on of this
-    /// version, install it beside Nookly and switch it on.
+    /// Settings > Taskbar > Download taskbar.
     pub fn get_bar(&mut self) {
+        self.get_addon(BAR);
+    }
+
+    /// Settings > Taskbar / Ambience > Download: get the add-on of this
+    /// version, install it beside Nookly and switch it on.
+    pub fn get_addon(&mut self, i: usize) {
+        let spec = ADDONS[i];
         let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
-        crate::modules::update::get_addon(dir.join("nookly-taskbar.exe"), || {});
-        self.settings.extra.insert("taskbar_on".into(), "1".into());
-        self.settings.extra.insert("bar_version".into(), env!("CARGO_PKG_VERSION").into());
+        crate::modules::update::get_addon(spec.kind, dir.join(spec.kind.exe), || {});
+        self.settings.extra.insert(spec.on_key.into(), "1".into());
+        self.settings.extra.insert(spec.version_key.into(), env!("CARGO_PKG_VERSION").into());
     }
 
     /// Settings > Taskbar > Remove taskbar: off, Windows' taskbar back, and
     /// the add-on deleted.
     pub fn remove_bar(&mut self) {
-        self.settings.extra.insert("taskbar_on".into(), "0".into());
-        self.stop_bar();
-        if let Some(exe) = bar_exe() {
+        self.remove_addon(BAR);
+    }
+
+    /// Settings > Taskbar / Ambience > Remove: off, closed, and deleted.
+    pub fn remove_addon(&mut self, i: usize) {
+        let spec = ADDONS[i];
+        self.settings.extra.insert(spec.on_key.into(), "0".into());
+        self.stop_addon(i);
+        if let Some(exe) = addon_exe(spec) {
             let _ = std::fs::remove_file(exe);
         }
-        forget_bar_exe();
-        self.place();
+        forget_addon_exe(spec);
+        if spec.taskbar {
+            self.place();
+        }
+    }
+
+    /// Settings > Taskbar / Ambience: the master switch (it waits for the
+    /// add-on to be installed). Flipping it also forgets earlier crashes.
+    pub fn toggle_addon(&mut self, i: usize) {
+        let spec = ADDONS[i];
+        if addon_exe(spec).is_some() {
+            let on = crate::barcfg::flag(&self.settings, spec.on_key, false);
+            self.settings.extra.insert(spec.on_key.into(), if on { "0" } else { "1" }.into());
+            self.addons[i].fails = 0;
+            self.addons[i].retry = 0.0;
+        }
+    }
+
+    /// The add-on isn't running under the notch (the self-test checks it
+    /// never starts one).
+    pub fn addon_idle(&self, i: usize) -> bool {
+        self.addons[i].child.is_none()
     }
 
     /// Share every widget's value with the running taskbar (it shows the
@@ -1529,12 +1572,15 @@ impl App {
         }
     }
 
-    /// Tell the running taskbar to read the settings again.
+    /// Tell the running add-ons (taskbar, Ambience) to read the settings
+    /// again.
     pub fn bar_notify(&self) {
-        if let Some(h) = bar_window() {
-            unsafe {
-                let msg = RegisterWindowMessageW(w!("Nookly.SettingsChanged"));
-                let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
+        for spec in ADDONS {
+            if let Some(h) = addon_window(spec) {
+                unsafe {
+                    let msg = RegisterWindowMessageW(w!("Nookly.SettingsChanged"));
+                    let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
+                }
             }
         }
     }
@@ -5380,28 +5426,85 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-/// The taskbar add-on's exe, next to ours (Settings > Taskbar > Download).
-/// (Looked for once a second at most: it's asked for many times a second.)
-pub fn bar_exe() -> Option<std::path::PathBuf> {
-    let mut c = BAR_EXE.lock().unwrap();
+/// An add-on the notch downloads, runs and watches: which file, its on/off
+/// setting, the setting that records its version, its window class, and
+/// whether it's the taskbar (which hides and restores Windows' own).
+pub struct AddOnSpec {
+    pub kind: &'static crate::modules::update::AddOnKind,
+    pub on_key: &'static str,
+    pub version_key: &'static str,
+    pub class: &'static str,
+    pub taskbar: bool,
+    exe_cache: &'static ExeCache,
+}
+
+type ExeCache = std::sync::Mutex<Option<(std::time::Instant, Option<std::path::PathBuf>)>>;
+
+/// One add-on's process while it runs, how often it has quit unexpectedly
+/// this session and when to try again, and bringing it to this version
+/// (being downloaded, failed this session, already this version).
+#[derive(Default)]
+pub struct AddOnRun {
+    child: Option<std::process::Child>,
+    fails: u32,
+    retry: f64,
+    updating: bool,
+    update_tried: bool,
+    ver_ok: bool,
+}
+
+pub const BAR: usize = 0;
+pub const AMB: usize = 1;
+
+static BAR_EXE: ExeCache = std::sync::Mutex::new(None);
+static AMB_EXE: ExeCache = std::sync::Mutex::new(None);
+
+pub static BAR_SPEC: AddOnSpec = AddOnSpec { kind: &crate::modules::update::TASKBAR, on_key: "taskbar_on", version_key: "bar_version", class: "NooklyTaskbar", taskbar: true, exe_cache: &BAR_EXE };
+pub static AMB_SPEC: AddOnSpec = AddOnSpec { kind: &crate::modules::update::AMBIENCE, on_key: "ambience_on", version_key: "amb_version", class: "NooklyAmbience", taskbar: false, exe_cache: &AMB_EXE };
+
+/// The add-ons, indexed by `BAR` and `AMB`.
+pub static ADDONS: [&AddOnSpec; 2] = [&BAR_SPEC, &AMB_SPEC];
+
+/// An add-on's exe, next to ours (Settings > its tab > Download). (Looked
+/// for once a second at most: it's asked for many times a second.)
+pub fn addon_exe(spec: &AddOnSpec) -> Option<std::path::PathBuf> {
+    let mut c = spec.exe_cache.lock().unwrap();
     if let Some((at, p)) = c.as_ref() {
         if at.elapsed().as_millis() < 900 {
             return p.clone();
         }
     }
-    let p = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nookly-taskbar.exe"))).filter(|p| p.exists());
+    let p = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(spec.kind.exe))).filter(|p| p.exists());
     *c = Some((std::time::Instant::now(), p.clone()));
     p
 }
 
-static BAR_EXE: std::sync::Mutex<Option<(std::time::Instant, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(None);
-
 /// It was just installed or removed: look again now.
+pub fn forget_addon_exe(spec: &AddOnSpec) {
+    *spec.exe_cache.lock().unwrap() = None;
+}
+
+/// The taskbar add-on's exe, next to ours (Settings > Taskbar > Download).
+pub fn bar_exe() -> Option<std::path::PathBuf> {
+    addon_exe(&BAR_SPEC)
+}
+
+/// The Ambience add-on's exe, next to ours (Settings > Ambience > Download).
+pub fn amb_exe() -> Option<std::path::PathBuf> {
+    addon_exe(&AMB_SPEC)
+}
+
+/// The taskbar was just installed or removed: look again now.
 pub fn forget_bar_exe() {
-    *BAR_EXE.lock().unwrap() = None;
+    forget_addon_exe(&BAR_SPEC);
+}
+
+/// An add-on's window while it runs.
+fn addon_window(spec: &AddOnSpec) -> Option<HWND> {
+    unsafe { FindWindowW(&HSTRING::from(spec.class), PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
 }
 
 /// The running taskbar add-on's window.
 fn bar_window() -> Option<HWND> {
-    unsafe { FindWindowW(w!("NooklyTaskbar"), PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
+    addon_window(&BAR_SPEC)
 }

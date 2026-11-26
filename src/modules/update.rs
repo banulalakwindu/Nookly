@@ -197,9 +197,9 @@ pub fn download_installer(rel: &Release) -> std::result::Result<std::path::PathB
     Ok(p)
 }
 
-// ------------------------------------------------------------ taskbar add-on
+// ------------------------------------------------------------------ add-ons
 
-/// Getting the taskbar add-on: not now, downloading, or what went wrong.
+/// Getting an add-on: not now, downloading, or what went wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AddOn {
     Idle,
@@ -207,13 +207,38 @@ pub enum AddOn {
     Failed(String),
 }
 
+/// An add-on Nookly can download next to itself (the taskbar, Ambience):
+/// its release file is `<asset>-<version>.exe`, installed as `exe`, and
+/// `version_file` says which version is here.
+pub struct AddOnKind {
+    pub asset: &'static str,
+    pub exe: &'static str,
+    pub version_file: &'static str,
+    pub state: &'static std::sync::Mutex<AddOn>,
+}
+
+impl AddOnKind {
+    /// Where its download stands.
+    pub fn state(&self) -> AddOn {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn busy(&self) -> bool {
+        *self.state.lock().unwrap() == AddOn::Busy
+    }
+}
+
 pub static ADDON: std::sync::Mutex<AddOn> = std::sync::Mutex::new(AddOn::Idle);
+pub static AMBIENCE_STATE: std::sync::Mutex<AddOn> = std::sync::Mutex::new(AddOn::Idle);
+
+pub static TASKBAR: AddOnKind = AddOnKind { asset: "NooklyTaskbar", exe: "nookly-taskbar.exe", version_file: "taskbar_version.txt", state: &ADDON };
+pub static AMBIENCE: AddOnKind = AddOnKind { asset: "NooklyAmbience", exe: "nookly-ambience.exe", version_file: "ambience_version.txt", state: &AMBIENCE_STATE };
 
 /// The add-on file of this version in its release: (link, SHA-256). The
 /// API gives the file's SHA-256 (it may refuse: see `fetch_latest`), and so
 /// do the release pages.
-fn addon_asset(version: &str) -> (String, Option<String>) {
-    let name = format!("NooklyTaskbar-{version}.exe");
+fn addon_asset(kind: &AddOnKind, version: &str) -> (String, Option<String>) {
+    let name = format!("{}-{version}.exe", kind.asset);
     let sha = http::get("api.github.com", &format!("/repos/{REPO}/releases/tags/v{version}")).filter(|r| r.status == 200).and_then(|r| {
         let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
         v.get("assets")?.as_array()?.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))?.get("digest")?.as_str()?.strip_prefix("sha256:").map(|d| d.to_lowercase())
@@ -227,12 +252,12 @@ fn addon_asset(version: &str) -> (String, Option<String>) {
     (format!("https://github.com/{REPO}/releases/download/v{version}/{name}"), sha)
 }
 
-/// Download the taskbar add-on of this Nookly's version and install it
-/// next to Nookly (`dest`), in the background. It's checked: a Windows exe,
-/// and the SHA-256 GitHub publishes for it. `done` runs when it's there.
-pub fn get_addon(dest: std::path::PathBuf, done: impl FnOnce() + Send + 'static) {
+/// Download an add-on of this Nookly's version and install it next to
+/// Nookly (`dest`), in the background. It's checked: a Windows exe, and the
+/// SHA-256 GitHub publishes for it. `done` runs when it's there.
+pub fn get_addon(kind: &'static AddOnKind, dest: std::path::PathBuf, done: impl FnOnce() + Send + 'static) {
     {
-        let mut g = ADDON.lock().unwrap();
+        let mut g = kind.state.lock().unwrap();
         if *g == AddOn::Busy {
             return;
         }
@@ -241,7 +266,7 @@ pub fn get_addon(dest: std::path::PathBuf, done: impl FnOnce() + Send + 'static)
     std::thread::spawn(move || {
         let version = env!("CARGO_PKG_VERSION");
         let got = (|| -> std::result::Result<(), String> {
-            let (url, sha) = addon_asset(version);
+            let (url, sha) = addon_asset(kind, version);
             let (host, path) = split_url(&url).ok_or("bad download link")?;
             let r = http::get(&host, &path).ok_or("no connection")?;
             if r.status != 200 {
@@ -272,10 +297,10 @@ pub fn get_addon(dest: std::path::PathBuf, done: impl FnOnce() + Send + 'static)
             let _ = std::fs::remove_file(&old);
             // Which version is here (the add-on also writes it, but only
             // once it has started).
-            crate::store::write("taskbar_version.txt", version);
+            crate::store::write(kind.version_file, version);
             Ok(())
         })();
-        *ADDON.lock().unwrap() = match got {
+        *kind.state.lock().unwrap() = match got {
             Ok(()) => AddOn::Idle,
             Err(e) => AddOn::Failed(e),
         };

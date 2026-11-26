@@ -592,7 +592,7 @@ pub fn selftest() -> String {
             }
             // The Settings window: every control explains itself, every
             // section fits, and every label fits its control.
-            let views: Vec<(u8, u8)> = (0..SECTIONS.len() as u8).map(|s| (0u8, s)).chain([(1u8, 0u8)]).collect();
+            let views: Vec<(u8, u8)> = (0..SECTIONS.len() as u8).map(|s| (0u8, s)).chain([(1u8, 0u8), (2, 0)]).collect();
             for (tab, sec) in views {
                 a.sw_view(tab, sec);
                 for h in a.sw_hits() {
@@ -1010,7 +1010,7 @@ pub fn selftest() -> String {
             }
             let flips = crate::barcfg::flag(&a.settings, "taskbar_on", false) == installed;
             a.settings.extra.remove("taskbar_on");
-            let none = a.bar.is_none();
+            let none = a.addon_idle(BAR);
             out += &format!("{:<4} Taskbar tab: {} (the self-test never starts the taskbar)\n", if shows && flips && none { "OK" } else { "FAIL" }, if installed { "its switch and sections" } else { "Download button, the switch waits for the add-on" });
             if installed {
                 // Layout: moving and hiding items.
@@ -1050,6 +1050,21 @@ pub fn selftest() -> String {
                 }
                 out += &format!("{:<4} Taskbar > Other screens has its own choices\n", if !was && shown && hidden { "OK" } else { "FAIL" });
             }
+            // Ambience tab: the same as the taskbar's (a Download button
+            // without the add-on; with it, the switch turns it on and off and
+            // Remove shows), and the self-test never starts it.
+            let tab = a.sw_click_id(S_TAB_AMBIENCE) && a.swin.as_ref().is_some_and(|sw| sw.tab == 2);
+            out += &a.sw_snap("settings: ambience");
+            let installed = amb_exe().is_some();
+            let shows = a.sw_has(S_MASTER_AMBIENCE) && if installed { a.sw_has(S_AMB_REMOVE) } else { a.sw_has(S_AMB_GET) };
+            if let Some(h) = a.sw_hits().iter().find(|h| h.id == S_MASTER_AMBIENCE).copied() {
+                a.sw_click(h.rect.cx(), h.rect.cy());
+            }
+            let flips = crate::barcfg::flag(&a.settings, "ambience_on", false) == installed;
+            a.settings.extra.remove("ambience_on");
+            let none = a.addon_idle(AMB);
+            out += &format!("{:<4} Ambience tab: {} (the self-test never starts it)\n", if tab && shows && flips && none { "OK" } else { "FAIL" }, if installed { "its switch and Remove" } else { "Download button, the switch waits for the add-on" });
+            a.sw_view(0, 0);
             let ok = a.sw_click_id(S_TOUR) && a.swin.is_none() && a.onboarding == Some(0);
             a.onboarding = None;
             a.expanded = false;
