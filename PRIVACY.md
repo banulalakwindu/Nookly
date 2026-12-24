@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated: 15 November 2026. Applies to Nookly 0.5.0 and later._
+_Last updated: 24 December 2026. Applies to Nookly 0.5.0 and later._
 
 Nookly is a free, open-source app that runs on your PC. It has no
 accounts, no ads, no analytics and no telemetry. The developer receives no
@@ -24,6 +24,10 @@ Everything Nookly keeps is stored as plain text files in
 
 Nothing in these files is sent anywhere. Uninstalling Nookly asks whether
 to delete this folder too.
+
+Nookly from the Microsoft Store keeps the same files in its own app folder
+(**Settings > General > Open data folder** shows it), and Windows deletes
+them when you uninstall it.
 
 ## What Nookly reads, and only uses on your PC
 
@@ -98,6 +102,8 @@ information to them:
    The automatic checks can be turned off in the installer ("Check for
    updates automatically") or in Settings > General; **Check for updates**
    still works when you click it.
+   Nookly from the Microsoft Store doesn't do any of this: Windows updates
+   it, and the add-ons come with it.
 3. **[Open-Meteo](https://open-meteo.com)** (weather), only while you have
    the **Weather** widget switched on in Settings > Widgets: about every 30
    minutes it asks for the current weather at your place (Settings > Location),
