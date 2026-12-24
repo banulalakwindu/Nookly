@@ -57,9 +57,9 @@
   #w1 { left: 8%; top: 26%; width: 34%; height: 200px; }
   #w2 { left: 50%; top: 40%; width: 40%; height: 210px; }
   #w3 { left: 30%; top: 62%; width: 26%; height: 140px; }
-  .desk canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
-  .tray { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(10,10,16,.78); z-index: 3; }
-  .hint { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: 12.5px; color: #c9c9d6; background: rgba(12,14,28,.86); padding: 6px 12px; border-radius: 999px; white-space: nowrap; z-index: 6; pointer-events: none; }
+  .desk canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 11; }
+  .tray { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(10,10,16,.78); z-index: 10; }
+  .hint { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: 12.5px; color: #c9c9d6; background: rgba(12,14,28,.86); padding: 6px 12px; border-radius: 999px; white-space: nowrap; z-index: 12; pointer-events: none; }
   /* The controls: what falls (as many as you like) and the wind (one). Above the desk's own shadow. */
   .ctl { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 14px 22px; justify-content: center; margin-top: 22px; }
   .grp { min-width: 0; text-align: left; }
@@ -273,13 +273,21 @@
       var k = wind === "storm" ? 1.6 : 1;
       return base * (1 + k * (0.35 * Math.sin(t * 0.31) + 0.2 * Math.sin(t * 1.7 + y * 0.01)));
     }
-    // Ledges: each window's top edge (front windows first), and the bar.
+    // Which window is in front: the last one here (as the page draws them).
+    var stack = wins.slice();
+    function raise(w) { stack.splice(stack.indexOf(w), 1); stack.push(w); stack.forEach(function (o, i) { o.style.zIndex = 2 + i; }); }
+    raise(stack[stack.length - 1]);
+    // Ledges: the bar (always on top), then each window's top edge, front windows first.
     function ledges() {
-      var out = [], d = desk.getBoundingClientRect();
-      var order = wins.slice().sort(function (a, b) { return (+b.style.zIndex || 2) - (+a.style.zIndex || 2); });
-      order.forEach(function (w) { var r = w.getBoundingClientRect(); out.push({ el: w, x0: r.left - d.left, x1: r.right - d.left, y: r.top - d.top, b: r.bottom - d.top }); });
-      out.push({ el: null, x0: 0, x1: W, y: H - 40, b: H });
+      var out = [{ el: null, x0: 0, x1: W, y: H - 40, b: H }], d = desk.getBoundingClientRect();
+      for (var i = stack.length - 1; i >= 0; i--) { var w = stack[i], r = w.getBoundingClientRect(); out.push({ el: w, x0: r.left - d.left, x1: r.right - d.left, y: r.top - d.top, b: r.bottom - d.top }); }
       return out;
+    }
+    // Is this bit of an edge hidden by a nearer window, or with no room under one?
+    // (The bar's edge: where any window reaches down to it.)
+    function covered(L, l, x) {
+      for (var i = 1, n = l.el ? L.indexOf(l) : L.length; i < n; i++) { var o = L[i]; if (x >= o.x0 && x < o.x1 && o.y <= l.y && o.b > l.y - 14) return true; }
+      return false;
     }
     function pile(L) {
       var key = L.el || "bar", p = piles.get(key), n = Math.ceil((L.x1 - L.x0) / COL) + 1;
@@ -347,7 +355,7 @@
       var d = desk.getBoundingClientRect(), x = e.clientX - d.left, y = e.clientY - d.top, w = e.target.closest(".win");
       if (w) {
         var r = w.getBoundingClientRect(); drag = { el: w, dx: x - (r.left - d.left), dy: y - (r.top - d.top) };
-        wins.forEach(function (o) { o.style.zIndex = o === w ? 4 : 2; }); w.setPointerCapture(e.pointerId);
+        raise(w); w.setPointerCapture(e.pointerId);
       } else gust(x, y);
     });
     window.addEventListener("pointerup", function () { drag = null; });
@@ -382,7 +390,7 @@
         if (was && (was.x !== l.x0 || was.y !== l.y)) {
           var sp = Math.hypot(l.x0 - was.x, l.y - was.y) / Math.max(dt, 0.016);
           if (sp > 900) { for (var c = 0; c < p.h.length; c += 2) { if (p.h[c] > 1) spawn("snow", p.x0 + c * COL, p.y - p.h[c], rnd(-30, 30), 20, true); if (p.s[c] > 1) spawn("sand", p.x0 + c * COL, p.y - p.s[c], rnd(-30, 30), 10, true); } p.h.fill(0); p.s.fill(0); p.w.fill(0); }
-          rest.forEach(function (q) { if (q.rest === p) { if (sp > 900) { q.rest = null; q.vy = -60; q.life = 0.5; } } });
+          rest.forEach(function (q) { if (q.rest === p) { if (sp > 900) { q.rest = null; q.vy = -rnd(10, 160); q.vx = rnd(-40, 40); q.life = rnd(0.1, 0.6); } } });
         }
         p.x0 = l.x0; p.y = l.y; seen.set(l.el, { x: l.x0, y: l.y });
       });
@@ -401,12 +409,12 @@
       });
       for (var i = parts.length - 1; i >= 0; i--) {
         var q = parts[i];
-        if (q.rest) { q.x = q.rest.x0 + q.off; q.y = q.rest.y - 1; q.life -= dt; if (q.life <= 0 || (Math.abs(air(q.y)) > 120 && Math.random() < dt * 0.3)) { q.rest = null; q.vy = -40; q.vx = air(q.y) * 0.6; q.life = 0.5; } continue; }
+        if (q.rest) { var u = q.rest, uc = Math.max(0, Math.min(u.h.length - 1, Math.round(q.off / COL))); q.x = u.x0 + q.off; q.y = u.y - u.h[uc] - u.s[uc] - q.s * 0.28; q.life -= dt; if (q.life <= 0 || (Math.abs(air(q.y)) > 120 && Math.random() < dt * 0.3)) { q.rest = null; q.vy = -40; q.vx = air(q.y) * 0.6; q.life = 0.5; } continue; }
         // Water runs down the window's side, and drips off its bottom.
         if (q.side) {
           var sl = L.filter(function (l) { return l.el === q.side.b; })[0];
           if (sl && L.slice(0, L.indexOf(sl)).some(function (l) { return l.el && q.x > l.x0 && q.x < l.x1 && q.y > l.y && q.y < l.b; })) { parts.splice(i, 1); continue; }
-          if (sl && q.y < sl.b - 6) { q.x = q.side.right ? sl.x1 + 1 : sl.x0 - 1; q.y += (50 + 40 * Math.sin(q.ph + q.y * 0.05)) * dt; q.life = 0.5; continue; }
+          if (sl && q.y < sl.b - 6) { q.x = q.side.right ? sl.x1 + 1 : sl.x0 - 1; q.y = Math.max(q.y, sl.y + 14) + (50 + 40 * Math.sin(q.ph + q.y * 0.05)) * dt; q.life = 0.5; continue; }
           q.side = null; q.vy = 20;
         }
         var px = q.x, py = q.y, a = air(py), hv;
@@ -431,7 +439,7 @@
         if (q.y > py) for (var j = 0; j < L.length; j++) {
           var l = L[j]; if (q.x < l.x0 || q.x >= l.x1) continue;
           var p = pile(l), c = Math.round((q.x - p.x0) / COL), surf = l.y - (c >= 0 && c < p.h.length ? p.h[c] + p.s[c] + p.w[c] : 0);
-          if (py <= surf && q.y >= surf) { hit = { l: l, p: p, top: surf }; break; }
+          if (py <= surf && q.y >= surf && !covered(L, l, q.x)) { hit = { l: l, p: p, top: surf }; break; }
         }
         if (hit) {
           var P = hit.p, cc = Math.round((q.x - P.x0) / COL);
@@ -454,6 +462,7 @@
       // Moving along an edge pushes what lies there ahead, and off the end.
       if (ptr) {
         if (!drag) L.forEach(function (l) {
+          if (covered(L, l, ptr.x)) return;
           if (ptr.y < l.y - 24 || ptr.y > l.y + 6 || Math.abs(ptr.vx) < 15) return;
           var p = pile(l), n = p.h.length, dir = ptr.vx > 0 ? 1 : -1, v = Math.min(900, Math.abs(ptr.vx));
           var a = Math.min(ptr.px, ptr.x) - 10, b = Math.max(ptr.px, ptr.x) + 10;
@@ -477,28 +486,38 @@
         ptr.px = ptr.x; ptr.vx *= Math.exp(-10 * dt); ptr.vy *= Math.exp(-10 * dt);
       }
     }
+    // Is there a window behind this water on a side? Then it isn't drawn across it.
+    function over(L, q) { return L.some(function (o) { return o.el !== q.side.b && q.x >= o.x0 && q.x < o.x1 && q.y >= o.y && q.y - 11 < o.b; }); }
+    function one(q) {
+      if (q.k === "snow") { g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(q.x, q.y, q.s / 2, 0, 6.283); g.fill(); }
+      else if (q.k === "sand") { g.fillStyle = "#dcc08a"; g.fillRect(q.x, q.y, q.s, q.s); }
+      else if (q.k === "rain") { var v = Math.hypot(q.vx, q.vy), len = Math.max(8, v * 0.03); g.strokeStyle = "rgba(205,225,248,.6)"; g.lineWidth = q.s; g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(q.x - q.vx / v * len, q.y - q.vy / v * len); g.stroke(); }
+      else if (q.side) { g.strokeStyle = "rgba(215,232,250,.6)"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath(); g.moveTo(q.x, q.y - 9); g.lineTo(q.x, q.y); g.stroke(); }
+      else if (q.k === "spray" || q.k === "drip") { g.fillStyle = "rgba(215,232,250,.85)"; g.beginPath(); g.arc(q.x, q.y, q.s * 0.7, 0, 6.283); g.fill(); }
+      else { g.save(); g.translate(q.x, q.y); g.rotate(q.rot); g.fillStyle = q.k === "petal" ? "#ffcfdd" : LEAF[q.hue]; g.beginPath(); g.ellipse(0, 0, q.s * (q.k === "petal" ? 0.32 : 0.28), q.s * 0.5, 0, 0, 6.283); g.fill(); if (q.k === "leaf") { g.strokeStyle = "rgba(0,0,0,.25)"; g.lineWidth = 1; g.beginPath(); g.moveTo(0, -q.s * 0.45); g.lineTo(0, q.s * 0.5); g.stroke(); } g.restore(); }
+    }
+    // Nothing is drawn over a window (as Ambience does it): what falls passes
+    // behind them all, and what has settled on one is hidden by nearer ones.
     function draw() {
       g.clearRect(0, 0, W, H);
       var L = ledges();
-      // Settled: sand, snow, then water on top.
-      L.forEach(function (l) {
+      parts.forEach(function (q) { if (!q.rest && !q.side) one(q); });
+      for (var i = L.length - 1; i >= 0; i--) {
+        var l = L[i];
+        // Settled: sand, snow, then water on top.
         var p = pile(l);
         for (var c = 0; c < p.h.length; c++) {
-          var x = p.x0 + c * COL; if (x < l.x0 || x >= l.x1) continue;
+          var x = p.x0 + c * COL; if (x < l.x0 || x >= l.x1 || covered(L, l, x)) continue;
           var s = p.s[c], h = p.h[c], w = p.w[c] > 0.15 ? 2 + p.w[c] * 0.6 : 0, y = l.y;
           if (s >= 0.5) { g.fillStyle = p.w[c] > 0.15 ? "#a88a58" : "#d9bc85"; g.fillRect(x, y - s, COL + 0.7, s); }
           if (h >= 0.5) { g.fillStyle = "rgba(245,247,252,.95)"; g.fillRect(x, y - s - h, COL, h); }
           if (w) { var e = p.ends ? Math.min(c, p.h.length - 1 - c) * COL : 99, drop = e < 7 ? 7 - Math.sqrt(49 - (7 - e) * (7 - e)) : 0; w += 0.6 * Math.sin(x * 0.09 - t * 5); g.fillStyle = "rgba(205,225,248,.32)"; g.fillRect(x, y - s - h - w + drop, COL, w); g.fillStyle = "rgba(235,245,255,.75)"; g.fillRect(x, y - s - h - w + drop, COL, 1); }
         }
-      });
-      parts.forEach(function (q) {
-        if (q.k === "snow") { g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(q.x, q.y, q.s / 2, 0, 6.283); g.fill(); }
-        else if (q.k === "sand") { g.fillStyle = "#dcc08a"; g.fillRect(q.x, q.y, q.s, q.s); }
-        else if (q.k === "rain") { var v = Math.hypot(q.vx, q.vy), len = Math.max(8, v * 0.03); g.strokeStyle = "rgba(205,225,248,.6)"; g.lineWidth = q.s; g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(q.x - q.vx / v * len, q.y - q.vy / v * len); g.stroke(); }
-        else if (q.side) { g.strokeStyle = "rgba(215,232,250,.6)"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath(); g.moveTo(q.x, q.y - 9); g.lineTo(q.x, q.y); g.stroke(); }
-        else if (q.k === "spray" || q.k === "drip") { g.fillStyle = "rgba(215,232,250,.85)"; g.beginPath(); g.arc(q.x, q.y, q.s * 0.7, 0, 6.283); g.fill(); }
-        else { g.save(); g.translate(q.x, q.y); g.rotate(q.rot); g.fillStyle = q.k === "petal" ? "#ffcfdd" : LEAF[q.hue]; g.beginPath(); g.ellipse(0, 0, q.s * (q.k === "petal" ? 0.32 : 0.28), q.s * 0.5, 0, 0, 6.283); g.fill(); if (q.k === "leaf") { g.strokeStyle = "rgba(0,0,0,.25)"; g.lineWidth = 1; g.beginPath(); g.moveTo(0, -q.s * 0.45); g.lineTo(0, q.s * 0.5); g.stroke(); } g.restore(); }
-      });
+        parts.forEach(function (q) { if (q.rest === p ? !covered(L, l, q.x) : q.side && q.side.p === p && !over(L, q)) one(q); });
+        g.globalCompositeOperation = "destination-out"; g.fillStyle = "#000"; g.beginPath();
+        if (l.el && g.roundRect) g.roundRect(l.x0, l.y, l.x1 - l.x0, l.b - l.y, 10); else g.rect(l.x0, l.y, l.x1 - l.x0, l.b - l.y);
+        g.fill(); g.globalCompositeOperation = "source-over";
+      }
     }
     var running = false, prev = 0;
     function frame(ts) {
