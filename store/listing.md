@@ -2,7 +2,8 @@
 
 What goes in Partner Center, field by field.
 
-**Name:** Nookly
+**Name:** Nookly Notch ("Nookly" was taken)
+**Store page:** https://apps.microsoft.com/detail/9P2F8T5G3KW2
 **Category:** Personalization (second: Productivity)
 **Price:** Free, all markets
 **Website:** https://banulalakwindu.github.io/Nookly/

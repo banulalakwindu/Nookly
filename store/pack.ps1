@@ -1,13 +1,14 @@
 # The Microsoft Store package: the same exes as a normal release, with the
 # add-ons inside (switched off), in an .msix that Partner Center signs.
 #   .\build.ps1 -SkipInstaller -NoSelfTest     (first: the exes)
-#   .\store\pack.ps1 -Name <Name> -Publisher <CN=...> -PublisherName <name>
-# The three values are in Partner Center > Product identity. Without them
-# it's a package for trying on this PC (Developer Mode on):
+#   .\store\pack.ps1
+# Name, Publisher and PublisherName are from Partner Center > Product
+# identity. To try it on a PC with Developer Mode on (remove it before
+# installing the Store's own):
 #   .\store\pack.ps1 -Layout ; Add-AppxPackage -Register target\store\AppxManifest.xml
 param(
-    [string]$Name = 'NooklyDev',
-    [string]$Publisher = 'CN=NooklyDev',
+    [string]$Name = 'BanulaLakwindu.NooklyNotch',
+    [string]$Publisher = 'CN=DCC8A024-3D03-458D-A785-20A2A4918644',
     [string]$PublisherName = 'Banula Lakwindu',
     [string]$Exes = "$PSScriptRoot\..\target\release",
     [string]$Out = "$PSScriptRoot\..\target\store",
