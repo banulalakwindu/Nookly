@@ -72,6 +72,14 @@ no marketing text in them.
 | 9-settings.png | Every setting in one place |
 | 10-ambience.png | Optional Ambience (beta): snow, rain, petals, leaves or sand that settle on your windows |
 
+## Logos (store/logos, drawn by store/logos.py)
+
+| File | Slot |
+|---|---|
+| poster-1440x2160.png | 9:16 Poster art |
+| box-1080.png | 1:1 Box art |
+| tile-300.png | 1:1 App tile icon |
+
 ## Why it needs runFullTrust (asked in the submission)
 
 Nookly is a Win32 desktop app written in Rust. It draws its own always-on-top window at the edge of the screen and uses desktop APIs that need full trust: media sessions, the audio mixer, global shortcuts, window positions and the notification area.
