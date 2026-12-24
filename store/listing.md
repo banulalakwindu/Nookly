@@ -4,7 +4,7 @@ What goes in Partner Center, field by field.
 
 **Name:** Nookly Notch ("Nookly" was taken)
 **Store page:** https://apps.microsoft.com/detail/9P2F8T5G3KW2
-**Category:** Personalization (second: Productivity)
+**Category:** Productivity (second: Utilities + tools). Personalization only offers wallpapers, themes and the like.
 **Price:** Free, all markets
 **Website:** https://banulalakwindu.github.io/Nookly/
 **Support:** https://github.com/banulalakwindu/Nookly/issues
@@ -68,7 +68,7 @@ no marketing text in them.
 | 5-health.png | Screen time, eye breaks and stand-up reminders |
 | 6-glass.png | Liquid Glass |
 | 7-themes.png | Ten themes, or your own colours |
-| 8-taskbar-more.png | The optional taskbar, in the notch's shape |
+| 8-taskbar-more.png | The optional taskbar, in the shape of the notch |
 | 9-settings.png | Every setting in one place |
 
 ## Why it needs runFullTrust (asked in the submission)
