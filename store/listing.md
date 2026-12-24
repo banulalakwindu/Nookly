@@ -70,6 +70,7 @@ no marketing text in them.
 | 7-themes.png | Ten themes, or your own colours |
 | 8-taskbar-more.png | The optional taskbar, in the shape of the notch |
 | 9-settings.png | Every setting in one place |
+| 10-ambience.png | Optional Ambience (beta): snow, rain, petals, leaves or sand that settle on your windows |
 
 ## Why it needs runFullTrust (asked in the submission)
 
