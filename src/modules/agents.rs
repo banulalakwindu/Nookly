@@ -186,9 +186,14 @@ fn home() -> PathBuf {
     std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default()
 }
 
+/// The exe the hooks start (the Store's Nookly by its alias).
+fn hook_exe() -> Option<PathBuf> {
+    crate::packaged::alias().or_else(|| std::env::current_exe().ok())
+}
+
 /// The command the hooks run (forward slashes work in bash and cmd alike).
 pub fn hook_command(agent: &str) -> String {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "nookly.exe".into());
+    let exe = hook_exe().map(|p| p.display().to_string()).unwrap_or_else(|| "nookly.exe".into());
     format!("\"{}\" --agent-event {agent}", exe.replace('\\', "/"))
 }
 
@@ -310,7 +315,7 @@ pub fn codex_connect(on: bool) -> std::result::Result<(), String> {
     let mut lines: Vec<&str> = text.lines().enumerate().filter(|(i, l)| !drop.contains(i) && l.trim() != CODEX_NOTE).map(|(_, l)| l).collect();
     let line;
     if on {
-        let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_default();
+        let exe = hook_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_default();
         line = format!("notify = [\"{exe}\", \"--agent-event\", \"codex\"]");
         lines.insert(0, &line);
         lines.insert(0, CODEX_NOTE);

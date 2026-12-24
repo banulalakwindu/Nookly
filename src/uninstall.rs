@@ -160,6 +160,9 @@ pub fn ask_spec(keep: bool) -> crate::dialog::Spec {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    if crate::packaged::is() {
+        return run_packaged();
+    }
     let quiet = args.iter().any(|a| a == "--quiet");
     let dry = args.iter().any(|a| a == "--dry-run");
     let mut keep = args.iter().any(|a| a == "--keep-data");
@@ -240,6 +243,27 @@ pub fn run(args: &[String]) -> i32 {
     let _ = std::process::Command::new("cmd.exe").raw_arg(format!("/c {script}")).current_dir(&tmp).creation_flags(CREATE_NO_WINDOW).spawn();
     if !quiet {
         tell(theme, "Nookly was removed", "Thanks for trying it. You can always get it again from its GitHub page.");
+    }
+    0
+}
+
+/// The Store's Nookly: Windows removes it, with its data. Here only what
+/// Windows doesn't know about is undone, then its Settings page opens.
+fn run_packaged() -> i32 {
+    let theme = crate::dialog::theme(&crate::store::Settings::load());
+    let mut spec = ask_spec(true);
+    spec.body = "Windows removes Nookly, and its settings and data with it. This closes Nookly, disconnects Hermes, Claude Code and Codex, and opens Windows' list of apps: choose Nookly there, then Uninstall.".into();
+    spec.buttons[1].0 = "Continue".into();
+    if crate::dialog::show(spec, theme).0 != 11 {
+        return 1;
+    }
+    close_running();
+    let dir = exe().parent().map(Path::to_path_buf).unwrap_or_default();
+    close_taskbar(&dir);
+    close_ambience(&dir);
+    crate::modules::agents::disconnect_all();
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("ms-settings:appsfeatures"), None, None, SW_SHOWNORMAL);
     }
     0
 }

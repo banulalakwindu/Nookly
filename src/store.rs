@@ -19,10 +19,19 @@ fn find_dir() -> PathBuf {
         _ => {
             let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into()));
             let p = appdata.join("Nookly");
-            if !p.exists() {
-                copy_from_windyland(&appdata.join("WindyLand"), &p);
+            // The Store's Nookly has a folder of its own; the first start
+            // brings over what a normal install had.
+            if let Some(own) = crate::packaged::data_dir() {
+                if !own.exists() {
+                    copy_data(&p, &own);
+                }
+                own
+            } else {
+                if !p.exists() {
+                    copy_data(&appdata.join("WindyLand"), &p);
+                }
+                p
             }
-            p
         }
     };
     let _ = fs::create_dir_all(&p);
@@ -30,8 +39,9 @@ fn find_dir() -> PathBuf {
 }
 
 /// First start of Nookly on a PC that had a version from before the Nookly
-/// name: copy its settings and data over. The old folder stays as it is.
-fn copy_from_windyland(old: &std::path::Path, new: &std::path::Path) {
+/// name (or, for the Store's Nookly, a normal install): copy its settings
+/// and data over. The old folder stays as it is.
+fn copy_data(old: &std::path::Path, new: &std::path::Path) {
     let Ok(list) = fs::read_dir(old) else { return };
     if fs::create_dir_all(new).is_err() {
         return;
@@ -39,8 +49,9 @@ fn copy_from_windyland(old: &std::path::Path, new: &std::path::Path) {
     for e in list.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().to_lowercase();
-        // Plain data files only (not logs or temp files).
-        if path.is_file() && name.ends_with(".txt") && name != "debug.log" {
+        // Plain data files only (not logs or temp files, nor the note of a
+        // Windows taskbar that install has hidden: it's that one's to undo).
+        if path.is_file() && name.ends_with(".txt") && name != "taskbar_state.txt" {
             let _ = fs::copy(&path, new.join(e.file_name()));
         }
     }

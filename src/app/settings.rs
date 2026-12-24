@@ -1309,7 +1309,11 @@ impl App {
                         } else {
                             let r = c.cut_top(ROW_H, 14.0).columns(2, 8.0);
                             switch_row(&mut ui, &mut tight, r[0], "Start with Windows", "Open Nookly when you sign in", startup, S_STARTUP);
-                            switch_row(&mut ui, &mut tight, r[1], "Check for updates", "Twice a day, automatically", st.update_check, S_UPDATE_AUTO);
+                            if crate::packaged::is() {
+                                ui.text("Updates come from the Microsoft Store.", r[1], 11.5, col::DIM, Weight::Regular, Align::Center);
+                            } else {
+                                switch_row(&mut ui, &mut tight, r[1], "Check for updates", "Twice a day, automatically", st.update_check, S_UPDATE_AUTO);
+                            }
                             let b = cols(&mut c, 3, 32.0, 8.0);
                             ui.button(b[0], if checking { "Checking..." } else { "Check for updates" }, S_UPDATES);
                             ui.button(b[1], "Open data folder", S_DATA);
@@ -2186,7 +2190,10 @@ fn draw_ambience_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, 
     switch_row(ui, tight, pair, "Rests on battery", "Saves power while unplugged", amb_on(st, "amb_battery"), S_AMB_BATTERY);
     let b = c.cut_bottom(30.0, 0.0);
     let rm = Rect::new(b.r() - 150.0, b.y, 150.0, 30.0);
-    ui.button(rm, "Remove Ambience", S_AMB_REMOVE);
+    // (In the Store's package it can't be deleted on its own.)
+    if !crate::packaged::is() {
+        ui.button(rm, "Remove Ambience", S_AMB_REMOVE);
+    }
     let fps60 = st.extra.get("amb_fps").is_some_and(|v| v == "60");
     for (i, (cell, name)) in Rect::new(b.x, b.y, 250.0_f32.min(b.w - 170.0), 30.0).columns(2, 6.0).into_iter().zip(["30 fps \u{00B7} lighter", "60 fps \u{00B7} smoother"]).enumerate() {
         ui.chip(cell, name, S_AMB_FPS + i as u32, fps60 == (i == 1), accent);
@@ -2256,7 +2263,9 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             }
             let b = c.cut_bottom(30.0, 0.0);
             let rm = Rect::new(b.r() - 150.0, b.y, 150.0, 30.0);
-            ui.button(rm, "Remove taskbar", S_BAR_REMOVE);
+            if !crate::packaged::is() {
+                ui.button(rm, "Remove taskbar", S_BAR_REMOVE);
+            }
             ui.text("The add-on runs only while it's on.", Rect::new(b.x, b.y, b.w - 160.0, 30.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
         }
         3 => {

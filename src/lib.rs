@@ -9,6 +9,7 @@
 //!   gfx.rs    Direct2D drawing, themes, the notch silhouette
 //!   glass.rs  Liquid Glass backdrop capture and lens
 //!   ui.rs     immediate-mode widgets and hit testing
+//!   packaged.rs  the Microsoft Store's package: what's different in it
 //!   store.rs  %APPDATA%\Nookly\*.txt persistence and settings
 //!   shell.rs  hide/restore the Windows taskbar, open its flyouts
 //!   surfaces.rs  the taskbar widgets' pictures, drawn by the notch
@@ -18,6 +19,7 @@ pub mod barcfg;
 pub mod feed;
 pub mod gfx;
 pub mod glass;
+pub mod packaged;
 pub mod shell;
 pub mod store;
 pub mod surfaces;

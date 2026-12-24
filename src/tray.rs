@@ -64,6 +64,9 @@ fn exe_path() -> String {
 }
 
 pub fn startup_enabled() -> bool {
+    if crate::packaged::is() {
+        return crate::packaged::startup_enabled();
+    }
     unsafe {
         let mut size = 0u32;
         RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, RRF_RT_REG_SZ, None, None, Some(&mut size)).is_ok()
@@ -87,6 +90,13 @@ pub fn startup_points_here() -> bool {
 }
 
 pub fn set_startup(on: bool) {
+    if crate::packaged::is() {
+        // Switched off in Windows' Settings: it can only go on again there.
+        if !crate::packaged::set_startup(on) && on {
+            crate::app::open_later("ms-settings:startupapps");
+        }
+        return;
+    }
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, Some(0), KEY_SET_VALUE, &mut key).is_err() {
@@ -165,7 +175,7 @@ pub fn about_spec() -> crate::dialog::Spec {
     crate::dialog::Spec {
         title: "Nookly".into(),
         subtitle: format!("Version {}  \u{00B7}  by Banula Lakwindu", crate::modules::update::VERSION),
-        body: "A living notch for Windows: music, widgets, calendar, notes, timers, health and much more, one hover away.\n\nFree and open source (MIT License). Lyrics by LRCLIB (lrclib.net). Your data stays on this PC, in %APPDATA%\\Nookly.".into(),
+        body: "A living notch for Windows: music, widgets, calendar, notes, timers, health and much more, one hover away.\n\nFree and open source (MIT License). Lyrics by LRCLIB (lrclib.net). Your data stays on this PC.".into(),
         checks: Vec::new(),
         buttons: vec![("GitHub page".into(), GITHUB, Kind::Plain), ("Check for updates".into(), UPDATES, Kind::Plain), ("Close".into(), CLOSE, Kind::Accent)],
         body_h: 100.0,
