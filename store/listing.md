@@ -53,20 +53,22 @@ Free and open source (MIT License).
 
 notch, dynamic notch, taskbar, widgets, lyrics, pomodoro, desktop customization
 
-## Screenshots (from docs/images, in this order)
+## Screenshots (store/screenshots, in this order)
+
+The pictures from docs/images without their captions: Microsoft asks for
+no marketing text in them.
 
 | File | Caption |
 |---|---|
-| music.png | Music from any app, with a seek bar |
-| widgets.png | Widgets on the closed notch, in the order you like |
-| calendar.png | Your calendar and tasks, with the next meeting on the notch |
-| weather.png | Weather now, hour by hour and for the week |
-| health.png | Screen time, eye breaks and stand-up reminders |
-| glass.png | Liquid Glass |
-| themes.png | Ten themes, or your own colours |
-| taskbar-more.png | The optional taskbar, in the notch's shape |
-| settings-ambience.png | Snow, rain, petals, leaves or sand (beta) |
-| settings.png | Every setting in one place |
+| 1-music.png | Music from any app, with a seek bar |
+| 2-widgets.png | Widgets on the closed notch, in the order you like |
+| 3-calendar.png | Your calendar and tasks, with the next meeting on the notch |
+| 4-weather.png | Weather now, hour by hour and for the week |
+| 5-health.png | Screen time, eye breaks and stand-up reminders |
+| 6-glass.png | Liquid Glass |
+| 7-themes.png | Ten themes, or your own colours |
+| 8-taskbar-more.png | The optional taskbar, in the notch's shape |
+| 9-settings.png | Every setting in one place |
 
 ## Why it needs runFullTrust (asked in the submission)
 
