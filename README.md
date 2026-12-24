@@ -4,7 +4,7 @@
 
 <p align="center"><b>A little notch that does a lot. For Windows 10 and 11.</b><br>
 Music, calendar, notes, timers, widgets, health and quick tools, one hover away at the top of your screen.<br>
-And if you want it, <b>Nookly Taskbar</b>: a whole new taskbar in the notch's shape, with live widgets.<br>
+And if you want it, <b>Nookly Taskbar</b>: a whole new taskbar in the notch's shape, with live widgets, and <b>Nookly Ambience</b> (beta): snow, rain, petals, leaves or sand that settle on your windows.<br>
 Free, open source, private, and light enough that you'll forget it's running.</p>
 
 <p align="center">
@@ -89,9 +89,15 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 - **Auto-hide** (and it comes out with the Windows key), or always there at full width, with maximized windows stopping above it; **open on hover or click**, three sizes, centred or left, and the **same theme as the notch or one of its own**.
 - **Separate from the notch**: hiding a feature's notch panel never takes its widget off the taskbar; use either, or both.
 
+## Nookly Ambience (optional add-on, beta)
+
+Weather on your desktop that knows where your windows are: **snow** piles up on their top edges and rounds off at the corners, **rain** splashes, runs round the corners and trickles down their sides, **petals** and **leaves** flutter down and rest on them, and **sand** falls straight in still air and drifts in the wind. Mix them and they act on each other: rain melts snow, darkens sand and makes petals stick. Pick one or more, how much, and the wind (still, either way, or stormy). Drag a window and what lies on it goes along, or is shaken off; your pointer stirs it, and moving along an edge pushes what lies there ahead of it and off the corner, further the faster you go. **[See it on its own page](https://banulalakwindu.github.io/Nookly/ambience.html).**
+
+**Only if you want it.** It's a separate add-on of about 0.4 MB that isn't part of the Nookly download: **Settings > Ambience > Download Ambience** fetches it from this version's GitHub release (checked against its SHA-256), and **Remove Ambience** deletes it. While it's on it's its own small process: it never takes a click, draws on the GPU, uses a little CPU while things fall (about 2% of a 12-thread PC on two screens at Heavy and 60 fps), and draws nothing while a game or video fills the screen or once everything has settled.
+
 ## Settings, in its own window
 
-Click the gear in the notch, right-click the notch or click the tray icon. Two tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), and **Taskbar**, for the optional taskbar add-on (download, General, Layout, Apps, Theme and Add widgets). Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
+Click the gear in the notch, right-click the notch or click the tray icon. Three tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), **Taskbar**, for the optional taskbar add-on (download, General, Layout, Apps, Theme and Add widgets), and **Ambience** (beta), for the optional desktop weather add-on. Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
 
 <img src="docs/images/settings.png" alt="Settings window">
 
@@ -122,14 +128,14 @@ Updates arrive in the notch, with one click to install. To remove it, use **Sett
 
 ## Private by design
 
-Everything Nookly keeps is plain text in `%APPDATA%\Nookly`. It goes online only for lyrics (LRCLIB), update checks (GitHub), and, only if you turn them on, the weather (Open-Meteo), your calendar link, currency rates (open.er-api.com, once a day) and the taskbar add-on's download (GitHub). Sunrise, sunset, the moon and world clocks are worked out on your PC. Clipboard history and notifications are off until you switch them on. Read the [privacy policy](PRIVACY.md).
+Everything Nookly keeps is plain text in `%APPDATA%\Nookly`. It goes online only for lyrics (LRCLIB), update checks (GitHub), and, only if you turn them on, the weather (Open-Meteo), your calendar link, currency rates (open.er-api.com, once a day) and the add-ons' downloads (GitHub). Sunrise, sunset, the moon and world clocks are worked out on your PC. Clipboard history and notifications are off until you switch them on. Read the [privacy policy](PRIVACY.md).
 
 ## Build it yourself
 
 Needs Rust (stable) with the MSVC toolchain and Visual Studio's C++ build tools; `rust-toolchain.toml` picks the toolchain for you.
 
 ```powershell
-cargo build --release                       # target\release\nookly.exe and nookly-taskbar.exe (the add-on)
+cargo build --release                       # target\release\nookly.exe, nookly-taskbar.exe and nookly-ambience.exe (the add-ons)
 cargo run --release --features selftest --bin nookly -- --selftest   # headless checks
 .\build.ps1                                 # build + icon + self-test + installer (the same exe as NooklySetup-<version>.exe)
 python docs\tools\make_images.py shots      # the screenshots in this README
@@ -138,7 +144,7 @@ python docs\tools\make_logo.py              # the logo and icons
 
 Each feature is one file in `src/modules/` implementing the `Module` trait: copy `src/modules/example.rs` and register it in `modules::all()`.
 
-**Releases and the website** are automatic. The site in `docs/` goes live after every push to `main`. To release, raise `version` in `Cargo.toml`, add a `## <version>` section to `CHANGELOG.md` and push: GitHub Actions builds the installer and the taskbar add-on (`NooklyTaskbar-<version>.exe`) from the source, tags it and publishes the release.
+**Releases and the website** are automatic. The site in `docs/` goes live after every push to `main`. To release, raise `version` in `Cargo.toml`, add a `## <version>` section to `CHANGELOG.md` and push: GitHub Actions builds the installer and the add-ons (`NooklyTaskbar-<version>.exe`, `NooklyAmbience-<version>.exe`) from the source, tags it and publishes the release.
 
 ## Contributing
 

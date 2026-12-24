@@ -11,6 +11,8 @@
 //!
 //! Clicks on an icon go to its app as Windows sends them (the mouse
 //! messages, then NIN_SELECT or WM_CONTEXTMENU for apps on version 4).
+//!
+//! Icons of apps that never add theirs again come from Windows: theirs.rs.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -20,6 +22,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
+use windows::Win32::UI::Shell::NIM_ADD;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -42,6 +45,8 @@ pub struct TrayIcon {
     pub icon: Option<(u32, Vec<u8>)>,
     pub icon_ver: u32,
     pub pid: u32,
+    /// Known from Windows only (see theirs.rs), until its app tells us.
+    pub borrowed: bool,
 }
 
 impl TrayIcon {
@@ -62,6 +67,44 @@ static VER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The icons now (visible ones), in the order they were added.
 pub fn icons() -> Vec<TrayIcon> {
     ICONS.lock().map(|l| l.iter().filter(|i| !i.hidden && i.icon.is_some()).cloned().collect()).unwrap_or_default()
+}
+
+fn position(l: &[TrayIcon], owner: isize, id: u32, guid: Option<GUID>) -> Option<usize> {
+    l.iter().position(|i| match (guid, i.guid) {
+        (Some(a), Some(b)) => a == b,
+        _ => i.owner == owner && i.id == id,
+    })
+}
+
+/// Has its app told us of this icon (with a picture)?
+pub fn has(owner: isize, id: u32, guid: Option<GUID>) -> bool {
+    ICONS.lock().is_ok_and(|l| position(&l, owner, id, guid).is_some_and(|k| l[k].icon.is_some()))
+}
+
+/// Take in what Windows has besides (`found`), and let go of what it had
+/// and doesn't any more (`still` asks it).
+pub fn merge(found: Vec<TrayIcon>, still: impl Fn(&TrayIcon) -> bool) {
+    // (Asked without the lock: Windows' answer comes through our window.)
+    let old: Vec<TrayIcon> = ICONS.lock().map(|l| l.iter().filter(|i| i.borrowed).cloned().collect()).unwrap_or_default();
+    let gone: Vec<String> = old.iter().filter(|i| !still(i)).map(|i| i.key()).collect();
+    let mut news = !gone.is_empty();
+    if let Ok(mut l) = ICONS.lock() {
+        l.retain(|i| !i.borrowed || !gone.contains(&i.key()));
+        for f in found {
+            match position(&l, f.owner, f.id, f.guid) {
+                Some(k) if l[k].icon.is_none() && f.icon.is_some() => {
+                    l[k].icon = f.icon;
+                    l[k].icon_ver = l[k].icon_ver.wrapping_add(1);
+                }
+                Some(_) => continue,
+                None => l.push(f),
+            }
+            news = true;
+        }
+    }
+    if news {
+        changed();
+    }
 }
 
 /// The pictures' icons.
@@ -111,6 +154,13 @@ unsafe fn run() {
         crate::band::start(h, BAR.load(Ordering::Relaxed));
         on_top(h);
         SetTimer(Some(h), 1, 2000, None);
+        // The ones of apps that don't: once the others are in.
+        SetTimer(Some(h), LOOK, 4000, None);
+        crate::theirs::tidy();
+        // (From an earlier start: they all come again.)
+        if let Ok(mut l) = ICONS.lock() {
+            l.clear();
+        }
         // Apps add their icons again when they hear this (now to us).
         let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0));
@@ -122,6 +172,8 @@ unsafe fn run() {
         WND.store(0, Ordering::Relaxed);
     }
 }
+
+const LOOK: usize = 2;
 
 /// Above Windows' tray in the z-order (Shell_NotifyIcon finds the first).
 fn on_top(h: HWND) {
@@ -170,19 +222,26 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     if cds.dwData == 1 && !cds.lpData.is_null() && cds.cbData >= 8 + 24 {
                         let data = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                         let ok = read(data);
-                        if !passed {
+                        // Windows says no to an icon it has already; an app
+                        // adding it again for us would try for ever.
+                        if !passed || (ok && u32_at(data, 4) == NIM_ADD.0) {
                             return LRESULT(ok as isize);
                         }
                     }
                 }
                 LRESULT(if passed { res as isize } else { 0 })
             }
+            WM_TIMER if wp.0 == LOOK => {
+                let _ = KillTimer(Some(h), LOOK);
+                crate::theirs::look();
+                LRESULT(0)
+            }
             WM_TIMER => {
                 on_top(h);
                 // Icons whose app went away without saying so.
                 let gone = ICONS.lock().map(|mut l| {
                     let n = l.len();
-                    l.retain(|i| IsWindow(Some(HWND(i.owner as *mut _))).as_bool());
+                    l.retain(|i| i.owner == 0 || IsWindow(Some(HWND(i.owner as *mut _))).as_bool());
                     n != l.len()
                 });
                 if gone.unwrap_or(false) {
@@ -252,10 +311,7 @@ fn read(d: &[u8]) -> bool {
         Ok(l) => l,
         Err(_) => return false,
     };
-    let find = |l: &Vec<TrayIcon>| l.iter().position(|i| match (guid, i.guid) {
-        (Some(a), Some(b)) => a == b,
-        _ => i.owner == owner && i.id == id,
-    });
+    let find = |l: &Vec<TrayIcon>| position(l, owner, id, guid);
     let apply = |i: &mut TrayIcon| {
         if flags & NIF_MESSAGE != 0 {
             i.callback = u32_at(n, 16);
@@ -277,14 +333,18 @@ fn read(d: &[u8]) -> bool {
     let ok = match what {
         // NIM_ADD
         0 => {
-            if find(&list).is_some() {
+            let k = find(&list);
+            if k.is_some_and(|k| !list[k].borrowed) {
                 false
             } else {
+                if let Some(k) = k {
+                    list.remove(k);
+                }
                 let mut pid = 0u32;
                 unsafe {
                     GetWindowThreadProcessId(HWND(owner as *mut _), Some(&mut pid));
                 }
-                let mut i = TrayIcon { owner, id, guid, callback: 0, version: 0, tip: String::new(), hidden: false, icon: None, icon_ver: 0, pid };
+                let mut i = TrayIcon { owner, id, guid, callback: 0, version: 0, tip: String::new(), hidden: false, icon: None, icon_ver: 0, pid, borrowed: false };
                 apply(&mut i);
                 list.push(i);
                 true
@@ -356,7 +416,9 @@ pub fn icon_pixels(h: HICON) -> Option<(u32, Vec<u8>)> {
         if !ii.hbmMask.is_invalid() {
             let _ = DeleteObject(ii.hbmMask.into());
         }
-        let (w, hh, mut px) = color?;
+        let Some((w, hh, mut px)) = color else {
+            return mask.map(|(w, h, px)| mono(w, h, &px));
+        };
         if px.chunks_exact(4).all(|p| p[3] == 0) {
             // No alpha: the mask says what shows (black in it = opaque).
             for (k, p) in px.chunks_exact_mut(4).enumerate() {
@@ -370,16 +432,45 @@ pub fn icon_pixels(h: HICON) -> Option<(u32, Vec<u8>)> {
                 p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
             }
         }
-        if w != hh {
-            return None;
-        }
-        Some((w, px))
+        Some(square(w, hh, px))
     }
+}
+
+/// A picture in the middle of a square (Laragon's icon is 26 x 24).
+pub fn square(w: u32, h: u32, px: Vec<u8>) -> (u32, Vec<u8>) {
+    if w == h {
+        return (w, px);
+    }
+    let s = w.max(h);
+    let mut sq = vec![0u8; (s * s * 4) as usize];
+    let (ox, oy, row) = ((s - w) / 2, (s - h) / 2, (w * 4) as usize);
+    for (y, line) in px.chunks_exact(row).enumerate() {
+        let at = (((y as u32 + oy) * s + ox) * 4) as usize;
+        sq[at..at + row].copy_from_slice(line);
+    }
+    (s, sq)
+}
+
+/// A black and white icon: its mask holds two pictures, what shows through
+/// on top and the colours below.
+fn mono(w: u32, h: u32, px: &[u8]) -> (u32, Vec<u8>) {
+    let (through, colour) = px.split_at((w * (h / 2) * 4) as usize);
+    let out = through.chunks_exact(4).zip(colour.chunks_exact(4)).flat_map(|(t, c)| match (t[0] != 0, c[0] != 0) {
+        (true, false) => [0; 4],
+        (false, false) => [0, 0, 0, 255],
+        // (White over black, and "the opposite of what's behind".)
+        _ => [255; 4],
+    });
+    square(w, h / 2, out.collect())
 }
 
 /// Click an icon as Windows does: `right` for the right button; `at` is
 /// where (screen pixels) for apps that place their menu there.
 pub fn click(icon: &TrayIcon, right: bool, at: (i32, i32)) {
+    if icon.borrowed {
+        crate::theirs::click(icon, right);
+        return;
+    }
     unsafe {
         // Let it come to the front (its menu or window).
         let _ = AllowSetForegroundWindow(icon.pid);
@@ -405,5 +496,27 @@ pub fn click(icon: &TrayIcon, right: bool, at: (i32, i32)) {
                 send(0x400); // NIN_SELECT
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_that_arent_square_show() {
+        // 3 x 1 goes in the middle row of 3 x 3.
+        let (s, px) = square(3, 1, vec![9; 12]);
+        assert_eq!((s, px.len()), (3, 36));
+        assert!(px[..12].iter().all(|&b| b == 0) && px[12..24].iter().all(|&b| b == 9) && px[24..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn black_and_white_icons_show() {
+        // One see-through pixel, one white: the mask is 2 x 2.
+        let (on, off) = ([255u8; 4], [0u8; 4]);
+        let (s, px) = mono(2, 2, &[on, off, off, on].concat());
+        assert_eq!(s, 2);
+        assert_eq!(&px[..8], &[0, 0, 0, 0, 255, 255, 255, 255]);
     }
 }

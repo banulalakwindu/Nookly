@@ -163,6 +163,10 @@ impl Module for Mirror {
     fn animating(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
+    /// Open, it turns the camera on: that takes a click.
+    fn by_hover(&self) -> bool {
+        false
+    }
     fn draw(&mut self, ui: &mut Ui, r: Rect) {
         self.seen_at = crate::time::unix_now();
         if !crate::modules::agents::ISOLATED.load(Ordering::Relaxed) {

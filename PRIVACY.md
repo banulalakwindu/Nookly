@@ -44,6 +44,13 @@ to delete this folder too.
 - **An app's recent files and tasks** (only with the optional taskbar): read
   from Windows' own lists when you open the app's menu, and not kept. If
   recent files are off in Windows, there are none here either.
+- **Nookly Ambience** (only with the optional Ambience add-on): where your
+  windows and taskbars are on the screen (their rectangles, never what's in
+  them), to land snow and leaves on their edges; and, while **Your pointer
+  stirs it** is on, where your pointer is and whether its button is down.
+  The pointer is only read, never hooked, and clicks always go to your apps.
+  None of it is stored or sent anywhere, and Ambience never looks at your
+  screen's contents.
 - **Mic and camera dots:** Windows' own record of which apps are using your
   microphone or camera. Nookly never accesses the microphone or camera
   itself.
@@ -84,7 +91,10 @@ information to them:
    request.
 2. **GitHub** (updates), shortly after start and about twice a day: it asks
    for the latest release number, and when you click **Update**, downloads
-   the installer. GitHub's privacy statement applies to those requests.
+   the installer. When you download an add-on in Settings (Taskbar or
+   Ambience), that add-on's file comes from the same release, and again
+   when Nookly updates. GitHub's privacy statement applies to those
+   requests.
    The automatic checks can be turned off in the installer ("Check for
    updates automatically") or in Settings > General; **Check for updates**
    still works when you click it.

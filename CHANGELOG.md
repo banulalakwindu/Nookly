@@ -2,6 +2,21 @@
 
 Versions 0.1.x below were released before the Nookly name.
 
+## 1.0.2: Weather on your desktop (beta)
+
+- **Nookly Ambience (beta)**: a new optional add-on, in its own tab in Settings. Snow, rain, cherry blossom petals, autumn leaves or blowing sand fall over your desktop and settle on the top edges of your windows, the taskbar and the notch:
+  - **Snow** piles up, rounds off at the corners, and slides off them now and then once an edge is full; **rain** splashes and leaves water along the edges that runs round the corners and trickles down the windows' sides; **petals** and **leaves** flutter down, stack and slide in the wind; **sand** falls straight in still air, and blows and drifts in the wind.
+  - Mix them and they act on each other: rain melts snow to slush, darkens sand and holds it down, and makes petals and leaves stick or float along; sand lies in the snow it falls on; snow covers fallen leaves.
+  - **Wind**: still, from either side, or stormy. Light things go with it at once, rain bends with it slowly, and a storm blows settled snow and dry sand off the edges.
+  - Drag a window and what lies on it goes along; drag it fast and it's shaken off.
+  - **Your pointer stirs it**: things get out of its way, a click sends a gust, and moving along an edge pushes what lies there (snow, sand, petals, leaves, water) ahead of it, and off the corner, further the faster you push. It never takes a click.
+  - On every screen. It rests while a game or video fills the screen (and on battery if you like), and draws nothing once everything has settled.
+  - About 0.4 MB, and only on your PC if you download it in **Settings > Ambience**.
+- **Nookly Taskbar's hidden icons show every icon Windows has**: apps that never tell a new taskbar about theirs (older apps, some drivers, apps running as administrator) were missing, and so were icons that aren't square (Laragon's, for one) or are plain black and white. Left- and right-clicks work on them as usual.
+- **Taskbar pop-ups open sooner**: resting the mouse on an app or widget opens its pop-up after about an eighth of a second (it was almost half a second).
+- **Switch panels on hover** (Settings > Appearance, off by default): rest on an icon at the top of the open notch and its panel opens, no click needed. Just passing over an icon, or typing in a panel, doesn't switch. Mirror still takes a click, because it turns on the camera.
+- **The website**: Nookly Ambience has its own page, with a demo to play with.
+
 ## 1.0.1: Meetings in every time zone
 
 - **Calendar**: a meeting set in another time zone (Google and Outlook name it on the event) shows at your time now, summer time included on both sides. Before, its hour was read as yours.

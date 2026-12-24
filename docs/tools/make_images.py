@@ -72,7 +72,7 @@ def seed(data: Path):
         "edge=top\nstyle=full\npersonality=1\nmascot=eyes\nvolume_overlay=1\nprivacy_dots=1\n"
         "clip_on=1\nclip_mode=text\nonboarded=1\nsound=chime\nnotif_on=0\nnotif_text=1\nlyrics=0\n"
         # The taskbar's pictures (make_taskbar.py).
-        "taskbar_on=1\nbar_autohide=1\nbar_layout=start:l,search:l,apps:m,@weather:m:m,@media:l:m,@system:m:m,lang:r,quick:r,@datetime:m:r,clock:r:off,notifs:r,tray:r\n",
+        "ambience_on=1\ntaskbar_on=1\nbar_autohide=1\nbar_layout=start:l,search:l,apps:m,@weather:m:m,@media:l:m,@system:m:m,lang:r,quick:r,@datetime:m:r,clock:r:off,notifs:r,tray:r\n",
         encoding="utf-8",
     )
     now = time.time()
@@ -455,6 +455,11 @@ def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     if not EXE.exists():
         sys.exit("build first: cargo build --release --features selftest --bin nookly --target-dir target/selftest")
+    # The add-ons beside it, so their tabs in Settings show as installed
+    # (a run with its own data folder never starts them).
+    for addon in (TASKBAR, TASKBAR.with_name("nookly-ambience.exe")):
+        if addon.exists():
+            shutil.copy2(addon, EXE.parent / addon.name)
     WORK.mkdir(exist_ok=True)
     data = WORK / "data"
     seed(data)

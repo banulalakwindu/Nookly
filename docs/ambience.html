@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nookly Ambience: weather that settles on your windows</title>
+<meta name="description" content="Nookly Ambience (beta) lets snow, rain, petals, leaves or sand fall over your Windows desktop and settle on the edges of your windows. An optional, free add-on of about 0.4 MB for Nookly.">
+<meta property="og:title" content="Nookly Ambience: weather that settles on your windows">
+<meta property="og:description" content="Snow piles up on your windows, rain runs down their sides, petals and leaves come to rest. An optional, free add-on for Nookly (beta).">
+<meta property="og:image" content="https://banulalakwindu.github.io/Nookly/images/logo.png">
+<meta property="og:url" content="https://banulalakwindu.github.io/Nookly/ambience.html">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="images/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+<style>
+  .hero { padding-bottom: 20px; }
+  .hero.am { padding-top: 72px; }
+  .beta { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .02em; color: #ff9f0a; background: rgba(255,159,10,.16); vertical-align: middle; }
+  h1 .beta { font-size: 16px; padding: 4px 12px; vertical-align: super; }
+
+  /* The live demo: a small desktop with windows to drag. */
+  .demo { margin: 44px auto 0; max-width: 1060px; }
+  .desk {
+    position: relative; height: 480px; border-radius: 24px; overflow: hidden; border: 1px solid var(--line);
+    box-shadow: 0 40px 120px rgba(0,0,0,.55); text-align: left; user-select: none; -webkit-user-select: none; touch-action: none;
+    background:
+      radial-gradient(520px 360px at 12% 18%, rgba(92,140,225,.55), transparent 70%),
+      radial-gradient(620px 420px at 88% 12%, rgba(120,110,200,.45), transparent 70%),
+      radial-gradient(700px 500px at 60% 100%, rgba(40,70,140,.6), transparent 70%),
+      linear-gradient(160deg, #101a36, #1a1838 60%, #0d1022);
+  }
+  .win {
+    position: absolute; border-radius: 10px; overflow: hidden; background: #1b1b23; border: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 18px 50px rgba(0,0,0,.45); cursor: grab; z-index: 2;
+  }
+  .win:active { cursor: grabbing; }
+  .win .bar { height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11px; color: #b9b9c6; background: rgba(255,255,255,.05); }
+  .win .bar i { width: 10px; height: 10px; border-radius: 3px; }
+  .win .in { padding: 12px 14px; display: grid; gap: 8px; }
+  .win .in span { height: 8px; border-radius: 4px; background: rgba(255,255,255,.1); }
+  #w1 { left: 8%; top: 26%; width: 34%; height: 200px; }
+  #w2 { left: 50%; top: 40%; width: 40%; height: 210px; }
+  #w3 { left: 30%; top: 62%; width: 26%; height: 140px; }
+  .desk canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+  .tray { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(10,10,16,.78); z-index: 3; }
+  .hint { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: 12.5px; color: #c9c9d6; background: rgba(0,0,0,.35); padding: 6px 12px; border-radius: 999px; white-space: nowrap; z-index: 6; pointer-events: none; }
+  .ctl { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
+  .ctl button { font: inherit; font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255,255,255,.04); color: var(--dim); cursor: pointer; }
+  .ctl button.on { color: #1a1206; background: #ff9f0a; border-color: #ff9f0a; }
+  .ctl .gap { width: 14px; }
+  @media (max-width: 700px) {
+    .desk { height: 420px; }
+    #w1 { width: 48%; } #w2 { width: 52%; left: 42%; } #w3 { width: 40%; }
+    .hint { font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="images/logo.png" alt="">Nookly</a>
+    <div class="links">
+      <a class="hide-sm" href="index.html">The notch</a>
+      <a class="hide-sm" href="taskbar.html">Taskbar</a>
+      <a href="ambience.html" aria-current="page" style="color:var(--text)">Ambience</a>
+      <a class="hide-sm" href="#features">Features</a>
+      <a class="hide-sm" href="https://github.com/banulalakwindu/Nookly/blob/main/docs/USER_GUIDE.md#nookly-ambience-optional-add-on-beta">Guide</a>
+      <a class="hide-sm" href="https://github.com/banulalakwindu/Nookly">GitHub</a>
+      <a class="btn primary small" href="https://github.com/banulalakwindu/Nookly/releases/latest" data-dl>Download</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero am">
+  <div class="wrap">
+    <div class="eyebrow">Nookly Ambience · optional add-on <span class="beta">Beta</span></div>
+    <h1>Weather that knows<br><span class="grad">where your windows are</span></h1>
+    <p class="lead">Snow piles up on the top edges of your windows, rain splashes and runs down their sides, petals and leaves come to rest on them, and sand drifts in the wind. It never takes a click, and it's only on your PC if you want it.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/banulalakwindu/Nookly/releases/latest" data-dl><span>Get Nookly for Windows</span></a>
+      <a class="btn ghost" href="#get">Already have Nookly?</a>
+    </div>
+
+    <div class="demo">
+      <div class="desk" id="desk">
+        <div class="hint" id="hint">Drag a window, slowly or fast. Move along an edge to push what lies there.</div>
+        <div class="win" id="w1"><div class="bar"><i style="background:#ffd24a"></i>Holiday photos</div><div class="in"><span style="width:70%"></span><span style="width:55%"></span><span style="width:80%"></span></div></div>
+        <div class="win" id="w2"><div class="bar"><i style="background:#5ce1d2"></i>Trip to Ella</div><div class="in"><span style="height:70px;width:100%;background:linear-gradient(120deg,rgba(255,180,60,.5),rgba(255,110,140,.45))"></span><span style="width:75%"></span></div></div>
+        <div class="win" id="w3"><div class="bar"><i style="background:#8b6cff"></i>Notes</div><div class="in"><span style="width:60%"></span><span style="width:40%"></span></div></div>
+        <div class="tray"></div>
+        <canvas id="sky" aria-hidden="true"></canvas>
+      </div>
+      <div class="ctl" aria-label="Try it">
+        <button data-fx="snow" class="on">Snow</button>
+        <button data-fx="rain">Rain</button>
+        <button data-fx="petals">Petals</button>
+        <button data-fx="leaves">Leaves</button>
+        <button data-fx="sand">Sand</button>
+        <span class="gap"></span>
+        <button data-wind="0" class="on">Still</button>
+        <button data-wind="-1">&#8592; Left</button>
+        <button data-wind="1">Right &#8594;</button>
+        <button data-wind="storm">Stormy</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section style="padding-top:56px">
+  <div class="wrap">
+    <div class="perf">
+      <div><b>0 MB</b><span>Until you add it. It isn't in the Nookly download: no space, no memory, no CPU.</span></div>
+      <div><b>~0.4 MB</b><span>The add-on itself, fetched from inside Nookly and checked against its SHA-256. It updates with Nookly.</span></div>
+      <div><b>~2% CPU</b><span>On a 12-thread PC with two screens, Heavy, at 60 fps; less when lighter. Drawn on the GPU. Nothing is drawn once everything has settled.</span></div>
+      <div><b>Never in the way</b><span>It never takes a click, rests while a game or video fills the screen, and can rest on battery.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="features" style="padding-top:20px">
+  <div class="wrap">
+    <div class="center">
+      <div class="eyebrow">Real physics, gently</div>
+      <h2>Each thing falls its own way</h2>
+      <p class="sub">Light things go with the wind at once, heavy ones bend with it slowly, and everything settles where it lands. Mix them and they act on each other: rain melts snow, darkens sand and makes petals and leaves stick.</p>
+    </div>
+    <div class="feat">
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/></svg><b>Snow that piles up</b><span>On your windows' top edges, rounded off at the corners. When it's full it slips off the ends, and it melts away slowly.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3l-2 6M14 3l-2 6M20 3l-2 6M6 14c0 2 1 3 2.5 3S11 16 11 14c0-1.5-2.500-4-2.500-4S6 12.500 6 14z"/></svg><b>Rain that runs off</b><span>Streaks along the wind, a little crown where each drop lands, and a film of water along the edges that runs round the corners and trickles down the sides.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4c3 2 4 5 3 9-1 3-3 5-3 7 0-2-2-4-3-7-1-4 0-7 3-9z"/></svg><b>Petals and leaves</b><span>They rock to and fro as they fall, glide the way they tip, and come to rest on edges until a gust lifts them off.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8"/></svg><b>Sand on the wind</b><span>It falls straight in still air, hops along edges in a strong wind, and piles up steeper than snow.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M4 11h16M9 3l3 4 3-4"/></svg><b>Moves with your windows</b><span>Drag a window slowly and what lies on it rides along; drag it fast and it's shaken off. Close it and it all falls.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l12 8-5 1-3 5z"/></svg><b>Play with it</b><span>Things get out of your pointer's way, rain breaks on it, a click blows a gust, and moving along an edge pushes what lies there off the corner, further the faster you go.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h13a3 3 0 1 0-3-3M3 16h9a3 3 0 1 1-3 3"/></svg><b>Wind and storms</b><span>Still, from either side, or stormy: strong gusts that turn about now and then, and blow settled snow and dry sand away.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="9" height="7" rx="1.5"/><rect x="13" y="5" width="9" height="7" rx="1.5"/><path d="M6 16h12"/></svg><b>Every screen</b><span>Each screen has its own; how much falls follows its size. The taskbar and the notch catch it too.</span></div>
+      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><b>Out of your way</b><span>Drawn only over the desktop unless you choose otherwise, never takes a click, and never looks at what's on your screen.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="get" class="alt">
+  <div class="wrap">
+    <div class="center">
+      <div class="eyebrow">Get it</div>
+      <h2>Three clicks, and you can always go back</h2>
+      <p class="sub">Ambience comes from inside Nookly, only when you ask for it.</p>
+    </div>
+    <div class="steps">
+      <div><b>Install Nookly</b><span>About 2 MB, no admin rights needed. <a href="https://github.com/banulalakwindu/Nookly/releases/latest" data-dl>Download the installer</a>.</span></div>
+      <div><b>Settings &gt; Ambience</b><span>Click the gear in the notch, pick the Ambience tab, then <b style="display:inline;font-size:inherit">Download Ambience</b>, and turn it on.</span></div>
+      <div><b>Pick your weather</b><span>Snow, rain, petals, leaves or sand, how much, and the wind. <b style="display:inline;font-size:inherit">Remove Ambience</b> deletes it.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <div class="center"><h2>Good to know</h2><p class="sub">&nbsp;</p></div>
+    <div class="faq">
+      <details><summary>Why "beta"?</summary><p>It works, and it's still being tuned: how things fall and settle, and how little power it takes. Tell us what you'd like on <a href="https://github.com/banulalakwindu/Nookly/issues">GitHub</a>.</p></details>
+      <details><summary>Does it get in the way of my clicks?</summary><p>Never. It's drawn in a window that every click passes through. Your pointer is only read (where it is, whether its button is down), never hooked, so your apps get every click as usual. You can switch the pointer's effect off too.</p></details>
+      <details><summary>What does it cost my PC?</summary><p>A little CPU while things fall (about 2% of a 12-thread PC on two screens at Heavy and 60 fps). Like a moving wallpaper, it keeps your graphics chip a little busier while things are moving, and draws nothing once everything has settled. It rests while a game, video or presentation fills the screen, and on battery if you like; Light and 30 fps keep it lowest.</p></details>
+      <details><summary>Is it private?</summary><p>Yes. It knows where your windows and taskbars are (their edges, never what's in them) and, if you let it, where your pointer is. Nothing is stored or sent anywhere, and it never looks at your screen. <a href="https://github.com/banulalakwindu/Nookly/blob/main/PRIVACY.md">Read the privacy policy</a>.</p></details>
+      <details><summary>Which Windows does it need?</summary><p>Windows 10 or 11, as the notch does.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="final" style="padding-top:20px">
+  <div class="wrap">
+    <img src="images/logo.png" alt="Nookly logo">
+    <h2>Let it snow on your desktop</h2>
+    <p class="sub" style="margin:0 auto 28px">Free forever, open source, made for Windows.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/banulalakwindu/Nookly/releases/latest" data-dl><span>Get Nookly for Windows</span></a>
+      <a class="btn ghost" href="index.html">See the notch</a>
+    </div>
+    <div class="meta" id="dl-meta">Windows 10 and 11</div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>Nookly by <a href="https://github.com/banulalakwindu">Banula Lakwindu</a>. Free and open source (MIT). Not affiliated with Apple or Microsoft.</div>
+    <div><a href="index.html">The notch</a> · <a href="taskbar.html">Taskbar</a> · <a href="https://github.com/banulalakwindu/Nookly">Source</a> · <a href="https://github.com/banulalakwindu/Nookly/blob/main/docs/USER_GUIDE.md">User guide</a> · <a href="https://github.com/banulalakwindu/Nookly/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/banulalakwindu/Nookly/blob/main/PRIVACY.md">Privacy</a></div>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+<script>
+  // A small version of Ambience's physics (the real one is in Rust, on the
+  // GPU): things fall their own way through gusty wind, settle on the
+  // windows' top edges and the taskbar, ride along or are shaken off when a
+  // window is dragged, and the pointer stirs them.
+  (function () {
+    var desk = document.getElementById("desk"), cv = document.getElementById("sky"), g = cv.getContext("2d");
+    var wins = [].slice.call(desk.querySelectorAll(".win")), hint = document.getElementById("hint");
+    var touch = window.matchMedia("(hover: none)").matches;
+    if (touch) hint.textContent = "Drag a window, slowly or fast. Tap for a gust.";
+    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var W = 0, H = 0, dpr = 1, COL = 3;
+    var fx = { snow: true, rain: false, petals: false, leaves: false, sand: false }, wind = 0, t = 0;
+    var parts = [], piles = new Map(), rest = [];
+    var LEAF = ["#e0781f", "#c7421c", "#eeb438", "#94592a", "#b38c2e"];
+    function size() {
+      var r = desk.getBoundingClientRect(); dpr = Math.min(2, window.devicePixelRatio || 1);
+      W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    function rnd(a, b) { return a + Math.random() * (b - a); }
+    function air(y) {
+      var base = wind === "storm" ? 140 * Math.sign(Math.sin(t * 0.08) || 1) : wind * 60;
+      var k = wind === "storm" ? 1.6 : 1;
+      return base * (1 + k * (0.35 * Math.sin(t * 0.31) + 0.2 * Math.sin(t * 1.7 + y * 0.01)));
+    }
+    // Ledges: each window's top edge (front windows first), and the bar.
+    function ledges() {
+      var out = [], d = desk.getBoundingClientRect();
+      var order = wins.slice().sort(function (a, b) { return (+b.style.zIndex || 2) - (+a.style.zIndex || 2); });
+      order.forEach(function (w) { var r = w.getBoundingClientRect(); out.push({ el: w, x0: r.left - d.left, x1: r.right - d.left, y: r.top - d.top, b: r.bottom - d.top }); });
+      out.push({ el: null, x0: 0, x1: W, y: H - 40, b: H });
+      return out;
+    }
+    function pile(L) {
+      var key = L.el || "bar", p = piles.get(key), n = Math.ceil((L.x1 - L.x0) / COL) + 1;
+      if (!p) { p = { h: new Float32Array(n), s: new Float32Array(n), w: new Float32Array(n), x0: L.x0, y: L.y, ends: !!L.el }; piles.set(key, p); }
+      if (p.h.length !== n) { var h = new Float32Array(n), s = new Float32Array(n), ww = new Float32Array(n); h.set(p.h.subarray(0, Math.min(n, p.h.length))); s.set(p.s.subarray(0, Math.min(n, p.s.length))); ww.set(p.w.subarray(0, Math.min(n, p.w.length))); p.h = h; p.s = s; p.w = ww; }
+      return p;
+    }
+    function cap(p, c) {
+      var n = p.h.length, e = Math.min(c, n - 1 - c) * COL, max = 12;
+      if (!p.ends) return max;
+      var k = Math.max(0, Math.min(1, (e - 6) / (max * 2.4)));
+      return max * Math.sqrt(1 - (1 - k) * (1 - k)) * (0.85 + 0.15 * Math.sin(c * 0.4 + p.x0));
+    }
+    function settle(p, x, sand) {
+      var c = Math.round((x - p.x0) / COL), n = p.h.length; if (c < 0 || c >= n) return;
+      var d = function (i) { return p.h[i] + p.s[i]; };
+      for (var k = 0; k < 10; k++) {
+        var l = c > 0 ? d(c - 1) : 1e9, r = c < n - 1 ? d(c + 1) : 1e9, here = d(c), sl = sand ? 1.6 : 1.9;
+        if (Math.min(l, r) + sl < here) c = l < r ? c - 1 : c + 1; else break;
+      }
+      var step = c < n / 2 ? -1 : 1;
+      for (var j = 0; j < 40; j++) {
+        if (d(c) + 0.9 <= cap(p, c)) { if (sand) p.s[c] += 0.7; else p.h[c] += 0.9; return; }
+        if (c + step < 0 || c + step >= n) break; c += step;
+      }
+      if (p.ends) spawn(sand ? "sand" : "snow", p.x0 + (step < 0 ? -2 : (n - 1) * COL + 2), p.y - 2, step * 20, 10, true);
+    }
+    function spawn(kind, x, y, vx, vy, loose) {
+      var q = { k: kind, x: x, y: y, vx: vx || 0, vy: vy, s: 0, ph: rnd(0, 6.28), rot: 0, loose: !!loose, life: 0, hue: 0, rest: null };
+      if (kind === "snow") { q.s = rnd(2.5, 6); q.term = 22 + q.s * 7; }
+      else if (kind === "rain") { q.s = rnd(0.8, 1.3); q.term = rnd(520, 760); }
+      else if (kind === "petal") { q.s = rnd(6, 9); q.term = rnd(45, 70); }
+      else if (kind === "leaf") { q.s = rnd(11, 16); q.term = rnd(70, 100); q.hue = (Math.random() * LEAF.length) | 0; q.rot = rnd(-3, 3); }
+      else if (kind === "sand") { q.s = rnd(1.4, 2.2); q.term = rnd(90, 150); }
+      else { q.s = rnd(1.2, 2); q.term = 900; q.life = 0.5; }
+      if (vy === undefined) q.vy = q.term;
+      parts.push(q); return q;
+    }
+    function want() {
+      var k = W / 1000, n = { snow: 150, rain: 140, petal: 40, leaf: 18, sand: 260 }, have = {};
+      parts.forEach(function (q) { if (!q.loose) have[q.k] = (have[q.k] || 0) + 1; });
+      [["snow", "snow"], ["rain", "rain"], ["petals", "petal"], ["leaves", "leaf"], ["sand", "sand"]].forEach(function (e) {
+        var target = fx[e[0]] ? Math.round(n[e[1]] * k) : 0, h = have[e[1]] || 0;
+        for (; h < target; h++) { var q = spawn(e[1]); top(q); q.y = rnd(-H * 0.6, H * 0.5); }
+      });
+      parts = parts.filter(function (q) { return q.loose || fx[{ snow: "snow", rain: "rain", petal: "petals", leaf: "leaves", sand: "sand" }[q.k]] !== false; });
+    }
+    function top(q) {
+      var a = air(0);
+      q.x = rnd(-0.05, 1.05) * W - a * H / q.term * Math.random(); q.y = -rnd(5, 40); q.vx = a;
+      q.vy = q.term; q.rest = null;
+    }
+    // The pointer, and dragging windows.
+    var ptr = null, last = null, drag = null;
+    desk.addEventListener("pointermove", function (e) {
+      var d = desk.getBoundingClientRect(), x = e.clientX - d.left, y = e.clientY - d.top;
+      ptr = { x: x, y: y, px: ptr ? ptr.px : x, vx: last ? (x - last.x) * 30 : 0, vy: last ? (y - last.y) * 30 : 0 }; last = { x: x, y: y };
+      if (drag) {
+        var nx = x - drag.dx, ny = y - drag.dy;
+        drag.el.style.left = nx + "px"; drag.el.style.top = ny + "px";
+      }
+    });
+    desk.addEventListener("pointerleave", function () { ptr = null; last = null; });
+    desk.addEventListener("pointerdown", function (e) {
+      var d = desk.getBoundingClientRect(), x = e.clientX - d.left, y = e.clientY - d.top, w = e.target.closest(".win");
+      if (w) {
+        var r = w.getBoundingClientRect(); drag = { el: w, dx: x - (r.left - d.left), dy: y - (r.top - d.top) };
+        wins.forEach(function (o) { o.style.zIndex = o === w ? 4 : 2; }); w.setPointerCapture(e.pointerId);
+      } else gust(x, y);
+    });
+    window.addEventListener("pointerup", function () { drag = null; });
+    function gust(x, y) {
+      parts.forEach(function (q) {
+        var dx = q.x - x, dy = q.y - y, d = Math.sqrt(dx * dx + dy * dy) || 1; if (d > 130 || q.k === "rain") return;
+        var p = (1 - d / 130) * 380;
+        if (q.rest) { q.rest = null; q.vx = dx / d * p * 0.6; q.vy = -p * 0.5; q.life = 0.6; }
+        else { q.vx += dx / d * p; q.vy += dy / d * p * 0.6; }
+      });
+    }
+    // Heaps slump, a hill at a corner slides off it, and a storm blows
+    // dry snow and sand away.
+    function slump(p) {
+      var n = p.h.length, a = air(p.y);
+      [[p.h, 2.2, "snow"], [p.s, 1.8, "sand"]].forEach(function (m) {
+        var v = m[0];
+        for (var c = 0; c < n - 1; c++) { var d = v[c] - v[c + 1], o = Math.abs(d) - m[1]; if (o > 0) { o *= 0.3 * Math.sign(d); v[c] -= o; v[c + 1] += o; } }
+        if (p.ends) for (var k = 0; k < 10; k++) [k, n - 1 - k].forEach(function (c) {
+          if (v[c] > 0.9 && p.h[c] + p.s[c] > cap(p, c) + 3) { v[c] -= 0.9; off(p, m[2], c > n / 2 ? 1 : -1, rnd(10, 50)); }
+        });
+        if (Math.abs(a) > 110) { var r = (Math.random() * n) | 0; if (v[r] > 1 && p.w[r] < 0.2) { v[r] -= 0.9; spawn(m[2], p.x0 + r * COL, p.y - p.h[r] - p.s[r] - 2, a * 0.6, -rnd(40, 120), true).life = 0.3; } }
+      });
+    }
+    // Something leaves over the end `dir` at `v` px a second.
+    function off(p, kind, dir, v) { var q = spawn(kind, p.x0 + (dir > 0 ? (p.h.length - 1) * COL + 3 : -3), p.y - rnd(1, 8), dir * v, -rnd(0, 20 + v * 0.12), true); q.life = 1.5; }
+    // Windows that moved: what's on them rides along, or is shaken off.
+    var seen = new Map();
+    function follow(L, dt) {
+      L.forEach(function (l) {
+        if (!l.el) return; var p = pile(l), was = seen.get(l.el);
+        if (was && (was.x !== l.x0 || was.y !== l.y)) {
+          var sp = Math.hypot(l.x0 - was.x, l.y - was.y) / Math.max(dt, 0.016);
+          if (sp > 900) { for (var c = 0; c < p.h.length; c += 2) { if (p.h[c] > 1) spawn("snow", p.x0 + c * COL, p.y - p.h[c], rnd(-30, 30), 20, true); if (p.s[c] > 1) spawn("sand", p.x0 + c * COL, p.y - p.s[c], rnd(-30, 30), 10, true); } p.h.fill(0); p.s.fill(0); p.w.fill(0); }
+          rest.forEach(function (q) { if (q.rest === p) { if (sp > 900) { q.rest = null; q.vy = -60; q.life = 0.5; } } });
+        }
+        p.x0 = l.x0; p.y = l.y; seen.set(l.el, { x: l.x0, y: l.y });
+      });
+    }
+    function step(dt) {
+      t += dt;
+      var L = ledges(); follow(L, dt);
+      L.forEach(function (l) { pile(l); });
+      // Water spreads, dries and runs off the ends.
+      piles.forEach(function (p, key) {
+        var n = p.w.length;
+        for (var c = 0; c < n - 1; c++) { var f = 0.2 * (p.w[c] - p.w[c + 1]); p.w[c] -= f; p.w[c + 1] += f; }
+        for (c = 0; c < n; c++) { p.w[c] *= 1 - 0.05 * dt; var m = Math.min(p.h[c], p.w[c] * 0.04 * dt); p.h[c] -= m; p.h[c] = Math.max(0, p.h[c] - 0.012 * dt); }
+        if (p.ends) [0, n - 1].forEach(function (c) { if (p.w[c] > 0.4) { p.w[c] -= 0.4; if (Math.random() < 0.3) spawn("drip", 0, p.y + 6, 0, 0, true).side = { p: p, right: c > 0, b: key }; } });
+        slump(p);
+      });
+      for (var i = parts.length - 1; i >= 0; i--) {
+        var q = parts[i];
+        if (q.rest) { q.x = q.rest.x0 + q.off; q.y = q.rest.y - 1; q.life -= dt; if (q.life <= 0 || (Math.abs(air(q.y)) > 120 && Math.random() < dt * 0.3)) { q.rest = null; q.vy = -40; q.vx = air(q.y) * 0.6; q.life = 0.5; } continue; }
+        // Water runs down the window's side, and drips off its bottom.
+        if (q.side) {
+          var sl = L.filter(function (l) { return l.el === q.side.b; })[0];
+          if (sl && L.slice(0, L.indexOf(sl)).some(function (l) { return l.el && q.x > l.x0 && q.x < l.x1 && q.y > l.y && q.y < l.b; })) { parts.splice(i, 1); continue; }
+          if (sl && q.y < sl.b - 6) { q.x = q.side.right ? sl.x1 + 1 : sl.x0 - 1; q.y += (50 + 40 * Math.sin(q.ph + q.y * 0.05)) * dt; q.life = 0.5; continue; }
+          q.side = null; q.vy = 20;
+        }
+        var px = q.x, py = q.y, a = air(py), hv;
+        if (q.life > 0 && q.k !== "spray" && q.k !== "drip") { q.life -= dt; q.vy += 1200 * dt; }
+        else if (q.k === "spray" || q.k === "drip") { q.vy += 1200 * dt; q.life -= dt; }
+        else q.vy += (q.term - q.vy) * Math.min(1, dt / 0.35);
+        if (q.k === "snow") { q.vx += (a - q.vx) * Math.min(1, dt / 0.12); hv = q.vx + Math.sin(t * 0.9 + q.ph) * 14; }
+        else if (q.k === "rain") { q.vx += (a - q.vx) * Math.min(1, dt / 0.6); hv = q.vx; }
+        else if (q.k === "petal" || q.k === "leaf") { var lf = q.k === "leaf", om = lf ? 1.5 : 2.3, ag = t * om + q.ph; q.vx += (a - q.vx) * Math.min(1, dt / (lf ? 0.45 : 0.3)); hv = q.vx + (lf ? 48 : 30) * Math.cos(ag); if (lf && q.ph > 4.4) q.rot += 2.4 * dt; else q.rot = (lf ? 0.9 : 0.7) * Math.sin(ag); }
+        else if (q.k === "sand") { q.vx += (a - q.vx) * Math.min(1, dt / 0.25); hv = q.vx; }
+        else hv = q.vx;
+        var fall = q.vy; if ((q.k === "petal" || q.k === "leaf") && q.life <= 0) fall *= 0.7 + 0.45 * Math.abs(Math.cos(2 * (t * (q.k === "leaf" ? 1.5 : 2.3) + q.ph)));
+        // The pointer's wake, and rain breaking on it.
+        if (ptr && !reduce) {
+          var dx = q.x - ptr.x, dy = q.y - ptr.y, d = Math.sqrt(dx * dx + dy * dy);
+          if (d < 46) { var k = (1 - d / 46) * Math.min(1, dt * 8), carry = q.k === "rain" ? 0.1 : q.k === "leaf" ? 0.6 : 0.85; q.vx += Math.max(-1500, Math.min(1500, ptr.vx)) * k * carry; if (q.k !== "rain") q.vy += Math.max(-1500, Math.min(1500, ptr.vy)) * k * carry * 0.5; }
+          if (q.k === "rain" && Math.abs(dx) < 13 && py <= ptr.y && q.y + fall * dt >= ptr.y) { for (var b = 0; b < 2; b++) spawn("spray", q.x, ptr.y - 1, (b ? 1 : -1) * rnd(20, 70), -rnd(60, 130), true); top(q); continue; }
+        }
+        q.x += hv * dt; q.y += fall * dt;
+        // Landing: the first edge crossed.
+        var hit = null;
+        if (q.y > py) for (var j = 0; j < L.length; j++) {
+          var l = L[j]; if (q.x < l.x0 || q.x >= l.x1) continue;
+          var p = pile(l), c = Math.round((q.x - p.x0) / COL), surf = l.y - (c >= 0 && c < p.h.length ? p.h[c] + p.s[c] + p.w[c] : 0);
+          if (py <= surf && q.y >= surf) { hit = { l: l, p: p, top: surf }; break; }
+        }
+        if (hit) {
+          var P = hit.p, cc = Math.round((q.x - P.x0) / COL);
+          if (q.k === "snow") settle(P, q.x, false);
+          else if (q.k === "sand") { if (Math.abs(a) > 110 && Math.random() < 0.6) { q.vy = -rnd(60, 140); q.life = 0.4; q.y = hit.top - 1; continue; } settle(P, q.x, true); }
+          else if (q.k === "rain" || q.k === "drip") {
+            if (cc >= 0 && cc < P.w.length) { P.w[cc] = Math.min(5, P.w[cc] + 0.5); P.h[cc] = Math.max(0, P.h[cc] - 0.08); }
+            if (q.k === "rain") for (var s = 0; s < 3; s++) spawn("spray", q.x, hit.top - 1, (s % 2 ? 1 : -1) * rnd(15, 45), -rnd(110, 170), true);
+          }
+          else if (q.k === "petal" || q.k === "leaf") {
+            var e = Math.min(cc, P.h.length - 1 - cc) * COL;
+            if (!P.ends || e > 8) { q.rest = P; q.off = q.x - P.x0; q.rot = Math.PI / 2 + rnd(-0.25, 0.25); q.life = q.k === "petal" ? rnd(15, 30) : rnd(25, 50); rest.push(q); continue; }
+          }
+          if (q.loose) parts.splice(i, 1); else top(q);
+          continue;
+        }
+        if (q.y > H + 20 || q.x < -80 || q.x > W + 80 || (q.k === "spray" && q.life <= 0)) { if (q.loose) parts.splice(i, 1); else top(q); }
+      }
+      rest = rest.filter(function (q) { return q.rest; });
+      // Moving along an edge pushes what lies there ahead, and off the end.
+      if (ptr) {
+        if (!drag) L.forEach(function (l) {
+          if (ptr.y < l.y - 24 || ptr.y > l.y + 6 || Math.abs(ptr.vx) < 15) return;
+          var p = pile(l), n = p.h.length, dir = ptr.vx > 0 ? 1 : -1, v = Math.min(900, Math.abs(ptr.vx));
+          var a = Math.min(ptr.px, ptr.x) - 10, b = Math.max(ptr.px, ptr.x) + 10;
+          if (b < l.x0 || a > l.x1) return;
+          var c0 = Math.max(0, Math.round((a - p.x0) / COL)), c1 = Math.min(n - 1, Math.round((b - p.x0) / COL)), to = dir > 0 ? c1 + 1 : c0 - 1;
+          [[p.h, "snow"], [p.s, "sand"], [p.w, "spray"]].forEach(function (m) {
+            var sum = 0; for (var c = c0; c <= c1; c++) { var part = m[0][c] * 0.9; sum += part; m[0][c] -= part; }
+            for (var k = 0; k < 8 && sum > 0.01; k++) {
+              var at = to + dir * k, part = k === 7 ? sum : sum * 0.3; sum -= part;
+              if (at >= 0 && at < n) m[0][at] += part;
+              else if (!p.ends) break;
+              else for (var g2 = 0; g2 < Math.min(14, part / 0.9); g2++) off(p, m[1], dir, v * rnd(0.4, 0.8));
+            }
+          });
+          rest.forEach(function (q) {
+            var x = p.x0 + q.off; if (q.rest !== p || x < a || x > b) return;
+            q.off = (dir > 0 ? b : a) - p.x0 + dir * rnd(0, 6);
+            if (p.ends && (q.off < 2 || q.off > (n - 1) * COL - 2)) { q.x = dir > 0 ? l.x1 + 3 : l.x0 - 3; q.y = l.y - 3; q.rest = null; q.vx = dir * v * 0.6; q.vy = -rnd(10, 60); q.life = 0.5; }
+          });
+        });
+        ptr.px = ptr.x; ptr.vx *= Math.exp(-10 * dt); ptr.vy *= Math.exp(-10 * dt);
+      }
+    }
+    function draw() {
+      g.clearRect(0, 0, W, H);
+      var L = ledges();
+      // Settled: sand, snow, then water on top.
+      L.forEach(function (l) {
+        var p = pile(l);
+        for (var c = 0; c < p.h.length; c++) {
+          var x = p.x0 + c * COL; if (x < l.x0 || x >= l.x1) continue;
+          var s = p.s[c], h = p.h[c], w = p.w[c] > 0.15 ? 2 + p.w[c] * 0.6 : 0, y = l.y;
+          if (s >= 0.5) { g.fillStyle = p.w[c] > 0.15 ? "#a88a58" : "#d9bc85"; g.fillRect(x, y - s, COL + 0.7, s); }
+          if (h >= 0.5) { g.fillStyle = "rgba(245,247,252,.95)"; g.fillRect(x, y - s - h, COL, h); }
+          if (w) { var e = p.ends ? Math.min(c, p.h.length - 1 - c) * COL : 99, drop = e < 7 ? 7 - Math.sqrt(49 - (7 - e) * (7 - e)) : 0; w += 0.6 * Math.sin(x * 0.09 - t * 5); g.fillStyle = "rgba(205,225,248,.32)"; g.fillRect(x, y - s - h - w + drop, COL, w); g.fillStyle = "rgba(235,245,255,.75)"; g.fillRect(x, y - s - h - w + drop, COL, 1); }
+        }
+      });
+      parts.forEach(function (q) {
+        if (q.k === "snow") { g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(q.x, q.y, q.s / 2, 0, 6.283); g.fill(); }
+        else if (q.k === "sand") { g.fillStyle = "#dcc08a"; g.fillRect(q.x, q.y, q.s, q.s); }
+        else if (q.k === "rain") { var v = Math.hypot(q.vx, q.vy), len = Math.max(8, v * 0.03); g.strokeStyle = "rgba(205,225,248,.6)"; g.lineWidth = q.s; g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(q.x - q.vx / v * len, q.y - q.vy / v * len); g.stroke(); }
+        else if (q.side) { g.strokeStyle = "rgba(215,232,250,.6)"; g.lineWidth = 2; g.lineCap = "round"; g.beginPath(); g.moveTo(q.x, q.y - 9); g.lineTo(q.x, q.y); g.stroke(); }
+        else if (q.k === "spray" || q.k === "drip") { g.fillStyle = "rgba(215,232,250,.85)"; g.beginPath(); g.arc(q.x, q.y, q.s * 0.7, 0, 6.283); g.fill(); }
+        else { g.save(); g.translate(q.x, q.y); g.rotate(q.rot); g.fillStyle = q.k === "petal" ? "#ffcfdd" : LEAF[q.hue]; g.beginPath(); g.ellipse(0, 0, q.s * (q.k === "petal" ? 0.32 : 0.28), q.s * 0.5, 0, 0, 6.283); g.fill(); if (q.k === "leaf") { g.strokeStyle = "rgba(0,0,0,.25)"; g.lineWidth = 1; g.beginPath(); g.moveTo(0, -q.s * 0.45); g.lineTo(0, q.s * 0.5); g.stroke(); } g.restore(); }
+      });
+    }
+    var running = false, prev = 0;
+    function frame(ts) {
+      if (!running) return;
+      var dt = Math.min(0.05, (ts - prev) / 1000 || 0.016); prev = ts;
+      step(reduce ? dt * 0.5 : dt); draw();
+      requestAnimationFrame(frame);
+    }
+    new IntersectionObserver(function (e) { var on = e[0].isIntersecting; if (on && !running) { running = true; prev = performance.now(); requestAnimationFrame(frame); } running = on; }).observe(desk);
+    window.addEventListener("resize", size);
+    document.querySelectorAll(".ctl [data-fx]").forEach(function (b) {
+      b.addEventListener("click", function () { fx[b.dataset.fx] = !fx[b.dataset.fx]; b.classList.toggle("on", fx[b.dataset.fx]); want(); });
+    });
+    document.querySelectorAll(".ctl [data-wind]").forEach(function (b) {
+      b.addEventListener("click", function () { document.querySelectorAll(".ctl [data-wind]").forEach(function (x) { x.classList.toggle("on", x === b); }); wind = b.dataset.wind === "storm" ? "storm" : +b.dataset.wind; });
+    });
+    size(); want();
+  })();
+</script>
+</body>
+</html>

@@ -522,6 +522,7 @@ pub fn selftest() -> String {
                 None => false,
             };
             out += &format!("{:<4} tooltip shows on a resting tab icon\n", if ok { "OK" } else { "FAIL" });
+            out += &tab_hover_test(a);
             let mut untipped: Vec<u32> = Vec::new();
             for i in 0..a.modules.len() {
                 if !a.modules[i].has_tab() {
@@ -2973,7 +2974,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             a.glass_raw = None;
         }
         // The Settings window, at the same 2x scale.
-        for (name, tab, sec) in [("settings_general", 0u8, 0u8), ("settings_privacy", 0, SEC_PRIVACY), ("settings_look", 0, SEC_THEME), ("settings_features", 0, SEC_FEATURES), ("settings_shortcuts", 0, SEC_SHORTCUTS), ("settings_widgets", 0, SEC_WIDGETS), ("settings_panels", 0, SEC_PANELS), ("settings_location", 0, SEC_LOCATION), ("settings_taskbar", 1, 0), ("settings_bar_layout", 1, 1), ("settings_bar_widgets", 1, 4), ("settings_bar_screens", 1, 5)] {
+        for (name, tab, sec) in [("settings_general", 0u8, 0u8), ("settings_privacy", 0, SEC_PRIVACY), ("settings_look", 0, SEC_THEME), ("settings_features", 0, SEC_FEATURES), ("settings_shortcuts", 0, SEC_SHORTCUTS), ("settings_widgets", 0, SEC_WIDGETS), ("settings_panels", 0, SEC_PANELS), ("settings_location", 0, SEC_LOCATION), ("settings_taskbar", 1, 0), ("settings_bar_layout", 1, 1), ("settings_bar_widgets", 1, 4), ("settings_bar_screens", 1, 5), ("settings_ambience", 2, 0)] {
             a.sw_view(tab, sec);
             if let Some(sw) = a.swin.as_mut() {
                 if tab == 1 {
@@ -3731,7 +3732,7 @@ fn phase_tests(a: &mut App) -> String {
     let themes = a.sw_hits().iter().filter(|h| (S_THEME..S_THEME + 10).contains(&h.id) || h.id == S_CUSTOM).count();
     let look_ok = themes == 11 && a.sw_has(S_CBG) && a.sw_has(S_GLOW) && a.sw_has(S_SECONDS);
     a.sw_view(0, 0);
-    let look_ok = look_ok && a.sw_has(S_MOTION) && a.sw_has(S_SIZE) && a.sw_has(S_MAKE_ROOM);
+    let look_ok = look_ok && a.sw_has(S_MOTION) && a.sw_has(S_TAB_HOVER) && a.sw_has(S_SIZE) && a.sw_has(S_MAKE_ROOM);
     let left = a.swin.as_ref().map_or(-1.0, |sw| sw.room[SEC_THEME as usize].min(sw.room[0]));
     a.close_settings();
     out += &format!("{:<4} Theme and Appearance: 11 themes, your own colours, size, motion and glow fit ({:.0} DIPs left)\n", ok(look_ok && left >= 0.0), left);
@@ -3742,6 +3743,101 @@ fn phase_tests(a: &mut App) -> String {
     a.settings.save();
     a.tick();
     out
+}
+
+/// Self-test: resting on a panel's icon opens it, when that's switched on.
+fn tab_hover_test(a: &mut App) -> String {
+    let start = (a.tab, a.expanded, a.settings.clone());
+    a.settings.hidden_panels.clear();
+    a.keyboard = None;
+    a.expanded = true;
+    a.press = None;
+    // Come to an icon from below, rest there for `secs`; what's open then?
+    // (The time is wound back, not waited for.)
+    let go = |a: &mut App, from: usize, to: u32, secs: f64| {
+        a.tab = from;
+        a.more_open = false;
+        a.hover = true;
+        a.mouse = (0.0, 0.0);
+        a.step_tab_rest(a.t());
+        let tgt = a.target();
+        a.cur = tgt;
+        a.render(tgt, 0.0);
+        let Some(r) = a.hits.iter().find(|h| h.module == APP_HIT && h.id == to).map(|h| h.rect) else { return (usize::MAX, false) };
+        a.on_mouse_move(r.cx(), r.cy());
+        if let Some(x) = a.tab_rest.as_mut() {
+            x.1 -= secs;
+        }
+        a.step_tab_rest(a.t());
+        (a.tab, a.more_open)
+    };
+    a.tab = a.modules.iter().position(|m| m.has_tab()).unwrap_or(0);
+    let tgt = a.target();
+    a.cur = tgt;
+    a.render(tgt, 0.0);
+    let ids: Vec<usize> = a.hits.iter().filter(|h| h.module == APP_HIT && (h.id as usize) < a.modules.len()).map(|h| h.id as usize).filter(|&i| a.modules[i].by_hover()).collect();
+    let mut fails: Vec<&str> = Vec::new();
+    if let [x, y, z, ..] = ids[..] {
+        let mut check = |ok: bool, what: &'static str| {
+            if !ok {
+                fails.push(what)
+            }
+        };
+        a.settings.extra.remove("tab_hover");
+        check(go(a, x, y as u32, 1.0) == (x, false), "off: stays");
+        a.settings.extra.insert("tab_hover".into(), "1".into());
+        check(go(a, x, y as u32, 0.0) == (x, false), "passing over: stays");
+        check(go(a, x, y as u32, 1.0) == (y, false), "resting: opens");
+        // It switched: the mouse still there, the bar moved under it.
+        a.tab = z;
+        a.step_tab_rest(a.t());
+        let m = a.mouse;
+        a.on_mouse_move(m.0 + 9.0, m.1);
+        a.on_mouse_move(m.0 + 9.0, m.1 + 4.0);
+        check(a.tab_rest.is_none(), "a nudge after a switch: stays");
+        check(go(a, x, GEAR, 1.0) == (x, false), "the gear: stays");
+        a.keyboard = Some(x);
+        check(go(a, x, y as u32, 1.0) == (x, false), "typing: stays");
+        a.keyboard = None;
+        if a.hits.iter().any(|h| h.module == APP_HIT && h.id == MORE) {
+            check(go(a, x, MORE, 1.0) == (x, true), "more: opens");
+            let r = a.hits.iter().find(|h| h.module == APP_HIT && h.id == MORE).map(|h| h.rect).unwrap();
+            a.on_down(r.cx(), r.cy());
+            a.on_up(r.cx(), r.cy());
+            check(a.more_open, "more: a click right after keeps it");
+            let tgt = a.target();
+            a.cur = tgt;
+            a.render(tgt, 0.0);
+            let card = a.hits.iter().find(|h| h.module == APP_HIT && (h.id as usize) < a.modules.len() && h.rect.y > r.y + r.h && a.modules[h.id as usize].by_hover()).map(|h| h.rect);
+            if let Some(c) = card {
+                a.on_mouse_move(c.cx(), c.cy());
+                check(a.tab_rest.is_none(), "more: its cards take a click");
+            }
+        }
+        // From the widest panel to any other: the mouse stays inside.
+        a.more_open = false;
+        a.tab_wide = 0.0;
+        let mut wide = 0.0f32;
+        for &i in &ids {
+            a.tab = i;
+            wide = wide.max(a.target().0);
+        }
+        a.tab = x;
+        check(a.edge().vertical() || a.target().0 >= wide, "the panel never gets narrower while open");
+        // Mirror (the camera) never opens this way.
+        let mir = a.modules.iter().position(|m| m.title() == "Mirror");
+        check(mir.is_some_and(|k| !a.modules[k].by_hover()), "mirror: takes a click");
+    } else {
+        fails.push("three icons");
+    }
+    (a.tab, a.expanded, a.settings) = start;
+    a.settings.save();
+    a.more_open = false;
+    a.hover = false;
+    a.tab_rest = None;
+    a.press = None;
+    a.mouse = (-1e4, -1e4);
+    format!("{:<4} resting on a panel's icon opens it, when switched on {fails:?}\n", if fails.is_empty() { "OK" } else { "FAIL" })
 }
 
 /// Self-test: tab overflow, shortcuts, export and import, the tour's presets.

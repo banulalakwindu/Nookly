@@ -258,6 +258,12 @@ def make(data, run, read_raw, wallpaper, fake_windows, rounded_mask, font):
         single("glass", "glass_color", "Liquid Glass", "Real glass: a smooth, blurred view of what's behind, with soft light along its edge. No outline.", ["Smooth blur", "Rim light", "Readable on any wallpaper", "Adapts to light and dark"])
     window("settings-panels", "settings_panels", "Your panel order", "Settings > Panels: drag the panels into the order the notch shows them.", ["Drag to reorder", "Numbered", "Reset order"])
     window("settings-location", "settings_location", "Location", "Settings > Location: your place, once, for the weather and prayer times.", ["Time zone (offline)", "Windows location", "Search a city"])
+    window("settings-ambience", "settings_ambience", "Nookly Ambience", "Settings > Ambience: what falls on your desktop, how much, and which way the wind blows.", ["Snow, rain, petals, leaves, sand", "Wind and storms", "Rests in full screen", "Beta"])
+    # The taskbar page has its own words beside this one: just the window.
+    win = shadowed(shot("settings_bar_layout"))
+    wp = wallpaper(win.width + 60, win.height + 40, 2.2)
+    wp.alpha_composite(win, (30, 20))
+    wp.convert("RGB").save(IMAGES / "settings-taskbar.png")
     window("settings-features", "settings_features", "Features", "Switch on only what you use; what's off doesn't run at all.", ["Minimal", "Student", "Work", "Everything", "Profiles"])
 
     # Nookly's own windows: install, uninstall, About and the tray menu.

@@ -152,7 +152,7 @@ fn demo_apps(b: &mut Bar) {
     for (k, (i, tip)) in [(1, "OneDrive - Up to date"), (3, "Microsoft Teams"), (11, "Settings"), (6, "Media Player"), (7, "Notepad"), (0, "Microsoft Edge")].iter().enumerate() {
         let a = b.apps.list[*i].clone();
         let icon = b.apps.icon(&a, 32).cloned();
-        tray.push(crate::tray::TrayIcon { owner: 1, id: k as u32, guid: None, callback: 0, version: 4, tip: tip.to_string(), hidden: false, icon, icon_ver: 1, pid: 0 });
+        tray.push(crate::tray::TrayIcon { owner: 1, id: k as u32, guid: None, callback: 0, version: 4, tip: tip.to_string(), hidden: false, icon, icon_ver: 1, pid: 0, borrowed: false });
     }
     crate::tray::demo(tray);
 }

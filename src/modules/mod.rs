@@ -289,6 +289,11 @@ pub trait Module {
     fn has_tab(&self) -> bool {
         true
     }
+    /// Resting on its icon may open it (Settings > Appearance > Switch
+    /// panels on hover). Not for a panel that does something by opening.
+    fn by_hover(&self) -> bool {
+        true
+    }
     /// Natural content size (DIPs) below the tab bar; centred in `PANEL`.
     fn size(&self) -> (f32, f32) {
         (440.0, 150.0)

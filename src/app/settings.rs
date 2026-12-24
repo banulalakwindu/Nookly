@@ -60,6 +60,16 @@ pub(super) const S_GOTO_MASCOT: u32 = 115;
 pub(super) const S_TURN_ON_WIDGETS: u32 = 116;
 pub(super) const S_THEME: u32 = 200; // + index into THEMES
 /// Settings > Taskbar.
+/// Settings > Ambience (keys: see src/bin/nookly-ambience/config.rs).
+pub(super) const S_AMB_FX: u32 = 600; // + index into AMB_FX
+pub(super) const S_AMB_AMOUNT: u32 = 610; // + 0 light, 1 normal, 2 heavy
+pub(super) const S_AMB_WIND: u32 = 615; // + index into AMB_WIND
+pub(super) const S_AMB_SETTLE: u32 = 620;
+pub(super) const S_AMB_AROUND: u32 = 621;
+pub(super) const S_AMB_POINTER: u32 = 622;
+pub(super) const S_AMB_FULLSCREEN: u32 = 623;
+pub(super) const S_AMB_BATTERY: u32 = 624;
+pub(super) const S_AMB_FPS: u32 = 625; // + 0 30 fps, 1 60 fps
 pub(super) const S_AMB_GET: u32 = 690;
 pub(super) const S_AMB_REMOVE: u32 = 691;
 pub(super) const S_BAR_SECTION: u32 = 700; // + index into BAR_SECTIONS
@@ -125,6 +135,7 @@ pub(super) const S_GLOW: u32 = 231;
 pub(super) const S_MOTION: u32 = 232;
 pub(super) const S_SIZE: u32 = 233; // + 0 smaller, 1 normal, 2 larger
 pub(super) const S_CFIX: u32 = 236;
+pub(super) const S_TAB_HOVER: u32 = 237;
 pub(super) const S_CBG: u32 = 240; // + index into CUSTOM_BG
 pub(super) const S_CTEXT: u32 = 250; // + index into CUSTOM_TEXT
 pub(super) const S_HIDEAPP_ADD: u32 = 260;
@@ -924,9 +935,20 @@ impl App {
             draw_logo(&mut ui, head.cut_left(36.0, 12.0).centered(36.0, 36.0));
             ui.text("Nookly", Rect::new(head.x, head.y, 170.0, 21.0), 16.0, col::TEXT, Weight::Semi, Align::Left);
             ui.text(&format!("Settings  \u{00B7}  {}", crate::modules::update::VERSION), Rect::new(head.x, head.y + 21.0, 170.0, 16.0), 11.5, col::DIM, Weight::Regular, Align::Left);
-            let seg = Rect::new(win.cx() - 180.0, head.y + 1.0, 360.0, 36.0);
+            let seg = Rect::new(win.cx() - 188.0, head.y + 1.0, 376.0, 36.0);
             ui.fill_rr(seg, 18.0, col::BTN);
-            for (k, cell) in seg.inset(3.0).columns(3, 4.0).into_iter().enumerate() {
+            // Each tab as wide as what's in it, with the same room around.
+            let names = ["Notch", "Taskbar", "Ambience"];
+            // Ambience is new: a small Beta tag beside its name.
+            let badge = beta_width(&mut ui) + 5.0;
+            let wide: Vec<f32> = names.iter().enumerate().map(|(k, n)| 18.0 + 7.0 + ui.measure(n, 12.5, Weight::Semi) + 1.0 + if k == 2 { badge } else { 0.0 }).collect();
+            let mut cells = seg.inset(3.0);
+            let spare = (cells.w - 8.0 - wide.iter().sum::<f32>()) / 3.0;
+            if let Some(v) = tight.as_mut().filter(|_| spare < 20.0) {
+                v.push("the tabs".into());
+            }
+            for (k, name) in names.into_iter().enumerate() {
+                let cell = cells.cut_left(wide[k] + spare, 4.0);
                 let sel = tab == k as u8;
                 if sel {
                     ui.fill_rr(cell, cell.h / 2.0, col::TEXT.with_a(0.16));
@@ -934,12 +956,13 @@ impl App {
                     ui.fill_rr(cell, cell.h / 2.0, col::TEXT.with_a(0.06));
                 }
                 let fg = if sel { col::TEXT } else { col::DIM };
-                let name = ["Notch", "Taskbar", "Ambience"][k];
                 let lw = ui.measure(name, 12.5, Weight::Semi);
-                let badge = 0.0;
-                let mut r = cell.centered(18.0 + 7.0 + lw + badge, cell.h);
+                let mut r = cell.centered(wide[k], cell.h);
                 mini_screen(&mut ui, r.cut_left(18.0, 7.0).centered(18.0, 13.0), k as u8, if sel { accent } else { fg });
                 ui.text(name, r.cut_left(lw + 1.0, 5.0), 12.5, fg, Weight::Semi, Align::Left);
+                if k == 2 {
+                    beta_tag(&mut ui, r.x, r.cy());
+                }
                 ui.hit_tip(cell, if k == 2 { S_TAB_AMBIENCE } else { S_TAB + k as u32 }, "");
             }
 
@@ -996,7 +1019,7 @@ impl App {
             } else if tab == 2 {
                 if amb_installed {
                     ui.text_wrap("It runs only while it's on, and never takes a click.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
-                    draw_ambience_tab(&mut ui, &mut tight, body, amb_on);
+                    draw_ambience_tab(&mut ui, &mut tight, body, &st, amb_on);
                 } else {
                     ui.text_wrap("An optional add-on: get it on the right if you'd like it.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
                     draw_ambience_get(&mut ui, body);
@@ -1055,9 +1078,10 @@ impl App {
                         for (k, (cell, (key, label))) in row.columns(3, 8.0).into_iter().zip([("s", "Smaller"), ("m", "Normal"), ("l", "Larger")]).enumerate() {
                             ui.chip(cell, label, S_SIZE + k as u32, size == key, accent);
                         }
-                        let r = c.cut_top(ROW_H, 0.0).columns(2, 8.0);
+                        let r = c.cut_top(ROW_H, 8.0).columns(2, 8.0);
                         switch_row(&mut ui, &mut tight, r[0], "Step aside for windows", "Slim, click-through bar over them", st.make_room, S_MAKE_ROOM);
                         switch_row(&mut ui, &mut tight, r[1], "Reduce motion", "No springy animations", x("reduce_motion"), S_MOTION);
+                        switch_row(&mut ui, &mut tight, c.cut_top(ROW_H, 0.0), "Switch panels on hover", "Rest on an icon at the top of the open notch, no click needed", x("tab_hover"), S_TAB_HOVER);
                     }
                     1 => {
                         group(&mut ui, &mut c, "Theme  \u{00B7}  the notch and every panel");
@@ -1420,8 +1444,12 @@ impl App {
                 let b = crate::gfx::contrast(hex(bg), hex(0x111111));
                 self.settings.extra.insert("custom_text".into(), if w >= b { "FFFFFF" } else { "111111" }.into());
             }
-            S_GLOW | S_MOTION => {
-                let k = if id == S_GLOW { "album_glow" } else { "reduce_motion" };
+            S_GLOW | S_MOTION | S_TAB_HOVER => {
+                let k = match id {
+                    S_GLOW => "album_glow",
+                    S_MOTION => "reduce_motion",
+                    _ => "tab_hover",
+                };
                 let on = self.settings.extra.get(k).map_or(false, |v| v == "1");
                 self.settings.extra.insert(k.into(), if on { "0" } else { "1" }.into());
             }
@@ -1646,6 +1674,31 @@ impl App {
             }
             S_BAR_GET => self.get_bar(),
             S_BAR_REMOVE => self.remove_bar(),
+            i if (S_AMB_FX..S_AMB_FX + AMB_FX.len() as u32).contains(&i) => {
+                let key = AMB_FX[(i - S_AMB_FX) as usize].0;
+                let on = amb_on(&self.settings, key);
+                self.settings.extra.insert(key.into(), if on { "0" } else { "1" }.into());
+            }
+            i if (S_AMB_AMOUNT..S_AMB_AMOUNT + 3).contains(&i) => {
+                self.settings.extra.insert("amb_amount".into(), ["light", "normal", "heavy"][(i - S_AMB_AMOUNT) as usize].into());
+            }
+            i if (S_AMB_WIND..S_AMB_WIND + AMB_WIND.len() as u32).contains(&i) => {
+                self.settings.extra.insert("amb_wind".into(), AMB_WIND[(i - S_AMB_WIND) as usize].0.into());
+            }
+            S_AMB_SETTLE | S_AMB_AROUND | S_AMB_POINTER | S_AMB_FULLSCREEN | S_AMB_BATTERY => {
+                let key = match id {
+                    S_AMB_SETTLE => "amb_settle",
+                    S_AMB_AROUND => "amb_around",
+                    S_AMB_POINTER => "amb_pointer",
+                    S_AMB_FULLSCREEN => "amb_fullscreen",
+                    _ => "amb_battery",
+                };
+                let on = amb_on(&self.settings, key);
+                self.settings.extra.insert(key.into(), if on { "0" } else { "1" }.into());
+            }
+            i if (S_AMB_FPS..S_AMB_FPS + 2).contains(&i) => {
+                self.settings.extra.insert("amb_fps".into(), if i == S_AMB_FPS { "30" } else { "60" }.into());
+            }
             S_AMB_GET => self.get_addon(AMB),
             S_AMB_REMOVE => self.remove_addon(AMB),
             S_DATA => open_later(crate::store::dir().display().to_string()),
@@ -2065,29 +2118,79 @@ fn draw_ambience_get(ui: &mut Ui, body: Rect) {
     );
 }
 
-/// The Ambience tab once the add-on is installed. (Its effect settings come
-/// with the add-on; for now, the switch and Remove.)
-fn draw_ambience_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, on: bool) {
+/// What can fall (setting key, name), and the winds (value, name).
+const AMB_FX: [(&str, &str); 5] = [("amb_snow", "Snow"), ("amb_rain", "Rain"), ("amb_petals", "Petals"), ("amb_leaves", "Leaves"), ("amb_sand", "Sand")];
+const AMB_WIND: [(&str, &str); 4] = [("still", "Still"), ("left", "\u{2190} Left"), ("right", "Right \u{2192}"), ("storm", "Stormy")];
+
+/// An Ambience setting that's on or off ("1"/"0"), with its default.
+fn amb_on(st: &Settings, key: &str) -> bool {
+    let default = matches!(key, "amb_snow" | "amb_around" | "amb_settle" | "amb_pointer" | "amb_fullscreen");
+    crate::barcfg::flag(st, key, default)
+}
+
+/// The "Beta" tag's width, and the tag itself (its left edge at x,
+/// centred on cy): Ambience is new, and still settling in.
+fn beta_width(ui: &mut Ui) -> f32 {
+    ui.measure("Beta", 9.5, Weight::Semi) + 12.0
+}
+fn beta_tag(ui: &mut Ui, x: f32, cy: f32) {
+    let r = Rect::new(x, cy - 8.0, beta_width(ui), 16.0);
+    ui.fill_rr(r, 8.0, col::ACCENT.with_a(0.18));
+    ui.text("Beta", r, 9.5, col::ACCENT, Weight::Semi, Align::Center);
+}
+
+/// The Ambience tab once the add-on is installed.
+fn draw_ambience_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, on: bool) {
+    let accent = col::ACCENT;
     let mut c = body;
-    ui.text("Ambience", c.cut_top(26.0, 0.0), 19.0, col::TEXT, Weight::Semi, Align::Left);
+    let title = c.cut_top(26.0, 0.0);
+    ui.text("Ambience", title, 19.0, col::TEXT, Weight::Semi, Align::Left);
+    let tw = ui.measure("Ambience", 19.0, Weight::Semi);
+    beta_tag(ui, title.x + tw + 8.0, title.cy());
     let subr = c.cut_top(18.0, 14.0);
     if on {
-        let sub = "A gentle effect on your desktop that settles on your windows' edges";
+        let sub = "Weather on your desktop that settles on your windows' edges";
         ui.text(sub, subr, 11.5, col::DIM, Weight::Regular, Align::Left);
         fit(ui, tight, sub, 11.5, Weight::Regular, c.w);
     } else {
-        ui.text("Ambience is off. Turn it on with the switch on the left.", subr, 11.5, col::RED, Weight::Regular, Align::Left);
+        ui.text("Ambience is off. These apply when you turn it on (switch on the left).", subr, 11.5, col::RED, Weight::Regular, Align::Left);
     }
-    let card = c.cut_top(250.0, 14.0);
-    ui.fill_rr(card, 14.0, col::TEXT.with_a(0.045));
-    let mut k = card.inset(18.0);
-    ambience_picture(ui, k.cut_top(140.0, 16.0).centered(260.0, 140.0));
-    ui.text("More settings soon", k.cut_top(20.0, 6.0), 13.5, col::TEXT, Weight::Semi, Align::Center);
-    ui.text_wrap("Picking the effect, how much falls and how fast come in an update. For now it's on or off with the switch on the left.", k.cut_top(40.0, 0.0), 11.5, col::DIM, Weight::Regular, Align::Center);
+    group(ui, &mut c, "What falls  \u{00B7}  pick one or more");
+    for (i, (cell, (key, name))) in c.cut_top(30.0, 12.0).columns(5, 6.0).into_iter().zip(AMB_FX).enumerate() {
+        ui.chip(cell, name, S_AMB_FX + i as u32, amb_on(st, key), accent);
+    }
+    let mut row = c.cut_top(52.0, 12.0);
+    let mut left = row.cut_left((row.w - 16.0) * 0.42, 16.0);
+    group(ui, &mut left, "How much");
+    let amount = match st.extra.get("amb_amount").map(String::as_str) {
+        Some("light") => 0,
+        Some("heavy") => 2,
+        _ => 1,
+    };
+    for (i, (cell, name)) in left.cut_top(30.0, 0.0).columns(3, 6.0).into_iter().zip(["Light", "Normal", "Heavy"]).enumerate() {
+        ui.chip(cell, name, S_AMB_AMOUNT + i as u32, amount == i, accent);
+    }
+    group(ui, &mut row, "Wind");
+    let wind = st.extra.get("amb_wind").map(String::as_str).unwrap_or("still");
+    for (i, (cell, (key, name))) in row.cut_top(30.0, 0.0).columns(4, 6.0).into_iter().zip(AMB_WIND).enumerate() {
+        ui.chip(cell, name, S_AMB_WIND + i as u32, wind == key, accent);
+    }
+    switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Settles on window edges", "Snow and sand pile up, water runs off, petals and leaves come to rest", amb_on(st, "amb_settle"), S_AMB_SETTLE);
+    let mut pair = c.cut_top(ROW_H, 8.0);
+    let a = pair.cut_left((pair.w - 8.0) / 2.0, 8.0);
+    switch_row(ui, tight, a, "Only over the desktop", "Off: it falls in front of windows too", amb_on(st, "amb_around"), S_AMB_AROUND);
+    switch_row(ui, tight, pair, "Your pointer stirs it", "Move, click, or drag along an edge", amb_on(st, "amb_pointer"), S_AMB_POINTER);
+    let mut pair = c.cut_top(ROW_H, 8.0);
+    let a = pair.cut_left((pair.w - 8.0) / 2.0, 8.0);
+    switch_row(ui, tight, a, "Rests in full screen", "Games, videos and slides", amb_on(st, "amb_fullscreen"), S_AMB_FULLSCREEN);
+    switch_row(ui, tight, pair, "Rests on battery", "Saves power while unplugged", amb_on(st, "amb_battery"), S_AMB_BATTERY);
     let b = c.cut_bottom(30.0, 0.0);
     let rm = Rect::new(b.r() - 150.0, b.y, 150.0, 30.0);
     ui.button(rm, "Remove Ambience", S_AMB_REMOVE);
-    ui.text("The add-on runs only while it's on.", Rect::new(b.x, b.y, b.w - 160.0, 30.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
+    let fps60 = st.extra.get("amb_fps").is_some_and(|v| v == "60");
+    for (i, (cell, name)) in Rect::new(b.x, b.y, 250.0_f32.min(b.w - 170.0), 30.0).columns(2, 6.0).into_iter().zip(["30 fps \u{00B7} lighter", "60 fps \u{00B7} smoother"]).enumerate() {
+        ui.chip(cell, name, S_AMB_FPS + i as u32, fps60 == (i == 1), accent);
+    }
 }
 
 /// The Taskbar tab's sections, once the add-on is installed.
@@ -2520,6 +2623,15 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_MASTER_AMBIENCE => "Show the Ambience effect on your desktop, or not",
         S_AMB_GET => "Download the Ambience add-on and install it on this PC",
         S_AMB_REMOVE => "Turn Ambience off and delete the add-on from this PC",
+        i if (S_AMB_FX..S_AMB_FX + AMB_FX.len() as u32).contains(&i) => "Let this fall on your desktop, or not (pick as many as you like)",
+        i if (S_AMB_AMOUNT..S_AMB_AMOUNT + 3).contains(&i) => "How much falls at once",
+        i if (S_AMB_WIND..S_AMB_WIND + AMB_WIND.len() as u32).contains(&i) => "Which way the wind blows (stormy: strong gusts that turn about)",
+        S_AMB_SETTLE => "Things land on your windows' top edges and stay a while (off: they fall past)",
+        S_AMB_AROUND => "Draw only over the desktop, never across your windows (off: some of it falls in front of them)",
+        S_AMB_POINTER => "Moving your pointer stirs it, a click sends a gust, moving along an edge pushes the snow there (your clicks still reach your apps)",
+        S_AMB_FULLSCREEN => "Stop while a game, video or presentation fills the screen",
+        S_AMB_BATTERY => "Stop while this PC runs on battery",
+        i if (S_AMB_FPS..S_AMB_FPS + 2).contains(&i) => "Frames a second: 30 uses less power, 60 is smoother",
         S_BAR_AUTOHIDE => "Slide the taskbar away; touch the bottom edge of the screen to bring it back",
         S_BAR_HOVER => "Off: lists and pop-ups open only when you click",
         S_BAR_SCREENS => "A taskbar on every screen, or only on the main one",
@@ -2600,6 +2712,7 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         i if (S_CTEXT..S_CTEXT + 8).contains(&i) => "Text colour",
         S_CFIX => "Pick a text colour that's easy to read",
         S_GLOW => "The song's colour around the closed notch while music plays",
+        S_TAB_HOVER => "Off: click an icon to open its panel (Mirror always takes a click: it turns on the camera)",
         S_MOTION => "No springy animations: the notch and panels change at once",
         i if (S_SIZE..S_SIZE + 3).contains(&i) => "Make the notch and panels smaller or larger",
         S_HIDEAPP_ADD => "The notch hides while this app is in front",

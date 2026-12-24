@@ -22,6 +22,60 @@ const STATE: &str = "taskbar_state.txt";
 /// Windows' class name, so apps' tray icons reach it).
 pub const TRAY_MARK: PCWSTR = w!("Nookly.Tray");
 
+/// The window property where a Nookly bar (the notch, the taskbar add-on)
+/// tells what of it can be seen, for Nookly Ambience to land things on:
+/// screen pixels l, t, r, b packed as i16s. No property: nothing shows
+/// (slid away), or the bar doesn't tell.
+const SHAPE: PCWSTR = w!("Nookly.Shape");
+
+/// Tell what of this bar can be seen now (None: nothing). Cheap when it
+/// hasn't changed.
+pub fn set_shape(hwnd: HWND, r: Option<RECT>) {
+    let packed = r.map(|r| [r.left, r.top, r.right, r.bottom].iter().fold(0u64, |v, &x| (v << 16) | (x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u64)));
+    unsafe {
+        let now = GetPropW(hwnd, SHAPE);
+        let had = (!now.is_invalid()).then_some(now.0 as u64);
+        if had == packed {
+            return;
+        }
+        match packed {
+            // (0 would read as "no property"; a real bar is never all zeros.)
+            Some(v) if v != 0 => {
+                let _ = SetPropW(hwnd, SHAPE, Some(HANDLE(v as usize as *mut _)));
+            }
+            _ => {
+                let _ = RemovePropW(hwnd, SHAPE);
+            }
+        }
+        // Ambience reads it again (a bar sliding in or out doesn't move its
+        // window, so no window event tells it).
+        if let Ok(amb) = FindWindowW(w!("NooklyAmbience"), PCWSTR::null()) {
+            let _ = PostMessageW(Some(amb), RegisterWindowMessageW(SHAPE_MSG), WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Posted to Nookly Ambience when a bar's shape changes.
+pub const SHAPE_MSG: PCWSTR = w!("Nookly.ShapeChanged");
+
+/// What a bar said can be seen of it: None when it says nothing.
+pub fn shape(hwnd: HWND) -> Option<RECT> {
+    let p = unsafe { GetPropW(hwnd, SHAPE) };
+    if p.is_invalid() {
+        return None;
+    }
+    let v = p.0 as usize as u64;
+    let f = |s: u32| ((v >> s) & 0xffff) as u16 as i16 as i32;
+    Some(RECT { left: f(48), top: f(32), right: f(16), bottom: f(0) })
+}
+
+/// Does this bar tell what of it can be seen (so no property means hidden)?
+pub fn tells_shape(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    matches!(String::from_utf16_lossy(&buf[..n.min(buf.len())]).as_str(), "NooklyTaskbar" | "NooklyTaskbarMore")
+}
+
 /// The main Windows taskbar window (never the add-on's tray window).
 pub fn tray() -> Option<HWND> {
     let mut prev: Option<HWND> = None;

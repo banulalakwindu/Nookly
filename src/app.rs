@@ -71,6 +71,11 @@ const GEAR: u32 = 1000;
 const MORE: u32 = 1001;
 /// Narrowest tab before the rest go under ⋯.
 const TAB_MIN: f32 = 26.0;
+/// Switch panels on hover: rest this long on an icon (seconds), having come
+/// this far along the bar since the last switch, or back to the bar (it may
+/// move under the mouse when the new panel has another size).
+const TAB_REST: f64 = 0.15;
+const TAB_MOVED: f32 = 12.0;
 /// Welcome tour panel content size, its hits' module index and action ids.
 const ONBOARD_SIZE: (f32, f32) = (600.0, 214.0);
 const ONBOARD: usize = usize::MAX - 3;
@@ -461,6 +466,15 @@ pub struct App {
     last_front: String,
     /// Last plain click on the closed notch (for double-click).
     last_notch_click: f64,
+    /// Switch panels on hover: the icon the mouse rests on and since when;
+    /// where the mouse was at the last switch, and what was open then.
+    tab_rest: Option<(u32, f64)>,
+    tab_from: (f32, f32),
+    tab_seen: (usize, bool, bool),
+    /// The widest panel since the notch opened (0 while it's closed).
+    tab_wide: f32,
+    /// When resting on ⋯ opened it (a click right after doesn't close it).
+    more_rest: f64,
 }
 
 thread_local! {
@@ -728,6 +742,11 @@ impl App {
                 beat: 0.0,
                 last_front: String::new(),
                 last_notch_click: 0.0,
+                tab_rest: None,
+                tab_from: (0.0, 0.0),
+                tab_seen: (0, false, false),
+                tab_wide: 0.0,
+                more_rest: -10.0,
             };
             app.place();
             sound::set(app.settings.sound);
@@ -2694,6 +2713,9 @@ impl App {
         let vertical = self.edge().vertical();
         // Panels keep their upright (w, h); on side edges "along" is the height.
         let panel = |w: f32, h: f32, rad: f32| if vertical { (h, w, rad) } else { (w, h, rad) };
+        if self.mode() != Mode::Expanded {
+            self.tab_wide = 0.0;
+        }
         match self.mode() {
             Mode::Expanded => {
                 // Every tab shares one panel size so the tab bar never moves;
@@ -2712,6 +2734,11 @@ impl App {
                     let low = if m.fit_height() { 60.0 } else { modules::PANEL.1 };
                     (m.size().0.max(modules::PANEL.0), m.size().1.clamp(low, TALL_PANEL))
                 };
+                // Switched by hovering, it only grows while it's open: getting
+                // narrower would leave a mouse on an end icon outside, and
+                // close the notch.
+                let w = if self.tab_hover() && self.onboarding.is_none() { w.max(self.tab_wide) } else { w };
+                self.tab_wide = if self.onboarding.is_none() { w } else { 0.0 };
                 let (tab_h, pad) = self.panel_metrics();
                 let w = (w + 2.0 * pad).clamp(380.0, CANVAS_W - 40.0);
                 let h = (h + tab_h + pad + 8.0).clamp(80.0, CANVAS_H - 20.0);
@@ -2843,6 +2870,8 @@ impl App {
             }
         }
 
+        self.step_tab_rest(t);
+
         // Switching tabs cross-fades the content.
         let shown = (self.tab, false);
         if shown != self.shown {
@@ -2911,6 +2940,9 @@ impl App {
             Mode::Expanded => {
                 if self.onboarding.is_some() {
                     want(33);
+                }
+                if let Some((_, since)) = self.tab_rest {
+                    want(until(since + TAB_REST, 150));
                 }
                 for i in [Some(self.tab).filter(|_| !self.more_open), self.keyboard].into_iter().flatten() {
                     if i < self.modules.len() && self.enabled(i) && self.modules[i].animating() {
@@ -3114,6 +3146,16 @@ impl App {
             (along * (1.0 - k(self.vel.1)), depth * (1.0 - k(self.vel.0)))
         };
         let notch = self.edge_rect(along, depth);
+        // Tell Nookly Ambience what of the notch can be seen (snow and
+        // leaves land on it where it has a top: docked to the bottom or a
+        // side); the window itself is a larger canvas.
+        let shown = (depth >= 0.5 && !self.hidden).then(|| RECT {
+            left: self.origin.0 + (notch.x * self.scale).round() as i32,
+            top: self.origin.1 + (notch.y * self.scale).round() as i32,
+            right: self.origin.0 + ((notch.x + notch.w) * self.scale).round() as i32,
+            bottom: self.origin.1 + ((notch.y + notch.h) * self.scale).round() as i32,
+        });
+        crate::shell::set_shape(self.hwnd, shown);
         let goal = self.edge_rect(target.0, target.1);
         let edge = self.edge();
         let mode = self.mode();
@@ -3209,6 +3251,12 @@ impl App {
     /// edge) and kept inside the canvas.
     /// The tooltip of a hit: its own, or the owner's text for that id.
     fn tip_for(&self, h: &crate::ui::Hit) -> &'static str {
+        // Its panel opened by hovering: the name is beside the icons, and a
+        // tip would cover the panel's top.
+        let open = if self.more_open { MORE } else { self.tab as u32 };
+        if h.module == APP_HIT && h.id == open && self.tab_hover() && self.on_tab_bar() {
+            return "";
+        }
         if !h.tip.is_empty() {
             return h.tip;
         }
@@ -4213,6 +4261,7 @@ impl App {
                 }
             }
         }
+        self.watch_tab_rest();
         // Dragging a slider follows the mouse at the display's pace; hovering
         // needs less.
         if self.press.is_some() || entered {
@@ -4223,6 +4272,70 @@ impl App {
             if hit(old) != hit((x, y)) || self.hovers.iter().any(|r| r.contains(old.0, old.1) != r.contains(x, y)) {
                 self.set_frame_timer(25);
             }
+        }
+    }
+
+    /// Settings > Appearance > Switch panels on hover.
+    fn tab_hover(&self) -> bool {
+        self.settings.extra.get("tab_hover").is_some_and(|v| v == "1")
+    }
+
+    /// The mouse is level with the icons at the top (the gear's always there).
+    fn on_tab_bar(&self) -> bool {
+        self.hits.iter().any(|h| h.module == APP_HIT && h.id == GEAR && self.mouse.1 >= h.rect.y && self.mouse.1 < h.rect.y + h.rect.h)
+    }
+
+    /// The icon under the mouse that resting on would open: another panel's,
+    /// or ⋯ (not the gear: it opens a window; nor the cards behind ⋯).
+    fn tab_under(&self) -> Option<u32> {
+        // (Typing, dragging or pressing: the panel stays.)
+        if !self.tab_hover() || self.mode() != Mode::Expanded || self.onboarding.is_some() || self.keyboard.is_some() || self.press.is_some() || self.inner_drag.is_some() || self.drag_files || !self.on_tab_bar() {
+            return None;
+        }
+        let hit = self.hit_at(self.mouse.0, self.mouse.1).filter(|h| h.module == APP_HIT)?;
+        match hit.id {
+            MORE => (!self.more_open).then_some(MORE),
+            i => self.modules.get(i as usize).filter(|m| m.by_hover() && (self.more_open || i as usize != self.tab)).map(|_| i),
+        }
+    }
+
+    /// The mouse moved: is it on another panel's icon now?
+    fn watch_tab_rest(&mut self) {
+        if self.mode() == Mode::Expanded && !self.on_tab_bar() {
+            // Off the bar: coming back to an icon is meant.
+            self.tab_from.0 = f32::MIN;
+        }
+        let moved = (self.mouse.0 - self.tab_from.0).abs() >= TAB_MOVED;
+        let id = self.tab_under().filter(|_| moved || self.tab_rest.is_some());
+        if id != self.tab_rest.map(|r| r.0) {
+            self.tab_rest = id.map(|i| (i, self.t()));
+            if id.is_some() {
+                self.request_frame();
+            }
+        }
+    }
+
+    /// Rested long enough: open that panel. Whatever switched the panel
+    /// (a click, the wheel, this), the mouse has to move on for the next.
+    fn step_tab_rest(&mut self, t: f64) {
+        if let Some((id, since)) = self.tab_rest {
+            if self.tab_under() != Some(id) {
+                self.tab_rest = None;
+            } else if t - since >= TAB_REST {
+                self.more_open = id == MORE;
+                if id == MORE {
+                    self.more_rest = t;
+                } else {
+                    self.tab = id as usize;
+                    self.remember_tab();
+                }
+            }
+        }
+        let seen = (self.tab, self.more_open, self.mode() == Mode::Expanded);
+        if seen != self.tab_seen {
+            self.tab_seen = seen;
+            self.tab_from = self.mouse;
+            self.tab_rest = None;
         }
     }
 
@@ -4317,7 +4430,7 @@ impl App {
                 } else if hit.id == GEAR {
                     self.open_settings();
                 } else if hit.id == MORE {
-                    self.more_open = !self.more_open;
+                    self.more_open = !self.more_open || self.t() - self.more_rest < 0.6;
                 } else {
                     self.tab = hit.id as usize;
                     self.remember_tab();

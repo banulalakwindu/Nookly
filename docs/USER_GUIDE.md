@@ -41,7 +41,7 @@
 
 - **Hover** the notch to open it. Move the mouse away and it closes.
 - **Click** the notch to open it straight away.
-- The icons along the top of the open panel switch between features. The **mouse wheel** does too: roll down for the next panel, up for the previous one. On a list that scrolls (to-do, clipboard, lyrics) the wheel scrolls the list; over the icons it always switches.
+- The icons along the top of the open panel switch between features. The **mouse wheel** does too: roll down for the next panel, up for the previous one. To switch without clicking, turn on **Switch panels on hover** in Settings > Appearance and rest on an icon. On a list that scrolls (to-do, clipboard, lyrics) the wheel scrolls the list; over the icons it always switches.
 - It always opens on the panel you last picked, even after a restart. (A reminder can open another panel for a moment; next time it's back to yours.)
 - Don't use a panel? Switch it off in **Settings > Features**. When more panels are on than fit in the tab bar, the rest sit under **⋯**.
 - **Win+Alt+N** opens and closes the notch from anywhere (change it in Settings > Shortcuts).
@@ -427,7 +427,7 @@ Under the Notch tab's switch are its eleven sections. At the bottom of each, a l
 
 | Section | What's in it |
 |---|---|
-| **Appearance** | Style (Full, Slim, Compact, Pill or Hidden); position (Top, Bottom, Left, Right, Center); **Size** (smaller, normal or larger notch and panels); **Step aside for windows** (smart hide, on by default); **Reduce motion** |
+| **Appearance** | Style (Full, Slim, Compact, Pill or Hidden); position (Top, Bottom, Left, Right, Center); **Size** (smaller, normal or larger notch and panels); **Step aside for windows** (smart hide, on by default); **Reduce motion**; **Switch panels on hover** (off by default: rest on an icon at the top of the open notch to open its panel; Mirror still takes a click, as it turns on the camera) |
 | **Theme** | Ten themes including Liquid Glass, and **Yours** (pick a background and a text colour; it shows the contrast and **Fix it** picks a readable text colour); **12-hour clock** (4:20 PM, the default, or 16:20); **Seconds on the clock**; **Song colour around the notch** |
 | **Mascot** | Which companion shows, or Clock for none; where it sits (Left / Center / Right); **Always out**; **On the taskbar** |
 | **Panels** | The order of the panels in the notch's tab bar: drag a panel to its new place (the number shows its position). **Reset order** puts them back |
@@ -468,6 +468,25 @@ A taskbar that replaces Windows' own, in the notch's shape and theme. It's a sep
 - **General**: Auto-hide (the Windows key brings it out with Start), Open on hover, centred or left, three sizes.
 - **Theme**: the same as the notch, or the taskbar's own: every theme, Liquid Glass and your own colours, just like the notch's.
 - A widget works even when its feature's notch panel is hidden: the notch and the taskbar are separate.
+
+## Nookly Ambience (optional add-on, beta)
+
+Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blowing sand, falling over the desktop and settling on the top edges of your windows. It's a separate add-on of about 0.4 MB: **Settings > Ambience > Download Ambience** fetches the one of your Nookly's version from its GitHub release, checks its SHA-256 and installs it beside Nookly. Switch it on with the switch at the top left of the tab. Until you download it nothing of it is on your PC; **Remove Ambience** deletes it again. It's in **beta**: it works, and it's still being tuned.
+
+<img src="images/settings-ambience.png" alt="Settings > Ambience">
+
+- **What falls** (pick one or more): **Snow** settles and piles up on window tops, rounds off at the corners, and once an edge is full it pushes outward and slides off the corners now and then; it melts away slowly. **Rain** falls in streaks along the wind, splashes, and leaves a thin film of water along the edges that runs round the corners, trickles down the windows' sides and drips off the bottom. **Petals** flutter down rocking to and fro and come to rest on edges for a while. **Leaves** swing and tumble down in autumn colours. Both stack where they meet, slip off round the corners, slide along in the wind, and a strong gust lifts them off again. **Sand** falls straight down in still air and blows across in the wind, and piles up where it settles.
+- **Together** they act on each other: rain turns snow to slush and melts it, darkens sand and holds it down in the wind, and makes petals and leaves stick or float along; sand that falls on snow lies in it and is left when the snow melts; snow and sand cover the petals and leaves lying there.
+- **How much**: Light, Normal or Heavy.
+- **Wind**: Still, from the left, from the right, or **Stormy** (strong gusts that turn about now and then). Snow and petals go with the wind almost at once; rain bends with it slowly. Stormy wind also blows settled snow and dry sand along the edges and off the end.
+- **Settles on window edges**: things land on the edges of your windows, the taskbar (Nookly's or Windows', while it shows) and the notch where it has a top. Off: they fall past. Drag a window slowly and what lies on it goes along; drag it fast and it's shaken off. Close or minimize it and it falls.
+- **Only over the desktop** (on): falling things are drawn only over the desktop, never across your windows; what lies on the edges still shows. Off: some of them fall in front of your windows too, and the rest still settle on the edges. Nookly's own windows, the taskbar and open menus are always kept clear.
+- **Your pointer stirs it** (on): move through it and things get out of your way (rain breaks on your pointer, and it's dry under it); click and a gust blows out from it; move along an edge and what lies there is pushed ahead of your pointer: snow and sand into a heap, petals and leaves together, water in a wave. Push it over the end and it flies off the corner, further the faster you push. Your clicks always go to the app under the pointer as usual: Ambience never takes a click.
+- **Rests in full screen** (on): while a game, a video or a presentation fills a screen, nothing is drawn or worked out there (nor while your PC is locked). **Rests on battery** (off): stops while your PC is unplugged.
+- **30 fps · lighter** or **60 fps · smoother**.
+- It covers every screen. Each screen has its own; how much falls follows its size.
+
+**What it costs**: a little CPU while things fall: about 2% of a 12-thread PC on two screens at Heavy and 60 fps, less with the lighter settings. Like a moving wallpaper, it keeps your graphics chip a little busier while things are moving (about half a watt on a laptop's built-in graphics); once everything has settled and nothing moves, it draws nothing. Fewer effects, Light, 30 fps and the rest switches keep it lowest.
 
 ## Uninstalling
 

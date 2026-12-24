@@ -29,6 +29,7 @@ mod layout;
 mod menu;
 mod peek;
 mod render;
+mod theirs;
 mod tray;
 mod unread;
 
@@ -70,8 +71,9 @@ const RAD: f32 = 16.0;
 /// A bubble keeps this far inside the ends of what it grows out of (room
 /// for its flares and the parent's rounded corners).
 pub const HOLD: f32 = 44.0;
-/// Hover this long on an app (or the overflow tile) to open its pop-up.
-const HOVER_OPEN: f32 = 0.45;
+/// Hover this long on an app (or the overflow tile) to open its pop-up:
+/// just enough that crossing the bar doesn't open one.
+const HOVER_OPEN: f32 = 0.12;
 /// Rest this long on a window in a pop-up to see it on the screen.
 const PEEK_WAIT: f32 = 0.35;
 /// An app asking to be looked at: its glow beats this long, and an
@@ -691,6 +693,10 @@ impl Bar {
         if p != self.popup {
             self.pop_since = Instant::now();
         }
+        // Icons only Windows knows may have come or gone.
+        if matches!(p, Some(Pop::Tray(_))) && !matches!(self.popup, Some(Pop::Tray(_))) && !demo() {
+            theirs::look();
+        }
         if p.is_none() || !Pop::same(self.popup, p.unwrap_or(Pop::Overflow(0.0))) {
             self.close_sub();
         }
@@ -777,16 +783,25 @@ impl Bar {
         let (x0, x1) = self.bar_span(bar_w);
         let cx = ax.clamp(x0 + HOLD + w / 2.0, (x1 - HOLD - w / 2.0).max(x0 + HOLD + w / 2.0));
         let g = bubble::Goal { cx, w, h, base: self.content().y, from_w: items::TILE };
-        if self.pop_b.is_none() {
-            self.pop_b = bubble::Bubble::new();
-            if let Some(b) = &self.pop_b {
-                drop::register(b.hwnd);
-            }
-        }
+        self.make_pop();
         if let Some(b) = self.pop_b.as_mut() {
             if b.goal != Some(g) {
                 b.open(g);
             }
+        }
+    }
+
+    /// The pop-up's window, unless it's there.
+    fn make_pop(&mut self) {
+        if self.pop_b.is_none() {
+            let t = Instant::now();
+            // (Kept half a minute from now, also if it never opens.)
+            self.pop_since = t;
+            self.pop_b = bubble::Bubble::new();
+            if let Some(b) = &self.pop_b {
+                drop::register(b.hwnd);
+            }
+            dbg_log(&format!("pop-up's window made in {} ms", t.elapsed().as_millis()));
         }
     }
 
@@ -1120,6 +1135,9 @@ impl Bar {
                         }));
                     } else {
                         waiting = true;
+                        // Its window is made meanwhile (free_pops let the
+                        // last one go).
+                        self.make_pop();
                     }
                 }
             }
@@ -1235,6 +1253,20 @@ impl Bar {
         Rect::new(x, self.h - d, w, d)
     }
 
+    /// Tell Nookly Ambience what of the bar can be seen (things land on
+    /// it): its body on the screen, or nothing while it's slid away.
+    fn tell_shape(&self, body: Rect) {
+        let mut win = RECT::default();
+        let seen = self.depth.pos >= BAR_H * 0.5 && unsafe { GetWindowRect(self.hwnd, &mut win) }.is_ok();
+        let r = seen.then(|| RECT {
+            left: win.left + (body.x * self.scale).round() as i32,
+            top: win.top + (body.y * self.scale).round() as i32,
+            right: win.left + ((body.x + body.w) * self.scale).round() as i32,
+            bottom: win.top + ((body.y + body.h) * self.scale).round() as i32,
+        });
+        shell::set_shape(self.hwnd, r);
+    }
+
     /// Where the content sits: the full-size bar, centred on the body (so
     /// it stays still while the shape wobbles around it).
     pub fn content(&self) -> Rect {
@@ -1311,6 +1343,7 @@ impl Bar {
         g.begin(self.scale);
         let mut hits = Vec::new();
         let body = self.body();
+        self.tell_shape(body);
         let ear = BAR_H / 4.0;
         let t = self.t();
         let mouse = self.mouse;
@@ -1454,6 +1487,9 @@ impl Bar {
                 let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             b.visible = true;
+            if !sub {
+                dbg_log(&format!("pop-up on screen {} ms after the mouse came", self.hover_since.elapsed().as_millis()));
+            }
         }
         if sub {
             self.sub_b = Some(b);
@@ -1929,7 +1965,7 @@ impl Bar {
             return;
         }
         h.looked = Instant::now();
-        let open = menu_showing() || menus_of(h.pid).iter().any(|w| !h.before.contains(w));
+        let open = theirs::clicking() || menu_showing() || menus_of(h.pid).iter().any(|w| !h.before.contains(w));
         h.open |= open;
         if !open && (h.open || h.since.elapsed().as_secs_f32() > TRAY_WAIT) {
             self.tray_hold = None;
@@ -2618,7 +2654,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_KEEP_HIDDEN => {
-            shell::keep_hidden();
+            // (Not while its hidden icons are clicked through it.)
+            if !theirs::clicking() {
+                shell::keep_hidden();
+            }
             LRESULT(0)
         }
         WM_APPS_CHANGED => LRESULT(0),
@@ -2676,6 +2715,11 @@ fn hook_explorer() {
     unsafe {
         SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT);
     }
+}
+
+/// Windows' taskbar was up for a click (see theirs.rs): hide it again.
+fn hide_windows_again() {
+    post_bar(WM_KEEP_HIDDEN);
 }
 
 fn post_bar(msg: u32) {
@@ -3026,7 +3070,9 @@ fn run_loop() {
             }
         }
         if SCREENS_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            shell::keep_hidden();
+            if !theirs::clicking() {
+                shell::keep_hidden();
+            }
             sync_screens();
         }
         // Window events come in bursts: read the list at most every 50 ms.
@@ -3164,6 +3210,17 @@ fn main() {
                 .map(|x| format!("{} | {} | {} | pinned={} | windows={:?}\n", x.key, x.name, x.launch, x.pinned, x.windows.iter().map(|&h| (apps::title(h), apps::debug_ids(h))).collect::<Vec<_>>()))
                 .collect();
             let _ = std::fs::write(args.get(i + 1).cloned().unwrap_or_else(|| "apps.txt".into()), out);
+            return;
+        }
+        // `--dump-tray <file>`: every tray icon, as the hidden icons show them.
+        if let Some(i) = args.iter().position(|a| a == "--dump-tray") {
+            tray::start(HWND::default());
+            std::thread::sleep(std::time::Duration::from_secs(7));
+            let out: String = tray::icons()
+                .iter()
+                .map(|t| format!("{} | {} | id {} | size {} | from {}\n", apps::exe_of(t.pid).unwrap_or_default(), t.tip.replace(['\r', '\n'], " "), t.id, t.icon.as_ref().map_or(0, |i| i.0), if t.borrowed { "Windows" } else { "the app" }))
+                .collect();
+            let _ = std::fs::write(args.get(i + 1).cloned().unwrap_or_else(|| "tray.txt".into()), out);
             return;
         }
         let mutex = CreateMutexW(None, true, w!("Local\\Nookly.Taskbar"));
