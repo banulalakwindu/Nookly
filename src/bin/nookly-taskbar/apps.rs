@@ -292,7 +292,7 @@ fn eligible(h: HWND, me: u32) -> bool {
         if pid == me || title(h).is_empty() {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NooklyNotch" | "NooklySettings")
+        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NooklyNotch")
     }
 }
 
