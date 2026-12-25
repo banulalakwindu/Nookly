@@ -399,6 +399,14 @@ impl App {
             unsafe {
                 let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
                 let _ = SetForegroundWindow(h);
+                // Restored, Windows may have put it elsewhere (its screen is
+                // gone), and WM_MOVE can't reach us in here.
+                let mut r = RECT::default();
+                if GetWindowRect(h, &mut r).is_ok() {
+                    if let Some(sw) = self.swin.as_mut() {
+                        sw.pos = (r.left, r.top);
+                    }
+                }
             }
             // Now that it shows, the timers can start.
             self.sw_render();
@@ -458,11 +466,23 @@ impl App {
     /// Draw the window and push it to the screen.
     pub(super) fn sw_render(&mut self) {
         let Some(mut sw) = self.swin.take() else { return };
+        // Minimized: nothing is drawn, as sending a picture to the screen
+        // would also put the window back on it. Its timer stops.
+        if unsafe { IsIconic(sw.hwnd).as_bool() } {
+            if sw.animating > 0 {
+                sw.animating = 0;
+                unsafe {
+                    let _ = KillTimer(Some(sw.hwnd), TIMER_ANIM);
+                }
+            }
+            self.swin = Some(sw);
+            return;
+        }
         self.sw_draw(&mut sw);
         sw.gfx.end_and_present(sw.hwnd, sw.pos.0, sw.pos.1);
         // The mascot tiles blink and watch the cursor, and the Widgets panel
         // shows live values: a slow timer, only while they are on screen.
-        let visible = unsafe { IsWindowVisible(sw.hwnd).as_bool() && !IsIconic(sw.hwnd).as_bool() };
+        let visible = unsafe { IsWindowVisible(sw.hwnd).as_bool() };
         // (20 fps for the mascots; once a second is plenty for widget values.)
         let anim = match (visible && sw.tab == 0, sw.section) {
             (true, SEC_MASCOT) => 50,
@@ -570,7 +590,7 @@ impl App {
                 unsafe {
                     let _ = ShowWindow(h, SW_MINIMIZE);
                 }
-                // (minimized: its timers stop on the next draw)
+                // (minimized: the draw below only stops its timer)
             }
             S_TOUR => {
                 self.close_settings();
@@ -830,6 +850,9 @@ impl App {
                 self.sw_render();
                 Some(LRESULT(0))
             }
+            // (Minimized, Windows parks it far off the screen: not a place to
+            // come back to.)
+            WM_MOVE if unsafe { IsIconic(hwnd).as_bool() } => None,
             WM_MOVE => {
                 sw.pos = (((lp.0 & 0xffff) as i16) as i32, (((lp.0 >> 16) & 0xffff) as i16) as i32);
                 None
