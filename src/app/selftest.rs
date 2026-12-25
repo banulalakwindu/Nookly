@@ -2954,6 +2954,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             // the picture can be laid on that same scene, lined up.
             let scene = std::env::var("NOOKLY_GLASS_SCENE").ok().filter(|p| std::path::Path::new(p).exists());
             let kinds: Vec<(String, &str)> = scene.into_iter().map(|p| (p, "glass_scene")).chain([("color".to_string(), "glass_color"), ("light".to_string(), "glass_light")]).collect();
+            let asked = std::env::var_os("NOOKLY_RENDER_BACKDROP");
             for (kind, name) in kinds {
                 // Safe: the self-test and doc renders run on one thread.
                 unsafe { std::env::set_var("NOOKLY_RENDER_BACKDROP", &kind) };
@@ -2968,7 +2969,10 @@ pub fn render_docs(dir: &std::path::Path) -> String {
                 write_raw(&a.gfx, &dir.join(format!("{name}.raw")), full);
             }
             // Safe: the self-test and doc renders run on one thread.
-            unsafe { std::env::remove_var("NOOKLY_RENDER_BACKDROP") };
+            match asked {
+                Some(k) => unsafe { std::env::set_var("NOOKLY_RENDER_BACKDROP", k) },
+                None => unsafe { std::env::remove_var("NOOKLY_RENDER_BACKDROP") },
+            }
             (a.settings.theme, a.tab) = (theme, tab);
             a.backdrop = None;
             a.glass_raw = None;
@@ -4053,6 +4057,21 @@ fn look_tests(a: &mut App) -> String {
     let glass_drawn = a.backdrop.is_some() || THEMES.iter().all(|t| !t.glass);
     out += &format!("{:<4} every theme draws the notch and panels; Liquid Glass has its backdrop {bad:?} {glass_drawn}
 ", ok(bad.is_empty() && glass_drawn));
+    // Settings wears each theme too, Liquid Glass over what's behind it.
+    let had = a.swin.is_some();
+    let mut other = Vec::new();
+    for t in THEMES.iter() {
+        a.settings.theme = t.key.to_string();
+        a.sw_view(0, 0);
+        if !a.sw_theme().is_some_and(|(s, behind)| s.key == t.key && behind == t.glass) {
+            other.push(t.key);
+        }
+    }
+    if !had {
+        a.close_settings();
+    }
+    out += &format!("{:<4} the Settings window wears every theme, Liquid Glass with what's behind it {other:?}
+", ok(other.is_empty()));
     // Liquid Glass follows the notch at once: while it changes size (a
     // panel switch) it shows the matching part of one grab, with no new
     // grab until it rests, and the glass covers exactly the new shape.

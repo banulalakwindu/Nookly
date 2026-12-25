@@ -7,7 +7,8 @@
 //! Kept cheap: the window and its drawing surface exist only while it is
 //! open (closing frees both), it draws only when something changes (a click,
 //! the mouse moving onto another control), and its only timers run while
-//! the Mascot tiles or the Widgets section are on screen.
+//! the Mascot tiles or the Widgets section are on screen, or, with Liquid
+//! Glass, to look now and then whether what's behind it changed.
 
 use super::*;
 
@@ -187,6 +188,23 @@ pub(super) const S_ALERT_VIEW: u32 = 480;
 const TIMER_ANIM: usize = 1;
 /// One-shot redraw (the "Checking..." label goes back after a few seconds).
 const TIMER_REDRAW: usize = 2;
+/// Liquid Glass: a look at the pixels around the window. Something moving
+/// there: often; else twice a second, less with nobody at the PC.
+const TIMER_BEHIND: usize = 3;
+const BEHIND_LIVE_MS: u32 = 100;
+const BEHIND_MS: u32 = 500;
+const BEHIND_IDLE_MS: u32 = 1500;
+/// ...and a fresh picture this often (s) whatever the look says.
+const BEHIND_EVERY: f32 = 8.0;
+
+/// Liquid Glass: what's behind the window, blurred, as last drawn.
+struct Behind {
+    bmp: windows::Win32::Graphics::Direct2D::ID2D1Bitmap,
+    generation: u32,
+    /// Where the window was (px), and the picture's place in it (DIPs).
+    pos: (i32, i32),
+    at: Rect,
+}
 
 pub struct SettingsWin {
     pub hwnd: HWND,
@@ -229,6 +247,19 @@ pub struct SettingsWin {
     /// Settings > Taskbar > Add widgets: which kind it lists.
     pub bar_group: u8,
     animating: u32,
+    /// Liquid Glass: the picture behind the window, whether it's bright
+    /// (light glass), whether to take a new one and when it was taken, the
+    /// last look around the window and the timer's pace.
+    behind: Option<Behind>,
+    glass_light: bool,
+    behind_due: bool,
+    behind_at: std::time::Instant,
+    behind_look: Option<u64>,
+    behind_ms: u32,
+    /// The window is being dragged: the whole desktop once, blurred, and
+    /// each step shows its part (taken with the first step).
+    moving: bool,
+    desktop: Option<(RECT, crate::glass::Backdrop)>,
     /// Self-test: space left at the bottom of each section, and labels that
     /// don't fit their control (only measured in test and docs runs).
     pub room: [f32; SECTIONS.len()],
@@ -313,6 +344,14 @@ impl SettingsWin {
                 bar_section: 0,
                 bar_group: 0,
                 animating: 0,
+                behind: None,
+                glass_light: false,
+                behind_due: false,
+                behind_at: std::time::Instant::now(),
+                behind_look: None,
+                behind_ms: 0,
+                moving: false,
+                desktop: None,
                 room: [0.0; SECTIONS.len()],
                 tight: Vec::new(),
             })
@@ -325,8 +364,109 @@ impl SettingsWin {
         let _ = self.gfx.resize((SW_W * s).ceil() as i32, (SW_H * s).ceil() as i32);
     }
 
+    /// The window's place on the screen (px).
+    fn area(&self) -> RECT {
+        RECT { left: self.pos.0, top: self.pos.1, right: self.pos.0 + self.gfx.pw, bottom: self.pos.1 + self.gfx.ph }
+    }
+
+    /// Liquid Glass: have the picture of what's behind the window (a new one
+    /// when it's due, or the window moved), and pick light or dark glass.
+    fn look_behind(&mut self) {
+        let fresh = self.behind.as_ref().is_some_and(|b| b.generation == self.gfx.generation && b.pos == self.pos);
+        if fresh && !self.behind_due {
+            return;
+        }
+        self.behind_due = false;
+        self.behind_at = std::time::Instant::now();
+        let all = desktop_area();
+        let win = self.area();
+        // Only what's on a screen: past it a grab is black.
+        let r = RECT { left: win.left.max(all.left), top: win.top.max(all.top), right: win.right.min(all.right), bottom: win.bottom.min(all.bottom) };
+        let (w, h, mut px, lum, r) = if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+            // Renders and tests: a made-up background, as for the notch.
+            let (w, h) = ((self.gfx.pw / 4).max(2) as u32, (self.gfx.ph / 4).max(2) as u32);
+            let kind = std::env::var("NOOKLY_RENDER_BACKDROP").unwrap_or_else(|_| "color".into());
+            let got = if kind.ends_with(".raw") { crate::glass::from_raw_file(&kind, w, h) } else { Some(crate::glass::sample(&kind, w, h)) };
+            let Some((w, h, px, lum)) = got else { return };
+            (w, h, px, lum, win)
+        } else if self.moving {
+            if self.desktop.is_none() {
+                self.desktop = crate::glass::capture_behind(self.hwnd, all).map(|b| (all, b));
+            }
+            let Some((from, b)) = &self.desktop else { return };
+            let Some(part) = crate::glass::part(b, *from, r) else { return };
+            part
+        } else {
+            let Some((w, h, px, lum)) = crate::glass::capture_behind(self.hwnd, r) else { return };
+            (w, h, px, lum, r)
+        };
+        // (A little hysteresis: no flicker between the two.)
+        if lum > 0.62 {
+            self.glass_light = true;
+        } else if lum < 0.5 {
+            self.glass_light = false;
+        }
+        crate::glass::tame(&mut px, self.glass_light);
+        let k = self.scale;
+        let at = Rect::new((r.left - win.left) as f32 / k, (r.top - win.top) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k);
+        let generation = self.gfx.generation;
+        if let Some(b) = self.behind.as_mut().filter(|b| b.generation == generation) {
+            if crate::gfx::refill_bitmap(&b.bmp, w, h, &px) {
+                (b.pos, b.at) = (self.pos, at);
+                return;
+            }
+        }
+        self.behind = self.gfx.make_bitmap(w, h, &px).map(|bmp| Behind { bmp, generation, pos: self.pos, at });
+    }
+
+    /// Liquid Glass, on its timer: did anything change around the window?
+    /// (What's around it can be seen without hiding it, so that's cheap.)
+    /// True: draw it again. Sets the timer's pace.
+    fn check_behind(&mut self, idle: bool) -> bool {
+        let w = self.area();
+        let (gap, th) = (6, 4);
+        let look = crate::glass::probe(&[
+            RECT { left: w.left, top: w.top - gap - th, right: w.right, bottom: w.top - gap },
+            RECT { left: w.left, top: w.bottom + gap, right: w.right, bottom: w.bottom + gap + th },
+            RECT { left: w.left - gap - th, top: w.top, right: w.left - gap, bottom: w.bottom },
+            RECT { left: w.right + gap, top: w.top, right: w.right + gap + th, bottom: w.bottom },
+        ]);
+        let changed = self.behind_look.is_some() && look != self.behind_look;
+        self.behind_look = look;
+        let ms = if changed { BEHIND_LIVE_MS } else if idle { BEHIND_IDLE_MS } else { BEHIND_MS };
+        // Just stopped: one more, for what the last picture missed.
+        let settled = !changed && self.behind_ms == BEHIND_LIVE_MS;
+        self.pace_behind(ms);
+        self.behind_due |= changed || settled || self.behind_at.elapsed().as_secs_f32() > BEHIND_EVERY;
+        self.behind_due
+    }
+
+    /// Set the glass timer's pace (0: stop it).
+    fn pace_behind(&mut self, ms: u32) {
+        if ms == self.behind_ms {
+            return;
+        }
+        self.behind_ms = ms;
+        unsafe {
+            if ms > 0 {
+                SetTimer(Some(self.hwnd), TIMER_BEHIND, ms, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_BEHIND);
+                self.behind_look = None;
+            }
+        }
+    }
+
     pub(super) fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|h| h.rect.contains(x, y)).copied()
+    }
+}
+
+/// All the screens together (px).
+fn desktop_area() -> RECT {
+    unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
     }
 }
 
@@ -422,6 +562,7 @@ impl App {
             unsafe {
                 let _ = KillTimer(Some(sw.hwnd), TIMER_ANIM);
                 let _ = KillTimer(Some(sw.hwnd), TIMER_REDRAW);
+                let _ = KillTimer(Some(sw.hwnd), TIMER_BEHIND);
                 let _ = DestroyWindow(sw.hwnd);
             }
         }
@@ -467,8 +608,10 @@ impl App {
     pub(super) fn sw_render(&mut self) {
         let Some(mut sw) = self.swin.take() else { return };
         // Minimized: nothing is drawn, as sending a picture to the screen
-        // would also put the window back on it. Its timer stops.
+        // would also put the window back on it. Its timers stop.
         if unsafe { IsIconic(sw.hwnd).as_bool() } {
+            sw.pace_behind(0);
+            sw.behind_due = true;
             if sw.animating > 0 {
                 sw.animating = 0;
                 unsafe {
@@ -483,6 +626,11 @@ impl App {
         // The mascot tiles blink and watch the cursor, and the Widgets panel
         // shows live values: a slow timer, only while they are on screen.
         let visible = unsafe { IsWindowVisible(sw.hwnd).as_bool() };
+        match (visible && sw.gfx.theme.glass, sw.behind_ms) {
+            (true, 0) => sw.pace_behind(BEHIND_MS),
+            (false, _) => sw.pace_behind(0),
+            _ => {}
+        }
         // (20 fps for the mascots; once a second is plenty for widget values.)
         let anim = match (visible && sw.tab == 0, sw.section) {
             (true, SEC_MASCOT) => 50,
@@ -529,6 +677,12 @@ impl App {
     /// Self-test: the window shows Settings control `id`.
     pub(super) fn sw_has(&self, id: u32) -> bool {
         self.swin.as_ref().map_or(false, |sw| sw.hits.iter().any(|h| h.module == SETTINGS && h.id == id))
+    }
+
+    /// Self-test: the theme the window was last drawn in, and whether it
+    /// had a picture of what's behind it.
+    pub(super) fn sw_theme(&self) -> Option<(crate::gfx::Theme, bool)> {
+        self.swin.as_ref().map(|sw| (sw.gfx.theme, sw.behind.is_some()))
     }
 
     /// Self-test: a line about the last drawn window, like `snap`.
@@ -590,7 +744,7 @@ impl App {
                 unsafe {
                     let _ = ShowWindow(h, SW_MINIMIZE);
                 }
-                // (minimized: the draw below only stops its timer)
+                // (minimized: the draw below only stops its timers)
             }
             S_TOUR => {
                 self.close_settings();
@@ -841,6 +995,24 @@ impl App {
                 self.close_settings();
                 Some(LRESULT(0))
             }
+            WM_TIMER if wp.0 == TIMER_BEHIND => {
+                if !sw.moving && sw.check_behind(Self::system_idle_secs() > 3.0) {
+                    self.sw_render();
+                }
+                Some(LRESULT(0))
+            }
+            WM_ENTERSIZEMOVE => {
+                sw.moving = true;
+                None
+            }
+            WM_EXITSIZEMOVE => {
+                sw.moving = false;
+                if sw.desktop.take().is_some() {
+                    sw.behind_due = true;
+                    self.sw_render();
+                }
+                None
+            }
             WM_TIMER => {
                 if wp.0 == TIMER_REDRAW {
                     unsafe {
@@ -855,11 +1027,16 @@ impl App {
             WM_MOVE if unsafe { IsIconic(hwnd).as_bool() } => None,
             WM_MOVE => {
                 sw.pos = (((lp.0 & 0xffff) as i16) as i32, (((lp.0 >> 16) & 0xffff) as i16) as i32);
+                // Glass shows what's behind its new place.
+                if sw.gfx.theme.glass {
+                    self.sw_render();
+                }
                 None
             }
             // Coming back to the window (or restoring it): settings may have
             // changed meanwhile (the notch was dragged to another edge).
             WM_ACTIVATE | WM_SIZE => {
+                sw.behind_due = true;
                 self.sw_render();
                 None
             }
@@ -937,16 +1114,35 @@ impl App {
         let accent = col::ACCENT;
         let mouse = sw.mouse;
         let mut room = None;
-        // The window wears the notch's theme (Liquid Glass has nothing behind
-        // it to blur here, so it uses the plain dark one).
-        sw.gfx.theme = if self.gfx.theme.glass { crate::gfx::THEMES[0] } else { self.gfx.theme };
+        // The window wears the notch's theme.
+        let mut theme = crate::gfx::pick_theme(&st, &st.theme, false);
+        if theme.glass {
+            sw.look_behind();
+            theme = if sw.behind.is_some() { sheet_glass(crate::gfx::pick_theme(&st, &st.theme, sw.glass_light)) } else { crate::gfx::THEMES[0] };
+        } else {
+            sw.behind = None;
+        }
+        sw.gfx.theme = theme;
         sw.hits.clear();
         sw.gfx.begin(sw.scale);
         {
             let mut ui = Ui { g: &mut sw.gfx, hits: &mut sw.hits, module: SETTINGS, mouse, t };
             let win = Rect::new(0.0, 0.0, SW_W, SW_H);
-            ui.fill_rr(win, 22.0, col::NOTCH);
-            ui.stroke_rr(win.inset(0.5), 21.5, col::TEXT.with_a(0.12), 1.0);
+            match sw.behind.as_ref().zip(ui.round_geometry(win, 22.0)) {
+                // Liquid Glass, as on the notch: what's behind, a tint, light.
+                Some((b, shape)) => {
+                    ui.push_layer(Some(&shape), 1.0);
+                    ui.image_rr(&b.bmp, b.at, 0.0);
+                    ui.fill_rect(win, col::NOTCH);
+                    ui.glass_rim(&shape, sw.glass_light, 40.0);
+                    ui.glass_sheen(Rect::new(win.x, win.y, win.w, 120.0), if sw.glass_light { 0.14 } else { 0.07 });
+                    ui.pop_layer();
+                }
+                None => {
+                    ui.fill_rr(win, 22.0, col::NOTCH);
+                    ui.stroke_rr(win.inset(0.5), 21.5, col::TEXT.with_a(0.12), 1.0);
+                }
+            }
             let mut body = win.inset(SW_PAD);
 
             // Header: logo and name, the two tabs, minimize and close.
@@ -1852,6 +2048,26 @@ struct Pick {
 const NOTCH_PICK: Pick = Pick { theme: S_THEME, custom: S_CUSTOM, bg: S_CBG, text: S_CTEXT, fix: S_CFIX, custom_key: "custom", prefix: "" };
 const BAR_PICK: Pick = Pick { theme: S_BAR_THEME, custom: S_BAR_CUSTOM, bg: S_BAR_CBG, text: S_BAR_CTEXT, fix: S_BAR_CFIX, custom_key: "custom_bar", prefix: "bar_" };
 
+/// Liquid Glass for a whole window of small text: a deeper tint than the
+/// notch's, and its faintest text nearer the dim one.
+fn sheet_glass(mut t: crate::gfx::Theme) -> crate::gfx::Theme {
+    if t.tint < 1.0 {
+        // (Coloured labels as dark as on the Light theme.)
+        (t.bg.a, t.tint) = (0.62, 0.6);
+    } else {
+        t.bg.a = 0.5;
+    }
+    t.faint = t.faint.lerp(t.dim, 0.5);
+    t
+}
+
+/// A shape in the notch's colour, solid also with Liquid Glass (little pictures of the
+/// notch, a row that covers others).
+fn solid_notch(ui: &mut Ui, r: Rect, rad: f32) {
+    let c = ui.themed(col::NOTCH).with_a(1.0);
+    ui.fill_rr_raw(r, rad, c);
+}
+
 /// The theme cards (every theme, then Yours), and with Yours its colours
 /// and how readable they are: the same picker for the notch and the taskbar.
 fn theme_picker(ui: &mut Ui, tight: &mut Tight, c: &mut Rect, st: &Settings, sel: &str, p: Pick) {
@@ -2010,15 +2226,15 @@ pub(super) fn style_tile(ui: &mut Ui, cell: Rect, s: NotchStyle, sel: bool, id: 
     match s {
         NotchStyle::Full => {
             let n = Rect::new(cx - 30.0, screen.y, 60.0, 13.0);
-            ui.fill_rr(n, 5.0, col::NOTCH);
+            solid_notch(ui, n, 5.0);
             ui.text("12:30", n, 8.0, col::TEXT, Weight::Semi, Align::Center);
         }
         NotchStyle::Slim => {
             let n = Rect::new(cx - 20.0, screen.y, 40.0, 13.0);
-            ui.fill_rr(n, 5.0, col::NOTCH);
+            solid_notch(ui, n, 5.0);
             ui.text("12:30", n, 8.0, col::TEXT, Weight::Semi, Align::Center);
         }
-        NotchStyle::Compact => ui.fill_rr(Rect::new(cx - 17.0, screen.y, 34.0, 8.0), 4.0, col::NOTCH),
+        NotchStyle::Compact => solid_notch(ui, Rect::new(cx - 17.0, screen.y, 34.0, 8.0), 4.0),
         NotchStyle::Pill => ui.fill_rr(Rect::new(cx - 15.0, screen.y + 3.0, 30.0, 3.0), 1.5, col::TEXT.with_a(0.8)),
         NotchStyle::Hidden => {
             for k in 0..5 {
@@ -2044,12 +2260,12 @@ fn taskbar_picture(ui: &mut Ui, ill: Rect) {
     ui.fill_rr_raw(ill, 16.0, hex(0x232327));
     ui.stroke_rr(ill, 16.0, col::TEXT.with_a(0.1), 1.0);
     let notch = Rect::new(ill.cx() - 34.0, ill.y, 68.0, 14.0);
-    ui.fill_rr(notch, 7.0, col::NOTCH);
+    solid_notch(ui, notch, 7.0);
     ui.ellipse(notch.cx() - 6.0, notch.cy(), 1.6, 2.6, col::TEXT);
     ui.ellipse(notch.cx() + 6.0, notch.cy(), 1.6, 2.6, col::TEXT);
     let bar = Rect::new(ill.cx() - 80.0, ill.b() - 22.0, 160.0, 22.0);
-    ui.fill_rr(bar, 9.0, col::NOTCH);
-    ui.fill_rect(Rect::new(bar.x, bar.b() - 9.0, bar.w, 9.0), col::NOTCH);
+    solid_notch(ui, bar, 9.0);
+    solid_notch(ui, Rect::new(bar.x, bar.b() - 9.0, bar.w, 9.0), 0.0);
     for k in 0..6 {
         let x = bar.x + 14.0 + k as f32 * 23.0;
         let ic = Rect::new(x, bar.cy() - 5.0, 11.0, 11.0);
@@ -2107,7 +2323,7 @@ fn ambience_picture(ui: &mut Ui, ill: Rect) {
     ui.fill_rr_raw(ill, 16.0, hex(0x232327));
     ui.stroke_rr(ill, 16.0, col::TEXT.with_a(0.1), 1.0);
     let win = Rect::new(ill.x + 60.0, ill.y + 62.0, 140.0, 62.0);
-    ui.fill_rr(win, 8.0, col::NOTCH);
+    solid_notch(ui, win, 8.0);
     ui.fill_rr(Rect::new(win.x + 10.0, win.y + 10.0, 50.0, 6.0), 3.0, col::TEXT.with_a(0.3));
     ui.fill_rr(Rect::new(win.x + 10.0, win.y + 22.0, 90.0, 5.0), 2.5, col::TEXT.with_a(0.15));
     // Falling (raw white, as below).
@@ -2241,7 +2457,7 @@ fn drag_ghost(ui: &mut Ui, cells: &[Rect], from: usize, accent: Color, row: impl
     // Solid underneath (it covers the rows it passes over), with a soft
     // shadow.
     ui.fill_rr(Rect::new(r.x, r.y + 3.0, r.w, r.h), 13.0, hex(0x000000).with_a(0.35));
-    ui.fill_rr(r, 11.0, col::NOTCH);
+    solid_notch(ui, r, 11.0);
     row(ui, r);
 }
 

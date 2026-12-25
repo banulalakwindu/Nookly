@@ -156,6 +156,26 @@ pub fn finish(w: u32, h: u32, mut px: Vec<u8>) -> Backdrop {
     (w, h, px, lum)
 }
 
+/// The part of a grab of `from` that `r` covers (screen pixels), its average
+/// luminance, and exactly where it is: whole pixels of the grab.
+pub fn part(b: &Backdrop, from: RECT, r: RECT) -> Option<(u32, u32, Vec<u8>, f32, RECT)> {
+    let (w, h, px, _) = b;
+    let (kx, ky) = (*w as f32 / (from.right - from.left) as f32, *h as f32 / (from.bottom - from.top) as f32);
+    let cell = |v: f32, max: u32| (v.max(0.0) as u32).min(max);
+    let (x0, y0) = (cell(((r.left - from.left) as f32 * kx).floor(), *w), cell(((r.top - from.top) as f32 * ky).floor(), *h));
+    let (x1, y1) = (cell(((r.right - from.left) as f32 * kx).ceil(), *w), cell(((r.bottom - from.top) as f32 * ky).ceil(), *h));
+    if x1 <= x0 + 1 || y1 <= y0 + 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+    for y in y0..y1 {
+        out.extend_from_slice(&px[((y * w + x0) * 4) as usize..((y * w + x1) * 4) as usize]);
+    }
+    let lum = out.chunks_exact(4).map(|p| 0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32).sum::<f32>() / (out.len() / 4) as f32 / 255.0;
+    let at = |x: u32, k: f32, o: i32| o + (x as f32 / k).round() as i32;
+    Some((x1 - x0, y1 - y0, out, lum, RECT { left: at(x0, kx, from.left), top: at(y0, ky, from.top), right: at(x1, kx, from.left), bottom: at(y1, ky, from.top) }))
+}
+
 /// Keep what's written on the glass readable: behind dark glass (white
 /// text) the brightest patches are toned down, behind light glass the
 /// darkest are lifted. The rest, most of the picture, is as it was.
@@ -238,6 +258,19 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
 
 #[cfg(test)]
 mod tests {
+    use super::{part, RECT};
+
+    #[test]
+    fn takes_a_part() {
+        // A 40x20 px desktop at -8,0, a quarter size: 10x5, each its own shade.
+        let px: Vec<u8> = (0..50u8).flat_map(|i| [i, i, i, 255]).collect();
+        let from = RECT { left: -8, top: 0, right: 32, bottom: 20 };
+        let (w, h, out, _, at) = part(&(10, 5, px, 0.0), from, RECT { left: 1, top: 5, right: 11, bottom: 12 }).unwrap();
+        assert_eq!((w, h, at.left, at.top, at.right, at.bottom), (3, 2, 0, 4, 12, 12));
+        assert_eq!(out.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(), [12, 13, 14, 22, 23, 24]);
+        assert!(part(&(10, 5, vec![0; 200], 0.0), from, RECT { left: 90, top: 5, right: 99, bottom: 12 }).is_none());
+    }
+
     #[test]
     fn tames() {
         // Mid-tones stay; white behind dark glass and black behind light don't.

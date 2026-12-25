@@ -1013,6 +1013,29 @@ impl Gfx {
         self.notch_path(r, rad, ear, edge, false)
     }
 
+    /// A rounded rectangle as a path (to clip to, or for the glass rim).
+    pub fn round_geometry(&self, r: Rect, rad: f32) -> Option<ID2D1PathGeometry> {
+        let arc = |p: Vector2| D2D1_ARC_SEGMENT {
+            point: p,
+            size: D2D_SIZE_F { width: rad, height: rad },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        };
+        self.path(|s| unsafe {
+            s.BeginFigure(pt(r.x + rad, r.y), D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLine(pt(r.r() - rad, r.y));
+            s.AddArc(&arc(pt(r.r(), r.y + rad)));
+            s.AddLine(pt(r.r(), r.b() - rad));
+            s.AddArc(&arc(pt(r.r() - rad, r.b())));
+            s.AddLine(pt(r.x + rad, r.b()));
+            s.AddArc(&arc(pt(r.x, r.b() - rad)));
+            s.AddLine(pt(r.x, r.y + rad));
+            s.AddArc(&arc(pt(r.x + rad, r.y)));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        })
+    }
+
     fn notch_path(&self, r: Rect, rad: f32, ear: f32, edge: Edge, closed: bool) -> Option<ID2D1PathGeometry> {
         let (len, dep) = if edge.vertical() { (r.h, r.w) } else { (r.w, r.h) };
         let rad = rad.min(dep / 2.0).min(len / 2.0).max(0.0);
