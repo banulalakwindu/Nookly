@@ -2,6 +2,12 @@
 
 Versions 0.1.x below were released before the Nookly name.
 
+## 1.0.3: A better Settings window
+
+- **Settings in Liquid Glass**: with that theme, the Settings window is real glass too, like the notch: a blurred view of what's behind it that follows as you drag it, light over bright windows and dark over dark ones. Before, it was plain black.
+- **Settings can be minimized**: its minimize button did nothing you could see, because the window came straight back.
+- **Nookly Taskbar shows the Settings window** while it's open, like any other window, so you can bring it back after minimizing it.
+
 ## 1.0.2: Weather on your desktop (beta)
 
 - **Nookly Ambience (beta)**: a new optional add-on, in its own tab in Settings. Snow, rain, cherry blossom petals, autumn leaves or blowing sand fall over your desktop and settle on the top edges of your windows, the taskbar and the notch:

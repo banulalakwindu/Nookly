@@ -251,7 +251,7 @@ The **Calendar** tab shows the month. Today has a red circle; days with to-do ta
 - **Themes**: **Black** (the default), **Graphite**, **Midnight**, **Rose**, **Forest**, **Ocean**, **Light**, **Blossom** (light pink), **Paper** (old paper) and **Liquid Glass**. A theme changes the notch and every panel. On the light themes, coloured labels are a little darker so they stay readable.
 <img src="images/glass.png" alt="Liquid Glass">
 
-- **Liquid Glass** is real-looking glass with no outline: a blurred, slightly more colourful view of what's behind the notch, with a soft light along the edge and from above. Very bright or dark patches behind it are toned down, so the text stays readable. Being see-through, it has a little less contrast than the solid themes. Over a bright window it turns into light glass with dark text, over a dark one into dark glass with white text. The notch still shows in screenshots and screen recordings (it hides only for the instant it looks behind itself).
+- **Liquid Glass** is real-looking glass with no outline: a blurred, slightly more colourful view of what's behind the notch, with a soft light along the edge and from above. Very bright or dark patches behind it are toned down, so the text stays readable. Being see-through, it has a little less contrast than the solid themes. Over a bright window it turns into light glass with dark text, over a dark one into dark glass with white text. The notch still shows in screenshots and screen recordings (it hides only for the instant it looks behind itself). The Settings window is the same glass, a little deeper so its small text is easy to read.
 - **Show seconds** puts seconds on the clock (4:20:15). The Slim and Compact notches get a little wider so nothing gets squeezed.
 
 ## Tools
@@ -416,7 +416,7 @@ At the bottom of **Settings > Features**, **Home**, **Work** and **Focus** each 
 
 <img src="images/settings-taskbar.png" alt="Settings > Taskbar > Layout">
 
-Open Settings with the **gear** at the end of the tab bar, a plain **right-click** on the notch (or on the taskbar mascot), or a **left-click** on the tray icon. Settings opens in a small window of its own, in your notch's theme; drag it by its header, close it with the **x** or Esc. It exists only while it's open, so it costs nothing the rest of the time.
+Open Settings with the **gear** at the end of the tab bar, a plain **right-click** on the notch (or on the taskbar mascot), or a **left-click** on the tray icon. Settings opens in a small window of its own, in your notch's theme (Liquid Glass included); drag it by its header, minimize it with the **-** button (it waits on the taskbar), close it with the **x** or Esc. It exists only while it's open, so it costs nothing the rest of the time.
 
 The window has two tabs, each with a **master switch** at the top of its sidebar:
 
