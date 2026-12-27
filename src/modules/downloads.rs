@@ -61,11 +61,16 @@ pub struct Downloads {
     shown: Option<(PathBuf, f64)>,
     /// Watching a test folder (self-test).
     test: bool,
+    /// Windows tells when the folder changes.
+    told: Option<crate::watch::Signal>,
 }
+
+/// Something came, went or was renamed in the folder.
+static NEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Downloads {
     pub fn new() -> Downloads {
-        Downloads { on: false, dir: None, dir_time: None, since: SystemTime::now(), checked: 0.0, pending: None, shown: None, test: false }
+        Downloads { on: false, dir: None, dir_time: None, since: SystemTime::now(), checked: 0.0, pending: None, shown: None, test: false, told: None }
     }
     fn name(&self) -> String {
         self.shown.as_ref().and_then(|(p, _)| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -104,10 +109,19 @@ impl Module for Downloads {
     fn accent(&self) -> Color {
         C_DL
     }
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        // (The file's size has to hold still for two seconds.)
+        let look = if self.on && (self.pending.is_some() || self.told.is_none()) { self.checked + 2.02 } else { crate::when::NEVER };
+        self.shown.as_ref().map_or(look, |(_, at)| look.min(at + SHOW_SECS + 0.02))
+    }
+    fn live_ticks(&self) -> bool {
+        false
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         if !crate::features::is_on(ctx.settings, "downloads") && !self.test {
             self.on = false;
             self.shown = None;
+            self.told = None;
             return;
         }
         if !self.on {
@@ -121,14 +135,22 @@ impl Module for Downloads {
                 self.shown = None;
             }
         }
-        if now - self.checked < 2.0 {
+        if now - self.checked < 2.0 && now >= self.checked && !(self.pending.is_none() && NEWS.load(std::sync::atomic::Ordering::Relaxed)) {
             return;
         }
+        NEWS.store(false, std::sync::atomic::Ordering::Relaxed);
         self.checked = now;
         if self.dir.is_none() {
             self.dir = downloads_dir();
         }
         let Some(dir) = self.dir.clone() else { return };
+        if self.told.is_none() && !self.test {
+            self.told = crate::watch::Signal::folder(&dir, || {
+                if !NEWS.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::app::wake();
+                }
+            });
+        }
         // Pending file: show it once its size held still for a check.
         if let Some((p, n)) = self.pending.take() {
             match std::fs::metadata(&p) {

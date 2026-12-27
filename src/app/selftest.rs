@@ -2461,8 +2461,14 @@ pub fn selftest() -> String {
                     break;
                 }
             }
-            // Let the watcher take its first look (it never replays old ones).
-            std::thread::sleep(std::time::Duration::from_millis(900));
+            // Let the watcher take its first look (it never replays old ones,
+            // and right after a build that look can take a few seconds).
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if notifs::asleep() {
+                    break;
+                }
+            }
             let aumid = HSTRING::from(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe");
             let sent = (|| -> windows::core::Result<std::time::Instant> {
                 use windows::Data::Xml::Dom::XmlDocument;

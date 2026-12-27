@@ -339,6 +339,12 @@ impl Module for Todo {
         }
     }
 
+    fn live_ticks(&self) -> bool {
+        false
+    }
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        self.tasks.iter().filter(|t| !t.done && !t.reminded).filter_map(|t| t.due).fold(crate::when::NEVER, f64::min)
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let now = ctx.now.unix;
         let mut changed = false;

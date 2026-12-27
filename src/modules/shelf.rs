@@ -228,6 +228,9 @@ impl Module for Shelf {
         ui.pop_clip();
     }
 
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        self.snip_at.unwrap_or(crate::when::NEVER)
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         if let Some(at) = self.snip_at {
             if crate::time::unix_now() >= at {

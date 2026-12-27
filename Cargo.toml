@@ -39,6 +39,8 @@ features = [
     "UI_Composition",
     "UI_Composition_Desktop",
     "Media_Control",
+    "Networking",
+    "Networking_Connectivity",
     "Storage_Streams",
     "ApplicationModel",
     "ApplicationModel_DataTransfer",

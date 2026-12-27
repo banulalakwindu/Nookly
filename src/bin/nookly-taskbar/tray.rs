@@ -153,7 +153,9 @@ unsafe fn run() {
         // What apps tell the taskbar (progress, badges) comes to us too.
         crate::band::start(h, BAR.load(Ordering::Relaxed));
         on_top(h);
-        SetTimer(Some(h), 1, 2000, None);
+        // (Told by window events, see `windows_changed`; now and then in any
+        // case, for a tray put above ours without one.)
+        SetTimer(Some(h), 1, 30_000, None);
         // The ones of apps that don't: once the others are in.
         SetTimer(Some(h), LOOK, 4000, None);
         crate::theirs::tidy();
@@ -174,6 +176,22 @@ unsafe fn run() {
 }
 
 const LOOK: usize = 2;
+const WM_LOOK: u32 = WM_APP + 60;
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Something came to the front or was shown (ours may not be on top any
+/// more), or `gone` was closed (its icon goes with it).
+pub fn windows_changed(gone: Option<HWND>) {
+    let h = WND.load(Ordering::Relaxed);
+    if h <= 0 || gone.is_some_and(|g| !ICONS.lock().is_ok_and(|l| l.iter().any(|i| i.owner == g.0 as isize))) {
+        return;
+    }
+    if !ASKED.swap(true, Ordering::Relaxed) {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_LOOK, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 /// Above Windows' tray in the z-order (Shell_NotifyIcon finds the first).
 fn on_top(h: HWND) {
@@ -236,7 +254,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 crate::theirs::look();
                 LRESULT(0)
             }
-            WM_TIMER => {
+            WM_TIMER | WM_LOOK => {
+                ASKED.store(false, Ordering::Relaxed);
                 on_top(h);
                 // Icons whose app went away without saying so.
                 let gone = ICONS.lock().map(|mut l| {

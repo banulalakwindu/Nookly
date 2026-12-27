@@ -145,6 +145,9 @@ impl Module for Mirror {
     fn size(&self) -> (f32, f32) {
         (500.0, 176.0)
     }
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        if self.running.load(Ordering::SeqCst) { self.seen_at + 1.1 } else { crate::when::NEVER }
+    }
     fn tick(&mut self, _ctx: &mut Ctx) {
         // Off as soon as the panel isn't on screen.
         if crate::time::unix_now() - self.seen_at > 1.0 && self.running.load(Ordering::SeqCst) {

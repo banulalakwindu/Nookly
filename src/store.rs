@@ -667,6 +667,10 @@ impl Place {
     }
 }
 
+/// How often settings were saved: when it changes, what each part does (and
+/// when it's next due) is worked out again.
+pub static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 impl Settings {
     /// The panel with this title was turned off in Settings > Panels.
     /// How an alert shows. Volume and Copied also have their own switch
@@ -742,6 +746,7 @@ impl Settings {
         }
     }
     pub fn save(&self) {
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut kv = self.extra.clone();
         kv.insert("personality".into(), (self.personality as u8).to_string());
         kv.insert("mascot".into(), self.mascot.key().into());

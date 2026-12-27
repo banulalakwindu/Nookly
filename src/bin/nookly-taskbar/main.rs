@@ -43,7 +43,7 @@ use std::time::Instant;
 use nookly_core::gfx::*;
 use nookly_core::store::Settings;
 use nookly_core::ui::{Hit, Ui};
-use nookly_core::{glass, shell, time};
+use nookly_core::{glass, pointer, shell, time};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1PathGeometry};
 use windows::Win32::Graphics::Gdi::*;
@@ -91,7 +91,8 @@ pub const MORE_CLASS: PCWSTR = w!("NooklyTaskbarMore");
 /// closes a taskbar it didn't start).
 fn class_of(main: bool) -> PCWSTR {
     match (beside(), main) {
-        (true, _) => w!("NooklyTaskbarBeside"),
+        (true, true) => w!("NooklyTaskbarBeside"),
+        (true, false) => w!("NooklyTaskbarMoreBeside"),
         (false, true) => CLASS,
         (false, false) => MORE_CLASS,
     }
@@ -456,7 +457,11 @@ pub struct Bar {
     appbar_rc: RECT,
     /// When the strip was last looked at, and how often it was asked for again.
     strip_at: Instant,
+    /// Auto-hide: where the pointer was last seen, and since when.
+    edge_ptr: ((i32, i32), Instant),
     strip_tries: u32,
+    /// Asked for, and not seen to be kept free yet.
+    strip_new: bool,
     /// The drawing surface (taken out while a frame is drawn).
     gfx: Option<Gfx>,
     pub settings: Settings,
@@ -762,6 +767,7 @@ impl Bar {
         self.pop_leave = None;
         let is_menu = |p: Option<Pop>| matches!(p, Some(Pop::Menu(_)));
         if is_menu(was) != is_menu(p) {
+            pointer::stop();
             menu::listen(self.hwnd, is_menu(p));
             if !is_menu(p) {
                 self.set_menu_keys(false);
@@ -960,6 +966,8 @@ impl Bar {
                 // included) and re-lay windows out: only when it changed.
                 if d.rc != self.appbar_rc {
                     self.appbar_rc = d.rc;
+                    self.strip_new = true;
+                    self.strip_at = Instant::now();
                     let r = tray::step_aside(|| SHAppBarMessage(ABM_SETPOS, &mut d));
                     dbg_log(&format!("appbar set: {r} {:?}, area {:?}", d.rc, self.work_area()));
                 }
@@ -977,10 +985,13 @@ impl Bar {
         let (area, rc) = (self.work_area(), self.appbar_rc);
         if if self.shape.top { area.top >= rc.bottom } else { area.bottom <= rc.top } {
             self.strip_tries = 0;
+            self.strip_new = false;
         } else if self.strip_tries < 5 {
             self.strip_tries += 1;
             self.appbar_rc = RECT::default();
             self.sync_appbar();
+        } else {
+            self.strip_new = false;
         }
     }
 
@@ -1368,9 +1379,9 @@ impl Bar {
 
     /// Liquid Glass: grab what's behind the bar's strip when it may have
     /// changed (a cheap probe of the screen just above it, every half
-    /// second, and a fresh grab every few seconds anyway).
+    /// second, less often while the PC isn't used, and a fresh grab every few seconds anyway).
     fn update_glass(&mut self, theme: &Theme) {
-        if !theme.glass || self.shown() < 0.5 {
+        if !theme.glass || self.shown() < 0.5 || SCREEN_OFF.load(std::sync::atomic::Ordering::Relaxed) {
             if !theme.glass {
                 self.backdrop = None;
             }
@@ -1381,7 +1392,7 @@ impl Bar {
         let generation = self.g().generation;
         let mut grab = self.backdrop.is_none() || self.backdrop_gen != generation || now >= self.next_grab;
         if now >= self.next_probe {
-            self.next_probe = now + std::time::Duration::from_millis(500);
+            self.next_probe = now + std::time::Duration::from_millis(glass_ms() as u64);
             let above = self.past(strip);
             let p = glass::probe(&[above]);
             if p != self.probe {
@@ -1392,7 +1403,7 @@ impl Bar {
         if !grab {
             return;
         }
-        self.next_grab = now + std::time::Duration::from_secs(8);
+        self.next_grab = now + std::time::Duration::from_secs(if glass_ms() > 1000 { 30 } else { 8 });
         let got = if demo() { render::scene(strip) } else { glass::capture_behind(self.hwnd, strip) };
         if let Some((w, h, mut px, lum)) = got {
             let was = self.glass_light;
@@ -2398,11 +2409,21 @@ impl Bar {
 
     /// When to wake next with nothing moving: the clock's next minute,
     /// the glass probe, and the auto-hide reveal.
-    fn idle_wait(&self) -> u32 {
-        let now = time::Now::get();
-        let mut ms = (60 - now.sec as u32) * 1000;
-        if self.gfx.as_ref().is_some_and(|g| g.theme.glass) && self.shown() > 0.5 && !self.live() {
-            ms = ms.min(500);
+    fn idle_wait(&mut self) -> u32 {
+        let mut ms = nookly_core::when::sleep_ms(time::unix_now(), []);
+        if self.gfx.as_ref().is_some_and(|g| g.theme.glass) && self.shown() > 0.5 && !SCREEN_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            ms = ms.min(self.next_probe.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+        }
+        // The screen strip asked for a moment ago: is it there?
+        if self.strip_new && !self.autohide() {
+            ms = ms.min(1010u32.saturating_sub(self.strip_at.elapsed().as_millis() as u32));
+        }
+        // Closed pop-ups are given back after half a minute.
+        if self.popup.is_none() && [&self.pop_b, &self.sub_b].into_iter().flatten().any(|b| !b.active() && !b.visible) {
+            ms = ms.min(30_010u32.saturating_sub(self.pop_since.elapsed().as_millis() as u32));
+        }
+        if self.inside || self.down.is_some() || self.shell_open {
+            ms = ms.min(1000);
         }
         if let Some(left) = self.trim_in() {
             ms = ms.min(left);
@@ -2418,8 +2439,16 @@ impl Bar {
             ms = ms.min(250);
         }
         // Auto-hide: watch for the cursor at the screen's bottom edge.
+        // (Only while it moves: once still, Windows says when it does again.)
         if self.autohide() && (self.left_at.is_some() || self.shown() < 0.5) {
-            ms = ms.min(100);
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            if (p.x, p.y) != self.edge_ptr.0 {
+                self.edge_ptr = ((p.x, p.y), Instant::now());
+            }
+            if self.left_at.is_some() || self.edge_ptr.1.elapsed().as_millis() < 600 || !pointer::listen(main_hwnd()) {
+                ms = ms.min(100);
+            }
         }
         // Out (auto-hide) or a pop-up open: check where the mouse really is
         // now and then (see verify_mouse), so neither can get stuck.
@@ -2597,6 +2626,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         // HSHELL_FLASH: a window wants to be looked at.
         if wp.0 as u32 & 0xFFFF == 0x8006 {
             flashed(HWND(lp.0 as *mut _));
+        } else if matches!(wp.0, shell::FULLSCREEN_ON | shell::FULLSCREEN_OFF) {
+            each_bar(|b| b.check_fullscreen());
         }
         return LRESULT(0);
     }
@@ -2637,10 +2668,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     if msg == fc && fc != 0 {
         each_bar(|b| {
             if let Some(f) = nookly_core::feed::read() {
-                if f != b.feed {
-                    b.feed = f;
-                    b.dirty = true;
-                }
+                // (Its values are drawn by the notch: those come with the faces.)
+                b.feed = f;
             }
         });
         return LRESULT(0);
@@ -2731,6 +2760,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_INPUT => {
+            // (The mouse moved again: see idle_wait.)
+            pointer::stop();
             if menu::pressed(lp) {
                 on_bar(me, |b| b.pressed_anywhere());
             }
@@ -2771,6 +2802,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_APPS_CHANGED => LRESULT(0),
+        WM_POWERBROADCAST => {
+            on_power(wp, lp);
+            LRESULT(1)
+        }
         // (Not for the work area changing: that's our own strip, and
         // answering it would loop.)
         WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => LRESULT(0),
@@ -2839,6 +2874,57 @@ fn hide_windows_again() {
     post_bar(WM_KEEP_HIDDEN);
 }
 
+/// The display is off: the glass needn't look.
+static SCREEN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How often Liquid Glass looks whether the picture behind it changed
+/// (Windows doesn't tell when pixels do).
+pub fn glass_ms() -> u32 {
+    let idle = shell::idle_secs();
+    if idle > 120.0 { 4000 } else if idle > 3.0 { 1000 } else { 500 }
+}
+
+fn main_hwnd() -> HWND {
+    HWND(BAR_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut _)
+}
+
+/// WM_POWERBROADCAST: the display went off or on.
+fn on_power(wp: WPARAM, lp: LPARAM) {
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    if wp.0 as u32 != PBT_POWERSETTINGCHANGE {
+        return;
+    }
+    if let Some(p) = unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() } {
+        if p.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
+            SCREEN_OFF.store(p.Data[0] == 0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+thread_local! {
+    /// Renamed windows are heard about only while a pop-up shows titles.
+    /// (The pointer "renames" itself each time it changes shape: 30 times a
+    /// second over a playing video.)
+    static TITLES: std::cell::Cell<HWINEVENTHOOK> = const { std::cell::Cell::new(HWINEVENTHOOK(std::ptr::null_mut())) };
+}
+
+fn hear_titles(on: bool) {
+    TITLES.with(|t| unsafe {
+        let hook = t.get();
+        if on == !hook.is_invalid() {
+            return;
+        }
+        if on {
+            t.set(SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_window), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
+            // (What was renamed before.)
+            APPS_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            let _ = UnhookWinEvent(hook);
+            t.set(HWINEVENTHOOK::default());
+        }
+    });
+}
+
 fn post_bar(msg: u32) {
     let h = BAR_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if h != 0 {
@@ -2876,8 +2962,14 @@ unsafe extern "system" fn on_window(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
     if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid() {
         return;
     }
+    if ev == EVENT_OBJECT_DESTROY {
+        tray::windows_changed(Some(hwnd));
+    }
     if ev != EVENT_SYSTEM_FOREGROUND && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
         return;
+    }
+    if ev == EVENT_SYSTEM_FOREGROUND || ev == EVENT_OBJECT_SHOW {
+        tray::windows_changed(None);
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
         // Start, Search or Windows' panels in front: an auto-hidden bar
@@ -2896,15 +2988,6 @@ unsafe extern "system" fn on_window(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
                 b.set_pop(None);
             }
         });
-    }
-    // Titles show only in pop-ups: a renamed window (a page title, a
-    // ticking timer) needs nothing while none is open.
-    if ev == EVENT_OBJECT_NAMECHANGE {
-        let mut open = false;
-        each_bar(|b| open |= b.popup.is_some());
-        if !open {
-            return;
-        }
     }
     if !APPS_DIRTY.swap(true, std::sync::atomic::Ordering::Relaxed) {
         post_bar(WM_APPS_CHANGED);
@@ -3062,7 +3145,9 @@ impl Bar {
                 attention_at: None,
                 appbar_rc: RECT::default(),
                 strip_at: now,
+                edge_ptr: ((0, 0), now),
                 strip_tries: 0,
+                strip_new: false,
                 gfx: Some(gfx),
                 settings: Settings::load(),
                 mon: RECT::default(),
@@ -3180,7 +3265,7 @@ fn create() -> Result<()> {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_window), 0, 0, flags);
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_window), 0, 0, flags);
         SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, None, Some(on_window), 0, 0, flags);
-        SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_window), 0, 0, flags);
+        let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(HANDLE(hwnd.0), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_window), 0, 0, flags);
         Ok(())
     }
@@ -3192,8 +3277,9 @@ fn run_loop() {
     let mut msg = MSG::default();
     let mut last_scan = Instant::now();
     let mut last_look = Instant::now();
+    let mut look_again = false;
     loop {
-                unsafe {
+        unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return;
@@ -3265,16 +3351,26 @@ fn run_loop() {
             if moving {
                 time::wait_refresh();
             } else {
-                let mut wait = 1000;
-                each_bar(|b| wait = wait.min(b.idle_wait()));
+                let (mut wait, mut titles) = (u32::MAX, false);
+                each_bar(|b| {
+                    wait = wait.min(b.idle_wait());
+                    titles |= b.popup.is_some();
+                });
+                hear_titles(titles);
+                if look_again {
+                    wait = wait.min(60);
+                }
                 if APPS_DIRTY.load(std::sync::atomic::Ordering::Relaxed) {
                     wait = wait.min(50);
                 }
                 MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-                if last_look.elapsed().as_millis() < 60 {
+                // (Not for each of many messages, but once after the last.)
+                look_again = last_look.elapsed().as_millis() < 60;
+                if look_again {
                     continue;
                 }
-                last_look = Instant::now();                each_bar(|b| {
+                last_look = Instant::now();
+                each_bar(|b| {
                     b.check_fullscreen();
                     b.check_strip();
                     b.free_pops();

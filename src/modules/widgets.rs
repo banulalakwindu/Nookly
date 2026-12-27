@@ -30,6 +30,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
+use crate::watch::Bell;
 use crate::gfx::*;
 use crate::modules::{CatalogItem, Ctx, Module, Rel, Widget};
 use crate::store::{AlertMode, NotchLayout, NotchRow, PlaceMode, ShowWhen};
@@ -119,8 +120,37 @@ struct BtShared {
 static BT_WANTED_AT: AtomicU64 = AtomicU64::new(0);
 static BT_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Rung when somebody wants what one of the threads below reads: they sleep
+/// until then, or until their next look is due.
+static BT_BELL: std::sync::LazyLock<Bell> = std::sync::LazyLock::new(Bell::new);
+static WEATHER_BELL: std::sync::LazyLock<Bell> = std::sync::LazyLock::new(Bell::new);
+static WINLOC_BELL: std::sync::LazyLock<Bell> = std::sync::LazyLock::new(Bell::new);
+
+/// Ask for something again: a thread that isn't wanted sleeps for good.
+fn ask(at: &AtomicU64, bell: &Bell) {
+    let now = unix_now() as u64;
+    if now.abs_diff(at.swap(now, Ordering::Relaxed)) >= 100 {
+        bell.ring();
+    }
+}
+
+/// Sleep until `next` while wanted (asked for in the last two minutes),
+/// else until asked. Returns whether to look now.
+fn due(at: &AtomicU64, bell: &Bell, next: f64) -> bool {
+    let now = unix_now();
+    if (now - at.load(Ordering::Relaxed) as f64) >= 120.0 {
+        crate::watch::wait(bell, None, u32::MAX);
+        return false;
+    }
+    if now < next && next - now < 3600.0 * 24.0 {
+        crate::watch::wait(bell, None, ((next - now) * 1000.0) as u32 + 20);
+        return false;
+    }
+    true
+}
+
 fn want_bluetooth() {
-    BT_WANTED_AT.store(unix_now() as u64, Ordering::Relaxed);
+    ask(&BT_WANTED_AT, &BT_BELL);
 }
 
 fn spawn_bt(shared: Arc<Mutex<BtShared>>) {
@@ -131,17 +161,19 @@ fn spawn_bt(shared: Arc<Mutex<BtShared>>) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut last = 0.0;
         loop {
-            let now = unix_now();
-            // Asked for in the last 2 minutes (widget placed, tab open).
-            let wanted = now - (BT_WANTED_AT.load(Ordering::Relaxed) as f64) < 120.0;
-            if wanted && now - last >= 60.0 {
-                let devices = read_bluetooth();
-                last = unix_now();
-                let mut s = shared.lock().unwrap();
-                s.devices = devices;
-                s.read_at = last;
+            if !due(&BT_WANTED_AT, &BT_BELL, last + 60.0) {
+                continue;
             }
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let devices = read_bluetooth();
+            last = unix_now();
+            let mut s = shared.lock().unwrap();
+            let news = format!("{devices:?}") != format!("{:?}", s.devices);
+            s.devices = devices;
+            s.read_at = last;
+            drop(s);
+            if news {
+                crate::app::wake();
+            }
         }
     });
 }
@@ -403,7 +435,7 @@ pub fn weather_kind(code: u32, day: bool) -> (&'static str, &'static str) {
 }
 
 fn want_weather() {
-    WEATHER_WANTED_AT.store(unix_now() as u64, Ordering::Relaxed);
+    ask(&WEATHER_WANTED_AT, &WEATHER_BELL);
 }
 
 fn spawn_weather(shared: Arc<Mutex<Option<WeatherNow>>>) {
@@ -414,40 +446,47 @@ fn spawn_weather(shared: Arc<Mutex<Option<WeatherNow>>>) {
         let mut next = 0.0;
         let mut last_place = String::new();
         let mut last_f = false;
-        let mut loc = (0.0, 0.0, String::new());
-        let mut loc_at = 0.0;
         loop {
-            let now = unix_now();
-            let wanted = now - (WEATHER_WANTED_AT.load(Ordering::Relaxed) as f64) < 120.0;
-            if wanted {
-                // The place the Place page resolved.
-                if now - loc_at >= 5.0 {
-                    if let Some(p) = PLACE.lock().unwrap().clone() {
-                        loc = p;
-                    }
-                    loc_at = now;
-                }
-                let (lat, lon, place) = loc.clone();
-                let f = WEATHER_F.load(Ordering::Relaxed);
-                if !place.is_empty() && (now >= next || place != last_place || f != last_f) {
-                    last_f = f;
-                    let got = crate::http::get("api.open-meteo.com", &weather_path(lat, lon, f))
-                        .filter(|r| r.status == 200)
-                        .and_then(|r| parse_weather(&String::from_utf8_lossy(&r.body)));
-                    match got {
-                        Some((temp, code, day)) => {
-                            *shared.lock().unwrap() = Some(WeatherNow { temp, code, day, fahrenheit: f, place: place.clone(), at: unix_now() });
-                            next = unix_now() + 30.0 * 60.0;
-                        }
-                        // Offline: try again in 5 minutes.
-                        None => next = unix_now() + 5.0 * 60.0,
-                    }
-                    last_place = place;
-                }
+            // (Another place or unit rings too: see `weather_for`.)
+            let loc = PLACE.lock().unwrap().clone();
+            let f = WEATHER_F.load(Ordering::Relaxed);
+            let other = loc.as_ref().is_some_and(|p| p.2 != last_place) || f != last_f;
+            if !due(&WEATHER_WANTED_AT, &WEATHER_BELL, if other { 0.0 } else { next }) {
+                continue;
             }
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            let Some((lat, lon, place)) = loc.filter(|p| !p.2.is_empty()) else {
+                next = unix_now() + 60.0;
+                last_f = f;
+                last_place = String::new();
+                crate::watch::wait(&WEATHER_BELL, None, 5000);
+                continue;
+            };
+            last_f = f;
+            let got = crate::http::get("api.open-meteo.com", &weather_path(lat, lon, f))
+                .filter(|r| r.status == 200)
+                .and_then(|r| parse_weather(&String::from_utf8_lossy(&r.body)));
+            match got {
+                Some((temp, code, day)) => {
+                    *shared.lock().unwrap() = Some(WeatherNow { temp, code, day, fahrenheit: f, place: place.clone(), at: unix_now() });
+                    next = unix_now() + 30.0 * 60.0;
+                    crate::app::wake();
+                }
+                // Offline: try again in 5 minutes.
+                None => next = unix_now() + 5.0 * 60.0,
+            }
+            last_place = place;
         }
     });
+}
+
+/// The weather's place or unit changed: read it again now.
+fn weather_for(place: &str, f: bool) {
+    static LAST: Mutex<(String, bool)> = Mutex::new((String::new(), false));
+    let mut l = LAST.lock().unwrap();
+    if l.0 != place || l.1 != f {
+        *l = (place.to_string(), f);
+        WEATHER_BELL.ring();
+    }
 }
 
 // ------------------------------------------------------------ Wi-Fi
@@ -517,7 +556,37 @@ pub struct SoundNow {
 struct AudioEps {
     out: Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>,
     mic: Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>,
-    at: f64,
+    /// Told when either changes.
+    told: windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolumeCallback,
+    /// `DEVICES` when it was opened.
+    devices: u32,
+}
+
+/// Counts up when a sound device comes, goes or becomes the default one.
+pub static DEVICES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The volume or mute changed since it was last read.
+static SOUND_NEWS: AtomicBool = AtomicBool::new(true);
+
+#[implement(windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolumeCallback)]
+struct SoundTold;
+
+impl windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolumeCallback_Impl for SoundTold_Impl {
+    fn OnNotify(&self, _: *mut windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        if !SOUND_NEWS.swap(true, Ordering::Relaxed) {
+            crate::app::wake();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AudioEps {
+    fn drop(&mut self) {
+        for e in self.out.iter().chain(&self.mic) {
+            unsafe {
+                let _ = e.UnregisterControlChangeNotify(&self.told);
+            }
+        }
+    }
 }
 
 impl AudioEps {
@@ -527,7 +596,12 @@ impl AudioEps {
         unsafe {
             let en: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
             let get = |flow| en.as_ref().and_then(|e| e.GetDefaultAudioEndpoint(flow, eConsole).ok()).and_then(|d| d.Activate(CLSCTX_ALL, None).ok());
-            AudioEps { out: get(eRender), mic: get(eCapture), at: unix_now() }
+            let e = AudioEps { out: get(eRender), mic: get(eCapture), told: SoundTold.into(), devices: DEVICES.load(Ordering::Relaxed) };
+            for ep in e.out.iter().chain(&e.mic) {
+                let _ = ep.RegisterControlChangeNotify(&e.told);
+            }
+            SOUND_NEWS.store(true, Ordering::Relaxed);
+            e
         }
     }
     fn read(&self) -> SoundNow {
@@ -644,7 +718,7 @@ fn windows_position() -> std::result::Result<(f64, f64), String> {
 }
 
 fn spawn_winloc() {
-    WINLOC_WANTED_AT.store(unix_now() as u64, Ordering::Relaxed);
+    ask(&WINLOC_WANTED_AT, &WINLOC_BELL);
     if WINLOC_STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -652,14 +726,13 @@ fn spawn_winloc() {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut next = 0.0;
         loop {
-            let now = unix_now();
-            let wanted = now - (WINLOC_WANTED_AT.load(Ordering::Relaxed) as f64) < 120.0;
-            if wanted && now >= next {
-                let r = windows_position();
-                next = unix_now() + if r.is_ok() { 1800.0 } else { 120.0 };
-                *WINLOC.lock().unwrap() = Some(r);
+            if !due(&WINLOC_WANTED_AT, &WINLOC_BELL, next) {
+                continue;
             }
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            let r = windows_position();
+            next = unix_now() + if r.is_ok() { 1800.0 } else { 120.0 };
+            *WINLOC.lock().unwrap() = Some(r);
+            crate::app::wake();
         }
     });
 }
@@ -805,7 +878,6 @@ pub struct Widgets {
     wifi_at: f64,
     eps: Option<AudioEps>,
     sound: SoundNow,
-    sound_at: f64,
     /// When this tab last drew (keeps its readings fresh).
     tab_seen: f64,
     demo: bool,
@@ -932,7 +1004,6 @@ impl Widgets {
             wifi_at: 0.0,
             eps: None,
             sound: SoundNow::default(),
-            sound_at: 0.0,
             tab_seen: 0.0,
             demo: false,
             place: String::new(),
@@ -1321,7 +1392,8 @@ impl Module for Widgets {
 
     fn tick(&mut self, ctx: &mut Ctx) {
         let now = unix_now();
-        if now - self.power_at >= 5.0 {
+        // (Windows wakes us when the battery or the charger changes.)
+        if (now - self.power_at).abs() >= 0.9 {
             self.power = power();
             self.power_at = now;
         }
@@ -1338,6 +1410,7 @@ impl Module for Widgets {
         }
         self.resolve_place(ctx);
         WEATHER_F.store(ctx.settings.place.fahrenheit, Ordering::Relaxed);
+        weather_for(&self.place, ctx.settings.place.fahrenheit);
         let tab = now - self.tab_seen < 5.0;
         // On the notch, or on the taskbar.
         let on = |id: &str| tab || ctx.settings.layout.contains(id) || crate::barcfg::bar_wants(&ctx.settings, id);
@@ -1350,15 +1423,15 @@ impl Module for Widgets {
             self.wifi = Some(wifi());
             self.wifi_at = now;
         }
-        if (on("volume") || on("mic")) && now - self.sound_at >= 1.0 {
-            // Reopen now and then: the default device may have changed.
-            if self.eps.as_ref().map_or(true, |e| now - e.at > 60.0) {
+        if on("volume") || on("mic") {
+            if self.eps.as_ref().is_none_or(|e| e.devices != DEVICES.load(Ordering::Relaxed)) {
                 self.eps = Some(AudioEps::open());
             }
-            if let Some(e) = &self.eps {
+            if let Some(e) = self.eps.as_ref().filter(|_| SOUND_NEWS.swap(false, Ordering::Relaxed)) {
                 self.sound = e.read();
             }
-            self.sound_at = now;
+        } else {
+            self.eps = None;
         }
     }
 

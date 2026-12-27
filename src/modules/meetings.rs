@@ -458,6 +458,21 @@ impl Module for Meetings {
     fn accent(&self) -> Color {
         C_MEET
     }
+    fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        if self.next.is_none() && self.url.is_empty() {
+            return crate::when::NEVER;
+        }
+        // A meeting comes into view, its alert, its start and end.
+        let mut at = self.fetched + REFRESH + 1.0;
+        for e in EVENTS.lock().unwrap().iter().filter(|e| !e.all_day && e.end > now) {
+            for t in [e.start - SOON, e.start - 60.0, e.start, e.end] {
+                if t > now {
+                    at = at.min(t + 0.02);
+                }
+            }
+        }
+        at
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let on = crate::features::is_on(ctx.settings, "meetings");
         let url = ctx.settings.extra.get(URL_KEY).cloned().unwrap_or_default();

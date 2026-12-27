@@ -193,6 +193,11 @@ impl Monitor {
                 up = tx.saturating_sub(ptx) as f64 / dt;
             }
         }
+        // The graphs show one reading a second: after a pause (nobody saw
+        // them) they start again.
+        if self.last_net.is_some_and(|(_, _, t)| !(0.0..4.0).contains(&(now - t))) {
+            self.hist.clear();
+        }
         self.last_net = Some((rx, tx, now));
         if now - self.disk_at > 30.0 {
             self.disk = disk();
@@ -263,6 +268,16 @@ impl Module for Monitor {
         crate::modules::PANEL
     }
 
+    fn next(&mut self, now: f64, seen: bool, _st: &crate::store::Settings) -> f64 {
+        // Read each second while it's on screen (or until there's a first
+        // reading to show).
+        if self.demo || !(seen || self.hist.is_empty()) {
+            return crate::when::NEVER;
+        }
+        // (Every three seconds once nobody has touched the PC for a minute.)
+        let every = if crate::shell::idle_secs() > 60.0 { 3.0 } else { 1.0 };
+        self.last_net.map_or(now, |(_, _, t)| if t > now { now } else { t + every })
+    }
     fn tick(&mut self, _ctx: &mut Ctx) {
         // tick also runs right after background wake-ups: one read per second.
         let due = self.last_cpu.is_none() || self.last_net.map_or(true, |(_, _, t)| unix_now() - t >= 0.9);

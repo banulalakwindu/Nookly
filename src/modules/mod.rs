@@ -317,8 +317,22 @@ pub trait Module {
     fn indicator(&self) -> Vec<Color> {
         Vec::new()
     }
-    /// Called once a second, and right after background threads wake the app.
+    /// Called once a second while the notch is open or in use, else once a
+    /// minute; also when `next` says so, and right after a background thread
+    /// or Windows wakes the app.
     fn tick(&mut self, ctx: &mut Ctx) {}
+    /// With the notch closed: when (unix seconds) `tick` has something to do
+    /// next, if that can't wait for the clock's next minute (a timer that
+    /// ends, a reminder). Don't ask again and again for what Windows can
+    /// tell: wake the app when it does. `seen`: something of this feature is
+    /// on screen now, on the closed notch or the taskbar.
+    fn next(&mut self, now: f64, seen: bool, st: &crate::store::Settings) -> f64 {
+        crate::when::NEVER
+    }
+    /// Its live activity shows time passing (a countdown): drawn each second.
+    fn live_ticks(&self) -> bool {
+        true
+    }
     /// Called instead of `tick` while the panel is switched off in Settings >
     /// Features: stop anything that would keep working in the background.
     fn tick_off(&mut self, ctx: &mut Ctx) {}

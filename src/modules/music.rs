@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::*;
@@ -62,6 +63,8 @@ enum Cmd {
     Next,
     Prev,
     Seek(f64),
+    /// The player says something changed.
+    Look,
 }
 
 const VK_MEDIA_NEXT: u16 = 0xB0;
@@ -79,7 +82,7 @@ fn fallback_key(cmd: Cmd, accepted: bool) -> Option<u16> {
         Cmd::Next => Some(VK_MEDIA_NEXT),
         Cmd::Prev => Some(VK_MEDIA_PREV),
         Cmd::Toggle => Some(VK_MEDIA_PLAY_PAUSE),
-        Cmd::Seek(_) => None,
+        Cmd::Seek(_) | Cmd::Look => None,
     }
 }
 
@@ -125,7 +128,46 @@ fn wake(h: isize) {
 /// Measuring (`--beside --quiet`): as if nothing played, whatever does.
 pub static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
+/// The player that's listened to: it says when the song or its state
+/// changes. (Browsers also tell their place in it several times a second;
+/// that's read when it's shown instead, see `SHOWN`.)
+struct Heard {
+    s: GlobalSystemMediaTransportControlsSession,
+    tokens: [Option<i64>; 2],
+}
+
+impl Heard {
+    fn new(s: GlobalSystemMediaTransportControlsSession, tx: &Sender<Cmd>) -> Heard {
+        let look = || {
+            let tx = tx.clone();
+            move || {
+                let _ = tx.send(Cmd::Look);
+            }
+        };
+        let (a, b) = (look(), look());
+        let tokens = [
+            s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(a()))).ok(),
+            s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| Ok(b()))).ok(),
+        ];
+        Heard { s, tokens }
+    }
+    fn all(&self) -> bool {
+        self.tokens.iter().all(Option::is_some)
+    }
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        let [a, b] = self.tokens;
+        let _ = a.map(|t| self.s.RemoveMediaPropertiesChanged(t));
+        let _ = b.map(|t| self.s.RemovePlaybackInfoChanged(t));
+    }
+}
+
+/// When the song's place in time was last drawn.
+static SHOWN: Mutex<f64> = Mutex::new(0.0);
+
+fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, tx: Sender<Cmd>, hwnd: isize) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mgr = loop {
@@ -135,8 +177,23 @@ fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
             }
         };
         let mut art = ArtTrack::default();
+        let look = tx.clone();
+        let told = mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = look.send(Cmd::Look);
+            Ok(())
+        }));
+        let mut heard: Option<Heard> = None;
+        let mut wait = 0;
         loop {
-            match rx.recv_timeout(Duration::from_millis(1000)) {
+            match rx.recv_timeout(Duration::from_millis(wait)) {
+                // A few come for each change.
+                Ok(Cmd::Look) => {
+                    std::thread::sleep(Duration::from_millis(80));
+                    let more: Vec<Cmd> = rx.try_iter().filter(|c| !matches!(c, Cmd::Look)).collect();
+                    for c in more {
+                        let _ = tx.send(c);
+                    }
+                }
                 Ok(cmd) => {
                     // The player can refuse ("can't skip right now") or
                     // not answer; fall back to the media key then.
@@ -145,6 +202,7 @@ fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
                             Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.join()),
                             Cmd::Next => s.TrySkipNextAsync().and_then(|o| o.join()),
                             Cmd::Prev => s.TrySkipPreviousAsync().and_then(|o| o.join()),
+                            Cmd::Look => Ok(true),
                             Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * 1e7) as i64).and_then(|o| o.join()),
                         }
                         .unwrap_or(false),
@@ -162,6 +220,21 @@ fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
             if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
                 info = MediaInfo::default();
             }
+            let now = mgr.GetCurrentSession().ok();
+            if heard.as_ref().map(|h| &h.s) != now.as_ref() {
+                heard = now.map(|s| Heard::new(s, &tx));
+            }
+            // When to look again without being told. Covers come late (see
+            // `poll`), and not every player tells all it should.
+            let tells = told.is_ok() && heard.as_ref().is_none_or(Heard::all);
+            wait = if !tells || (info.has && unix_now() - art.since < 15.0) {
+                1000
+            } else if info.playing {
+                // (Its place, should you skip in the player itself.)
+                if unix_now() - *SHOWN.lock().unwrap() < 2.0 { 1000 } else { 20_000 }
+            } else {
+                60_000
+            };
             let changed = {
                 let mut cur = shared.lock().unwrap();
                 let drift = (cur.position() - info.position()).abs() > 2.5;
@@ -504,22 +577,35 @@ pub struct Music {
     lyric_scroll: f32,
     manual_scroll: Option<(f32, f64)>,
     hwnd: isize,
+    /// For the thread that listens to the players: it starts when the
+    /// feature is first used, so with it off there's none.
+    start: Option<Receiver<Cmd>>,
 }
 
 impl Music {
+    /// Its place in the song is on screen: keep it exact.
+    fn shown(&self) {
+        let now = unix_now();
+        if now - std::mem::replace(&mut *SHOWN.lock().unwrap(), now) >= 2.0 {
+            let _ = self.tx.send(Cmd::Look);
+        }
+    }
+
     pub fn new(hwnd: HWND) -> Music {
         let shared = Arc::new(Mutex::new(MediaInfo::default()));
         let (tx, rx) = mpsc::channel();
         let h = hwnd.0 as isize;
+        let mut start = None;
         if crate::time::demo() {
             *shared.lock().unwrap() = demo_media();
         } else {
-            spawn_media(shared.clone(), rx, h);
+            start = Some(rx);
         }
         let show_lyrics = crate::store::Settings::load().extra.get("lyrics").map_or(false, |v| v == "1");
         Music {
             shared,
             tx,
+            start,
             info: MediaInfo::default(),
             art: None,
             face_art: None,
@@ -577,6 +663,7 @@ impl Music {
     }
 
     fn draw_player(&mut self, ui: &mut Ui, mut r: Rect) {
+        self.shown();
         if !self.info.has {
             let mut c = r;
             let ic = c.cut_top(c.h * 0.5, 0.0);
@@ -639,6 +726,7 @@ impl Music {
     }
 
     fn draw_lyrics(&mut self, ui: &mut Ui, r: Rect) {
+        self.shown();
         let state = self.lyrics.lock().unwrap().1.clone();
         let mut r = r;
         let foot = r.cut_bottom(14.0, 4.0);
@@ -880,6 +968,9 @@ impl Module for Music {
     }
 
     fn tick(&mut self, _ctx: &mut Ctx) {
+        if let Some(rx) = self.start.take() {
+            spawn_media(self.shared.clone(), rx, self.tx.clone(), self.hwnd);
+        }
         let fresh = self.shared.lock().unwrap().clone();
         if fresh.key() != self.info.key() {
             self.manual_scroll = None;

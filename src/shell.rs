@@ -311,3 +311,18 @@ pub fn trim_memory() {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
+
+/// Seconds since the mouse or keyboard was last used.
+pub fn idle_secs() -> f32 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { if GetLastInputInfo(&mut li).as_bool() { GetTickCount().wrapping_sub(li.dwTime) as f32 / 1000.0 } else { 0.0 } }
+}
+
+/// What the shell tells a window registered with RegisterShellHookWindow
+/// when a window (on any screen) becomes full screen, or no longer is.
+/// (Not in Microsoft's documentation, but other taskbars use them too; both
+/// programs also look when another window comes to the front, and once a
+/// minute.)
+pub const FULLSCREEN_ON: usize = 53;
+pub const FULLSCREEN_OFF: usize = 54;

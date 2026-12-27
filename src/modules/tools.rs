@@ -1741,6 +1741,9 @@ impl Module for Tools {
         crate::modules::PANEL
     }
 
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        self.pick_at.unwrap_or(crate::when::NEVER)
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         if let Some(at) = self.pick_at {
             if unix_now() >= at {

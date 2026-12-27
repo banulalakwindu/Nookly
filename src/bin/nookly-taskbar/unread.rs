@@ -3,11 +3,12 @@
 //!
 //! Only counted: their text, sender and app are never read. Windows tells
 //! an ordinary app about new ones only through its notification database's
-//! time of change (checked once a second, which costs next to nothing);
-//! the list is asked for only then.
+//! folder changing (it sleeps until then); the list is asked for only then.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
+
+use nookly_core::watch::{self, Bell, Folder, Woke};
 
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
@@ -25,6 +26,8 @@ static SEEN: AtomicI64 = AtomicI64::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static AGAIN: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Rung when the bell goes on the bar.
+static CALL: std::sync::LazyLock<Bell> = std::sync::LazyLock::new(Bell::new);
 static BAR: AtomicIsize = AtomicIsize::new(0);
 
 fn now() -> i64 {
@@ -65,6 +68,7 @@ pub fn enable(bar: HWND, on: bool) {
         return;
     }
     AGAIN.store(true, Ordering::Relaxed);
+    CALL.ring();
     if !STARTED.swap(true, Ordering::Relaxed) {
         // The first time, what's already there isn't new.
         match nookly_core::store::read(SEEN_FILE).trim().parse() {
@@ -83,8 +87,26 @@ fn watch() {
     let stat = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
     let mut listener: Option<UserNotificationListener> = None;
     let mut last = None;
+    let folder = Folder::new(&dir);
+    // Changed: once more a little later (the write can come before the
+    // list has the new one).
+    let mut soon = false;
     loop {
-        std::thread::sleep(Duration::from_millis(1000));
+        if !ON.load(Ordering::Relaxed) {
+            watch::wait(&CALL, None, u32::MAX);
+        } else if !AGAIN.load(Ordering::Relaxed) {
+            // (Windows tells about a file kept open only once what was written
+            // is flushed. It is for each notification, but nothing promises
+            // it: so also a look at the files' time each minute.)
+            let ms = if folder.is_none() { 1000 } else if soon { 1500 } else { 60_000 };
+            let woke = watch::wait(&CALL, folder.as_ref(), ms);
+            if soon && woke == Woke::Time {
+                AGAIN.store(true, Ordering::Relaxed);
+            }
+            soon = woke == Woke::Changed;
+            // (Several writes for each one.)
+            std::thread::sleep(Duration::from_millis(300));
+        }
         if !ON.load(Ordering::Relaxed) {
             continue;
         }

@@ -305,19 +305,44 @@ fn resize_nearest(px: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
     out
 }
 
+/// The watcher has looked and waits for the next one (self-test).
+pub fn asleep() -> bool {
+    BEAT.load(Ordering::Relaxed) == u64::MAX
+}
+
+/// Rung when notifications are switched on or off here.
+static CALL: std::sync::LazyLock<crate::watch::Bell> = std::sync::LazyLock::new(crate::watch::Bell::new);
+
 /// The watcher thread (see the module docs).
 fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Notifications");
+    let folder = crate::watch::Folder::new(&dir);
+    let (mut soon, mut again) = (false, false);
     let stat = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
     let mut listener: Option<UserNotificationListener> = None;
     let mut seen: Option<HashSet<u32>> = None;
     let mut last_sig = (None, None);
     let mut last_read = Instant::now() - Duration::from_secs(60);
     loop {
-        std::thread::sleep(Duration::from_millis(400));
+        // Asleep until Windows writes to its notifications, or a minute has
+        // passed: it tells about a file kept open only once what was written
+        // is flushed. It is for each notification, but nothing promises it.
+        BEAT.store(u64::MAX, Ordering::Relaxed);
+        if !ON.load(Ordering::Relaxed) {
+            crate::watch::wait(&CALL, None, u32::MAX);
+        } else if seen.is_some() {
+            let ms = if soon { 700 } else if folder.is_some() { 60_000 } else { 3000 };
+            let woke = crate::watch::wait(&CALL, folder.as_ref(), ms);
+            // Once more a moment after the last write: it can come before
+            // the list has the new one.
+            again = soon && woke == crate::watch::Woke::Time;
+            soon = woke == crate::watch::Woke::Changed;
+            // (Several writes for each one.)
+            std::thread::sleep(Duration::from_millis(150));
+        }
         if GEN.load(Ordering::Relaxed) != generation {
             return;
         }
@@ -341,12 +366,13 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
             if prev != 2 {
                 wake(hwnd);
             }
-            std::thread::sleep(Duration::from_secs(3));
+            // (Allowed in Windows' settings: noticed within ten seconds.)
+            std::thread::sleep(Duration::from_secs(10));
             continue;
         }
         let sig = (stat("wpndatabase.db-wal"), stat("wpndatabase.db"));
-        let fallback = if sig.0.is_some() { 20.0 } else { 3.0 };
-        if seen.is_some() && sig == last_sig && last_read.elapsed().as_secs_f64() < fallback {
+        let fallback = if sig.0.is_some() && folder.is_some() { 55.0 } else { 3.0 };
+        if seen.is_some() && !again && sig == last_sig && last_read.elapsed().as_secs_f64() < fallback {
             continue;
         }
         last_sig = sig;
@@ -448,6 +474,15 @@ impl Module for Notifs {
         ui.pop_clip();
     }
 
+    fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        // Held back by Do Not Disturb: Windows doesn't say when that ends.
+        let held = if self.backlog.is_empty() { crate::when::NEVER } else { now + 5.0 };
+        // The watcher is busy: see that it finishes.
+        match BEAT.load(Ordering::Relaxed) {
+            u64::MAX => held,
+            t => held.min((t as f64 + 32.0).max(now + 1.0)),
+        }
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         self.on = ctx.settings.notif_on;
         self.with_text = ctx.settings.notif_text;
@@ -458,8 +493,10 @@ impl Module for Notifs {
         };
         self.history.retain(|(t, _)| *t >= day0);
         let on = ctx.settings.notif_on && !crate::time::demo();
-        ON.store(on, Ordering::Relaxed);
-        let stuck = self.started && crate::time::unix_now() as u64 > BEAT.load(Ordering::Relaxed) + 30;
+        if ON.swap(on, Ordering::Relaxed) != on {
+            CALL.ring();
+        }
+        let stuck = self.started && crate::time::unix_now() as u64 > BEAT.load(Ordering::Relaxed).saturating_add(30);
         if on && (!self.started || stuck) {
             if stuck {
                 crate::app::dlog("notif: watcher stopped responding, starting a new one");

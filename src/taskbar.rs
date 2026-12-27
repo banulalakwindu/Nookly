@@ -51,6 +51,9 @@ pub struct Pet {
     pub hover: bool,
     pub hover_since: f64,
     pub shown: bool,
+    /// Where the pointer was, and since when it's been there.
+    pub ptr: (i32, i32),
+    pub ptr_at: f64,
     hook: HWINEVENTHOOK,
 }
 
@@ -127,9 +130,14 @@ pub fn locate() -> Option<Place> {
     }
 }
 
+static WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WATCH_BELL: std::sync::LazyLock<crate::watch::Bell> = std::sync::LazyLock::new(crate::watch::Bell::new);
+
 /// Look for the Widgets button every few seconds on a background thread
 /// (UI Automation calls into Explorer; never on the UI thread).
 fn start_widgets_watch() {
+    WATCH.store(true, std::sync::atomic::Ordering::Relaxed);
+    WATCH_BELL.ring();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::thread::spawn(|| unsafe {
@@ -146,7 +154,9 @@ fn start_widgets_watch() {
                     (r.right > r.left && r.bottom > r.top).then_some(r)
                 })();
                 *WIDGETS.lock().unwrap() = found;
-                std::thread::sleep(std::time::Duration::from_secs(4));
+                // (Only while the mascot is there.)
+                let on = WATCH.load(std::sync::atomic::Ordering::Relaxed);
+                crate::watch::wait(&WATCH_BELL, None, if on { 10_000 } else { u32::MAX });
             }
         });
     });
@@ -199,12 +209,13 @@ impl Pet {
             .ok()?;
             let gfx = Gfx::new(10, 10).ok()?;
             let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
-            SetTimer(Some(hwnd), TIMER_PLACE, 500, None);
-            Some(Pet { hwnd, gfx, place: None, hover: false, hover_since: 0.0, shown: false, hook })
+            SetTimer(Some(hwnd), TIMER_PLACE, 1000, None);
+            Some(Pet { hwnd, gfx, place: None, hover: false, hover_since: 0.0, shown: false, ptr: (0, 0), ptr_at: 0.0, hook })
         }
     }
 
     pub fn destroy(self) {
+        WATCH.store(false, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             let _ = UnhookWinEvent(self.hook);
             let _ = KillTimer(Some(self.hwnd), TIMER_FRAME);

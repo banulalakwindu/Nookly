@@ -173,6 +173,9 @@ impl Module for Commands {
     fn size(&self) -> (f32, f32) {
         (520.0, 176.0)
     }
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        self.list.iter().map(|c| c.last + c.every as f64 * 60.0).fold(crate::when::NEVER, f64::min)
+    }
     fn tick(&mut self, _ctx: &mut Ctx) {
         if crate::time::demo() {
             return;

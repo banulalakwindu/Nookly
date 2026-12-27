@@ -248,6 +248,9 @@ impl Module for Timer {
         (460.0, 128.0)
     }
 
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        if self.running { self.end } else { crate::when::NEVER }
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         if self.running && self.remaining() <= 0.0 {
             self.running = false;

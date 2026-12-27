@@ -20,7 +20,7 @@ use crate::mascot::{self, Mood};
 use crate::store::{AlertMode, ClipMode, Edge, Mascot, NotchLayout, NotchRow, NotchStyle, Settings, ShowWhen, Sound};
 use crate::time::Now;
 use crate::ui::{Hit, Ui};
-use crate::{dragdrop, sound, tray};
+use crate::{dragdrop, pointer, sound, tray, when};
 
 mod settings;
 /// The self-test and the docs renders (not in the released program).
@@ -118,12 +118,20 @@ const TOUR_Q_SETTINGS: &str = "Click the gear, right-click the notch or click th
 /// Hit id of a toast's body (clicking the toast itself, not a button).
 const TOAST_BODY: u32 = 999;
 
+/// When something is next due (see `arm`).
 const TIMER_TICK: usize = 1;
 /// A widget's full view open on the taskbar: drawn again this often.
 const TIMER_FULL: usize = 10;
 /// A taskbar face that moves (music bars while a song plays).
 const TIMER_FACES: usize = 11;
 const TIMER_WAKE: usize = 14;
+/// Windows moved, opened or closed: look once they have settled.
+const TIMER_LOOK: usize = 15;
+/// Has a window been maximized or snapped under the notch, or away from it?
+/// Windows has no event for only that (the one there is comes with every
+/// movement inside any window, hundreds a second), so it's checked: each
+/// second while the PC is used, else every five. It costs next to nothing.
+const TIMER_ROOM: usize = 16;
 const TIMER_FRAME: usize = 2;
 /// Watches the cursor while the notch is click-through ("make room").
 const TIMER_POLL: usize = 3;
@@ -139,7 +147,9 @@ const TIMER_GLASS_PROBE: usize = 9;
 /// How often the ring is checked (ms): at rest, and while what's behind is
 /// moving (until it has been still for GLASS_LIVE seconds).
 const GLASS_PROBE_MS: u32 = 200;
-const GLASS_IDLE_MS: u32 = 600;
+const GLASS_IDLE_MS: u32 = 1000;
+/// Nobody has touched the PC for two minutes.
+const GLASS_AWAY_MS: u32 = 4000;
 const GLASS_LIVE_MS: u32 = 33;
 const GLASS_LIVE: f64 = 1.0;
 /// Margin (in grab pixels, 4 screen pixels each) kept around the notch when
@@ -285,6 +295,28 @@ pub struct App {
     switch_t: f64,
     /// The Settings window while it is open (see settings.rs).
     swin: Option<settings::SettingsWin>,
+    /// When each module's tick is next due, and the whole tick (unix seconds).
+    due: Vec<f64>,
+    minute_at: f64,
+    /// The next timer does the whole tick.
+    all_next: bool,
+    /// A module did something: when things are due may have changed.
+    rearm: bool,
+    was_busy: bool,
+    saves_seen: u32,
+    last_minute: u16,
+    /// Once closed and still: give back what drawing used.
+    trim_at: f64,
+    /// The display is off: nothing is drawn.
+    screen_off: bool,
+    /// The taskbar mascot waits for the pointer to move again.
+    pet_still: bool,
+    looking: bool,
+    /// The click-through notch's pointer watch: where it was, since when,
+    /// and whether it waits for the pointer to move again.
+    poll_ptr: (i32, i32),
+    poll_moved: f64,
+    poll_paused: bool,
     /// The panel shown in the Settings window (Widgets) that is typing.
     sw_keyboard: Option<usize>,
     /// "Start with Windows" (registry), read when Settings opens.
@@ -366,7 +398,6 @@ pub struct App {
     moving: bool,
     /// The window being dragged (it only counts while it's over the notch).
     moving_hwnd: Option<isize>,
-    under_at: f64,
     was_yielding: bool,
     /// The window is click-through right now (WS_EX_TRANSPARENT).
     passthrough: bool,
@@ -658,6 +689,20 @@ impl App {
                 shown: (tab, false),
                 switch_t: -10.0,
                 swin: None,
+                due: Vec::new(),
+                minute_at: 0.0,
+                all_next: false,
+                rearm: false,
+                was_busy: false,
+                saves_seen: 0,
+                last_minute: u16::MAX,
+                trim_at: when::NEVER,
+                screen_off: false,
+                pet_still: false,
+                looking: false,
+                poll_ptr: (0, 0),
+                poll_moved: 0.0,
+                poll_paused: false,
                 sw_keyboard: None,
                 startup_cache: false,
                 updates_clicked: -10.0,
@@ -705,7 +750,6 @@ impl App {
                 near_until: -10.0,
                 moving: false,
                 moving_hwnd: None,
-                under_at: -10.0,
                 was_yielding: false,
                 passthrough: false,
                 poll_since: None,
@@ -787,8 +831,11 @@ impl App {
                 }
                 // A window starts or stops being dragged or resized.
                 let _ = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_movesize), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                // Any window comes or goes (it may cover the notch).
+                let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, None, Some(on_show_hide), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                let _ = RegisterShellHookWindow(hwnd);
+                hear_power(hwnd);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
                 if !hands_off() {
                     tray::add(hwnd);
                 }
@@ -917,6 +964,7 @@ impl App {
             // (Screenshot and Pick from screen need the notch out of the way).
             self.hover_block = true;
         }
+        self.rearm = true;
         self.request_frame();
         r
     }
@@ -993,8 +1041,16 @@ impl App {
 
     // ------------------------------------------------------------ periodic
 
+    /// Do everything there is to do now.
     pub fn tick(&mut self) {
+        self.run_tick(true);
+    }
 
+    /// `all`: look at everything (once a second in use, once a minute at
+    /// rest, or something happened). Else only the modules that are due.
+    fn run_tick(&mut self, all: bool) {
+        let clock = crate::time::unix_now();
+        let (was_ms, was_mood) = (self.frame_interval, self.mood);
         // A lost "mouse left" message must never keep the notch open: check
         // where the mouse really is.
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
@@ -1017,7 +1073,7 @@ impl App {
             self.push_toast(t.secs(1.5));
         }
         let now = Now::get();
-        if now.sec == 0 {
+        if std::mem::replace(&mut self.last_minute, now.min) != now.min {
             if let Some(p) = crate::features::auto_profile(&self.settings, crate::time::weekday(now.year as i32, now.month as u32, now.day as u32), now.hour as u32) {
                 crate::features::switch_profile(&mut self.settings, p);
                 self.settings.save();
@@ -1028,6 +1084,9 @@ impl App {
         // what the taskbar shows.
         let on = self.notch_on();
         for i in 0..self.modules.len() {
+            if !all && self.due.get(i).is_some_and(|d| *d > clock + 0.03) {
+                continue;
+            }
             if if on { self.runs(i) } else { self.bar_uses(i) } {
                 self.call(i, |m, c| m.tick(c));
             } else {
@@ -1037,35 +1096,262 @@ impl App {
                 }
             }
         }
+        // (`call` asks for a frame each time; that's decided below.)
+        self.set_frame_timer(was_ms);
         let tabs = self.tab_list();
         if !tabs.contains(&self.tab) {
             self.tab = tabs.first().copied().unwrap_or(0);
         }
-        self.check_fullscreen();
-        self.sync_glass_probe();
-        self.keep_on_top();
-        // Once a minute while closed and untouched, give back memory that
-        // drawing and grabbing used and no longer need.
-        if self.mode() == Mode::Collapsed && !self.hover && now.sec == 30 {
+        if all {
+            self.check_fullscreen();
+            self.sync_glass_probe();
+            self.keep_on_top();
+            self.update_make_room();
+        }
+        // Closed and untouched for a moment: give back memory that drawing
+        // and grabbing used and no longer need, once.
+        if clock >= self.trim_at && self.mode() == Mode::Collapsed && !self.hover {
+            self.trim_at = when::NEVER;
             self.gfx.forget_text();
             trim_memory();
         }
         crate::time::H12.store(self.settings.clock12, std::sync::atomic::Ordering::Relaxed);
         crate::time::SECONDS.store(self.settings.seconds, std::sync::atomic::Ordering::Relaxed);
-        self.update_make_room();
+        self.sync_yield();
         self.update_mood();
-        self.sync_pet();
-        for i in 0..ADDONS.len() {
-            self.sync_addon(i);
+        if all {
+            self.sync_pet();
+            for i in 0..ADDONS.len() {
+                self.sync_addon(i);
+            }
         }
         self.push_feed();
         self.push_faces();
         self.sync_fast();
-        // Once a second, whatever happened (a frame that would look the same
-        // isn't drawn: see frame()).
-        let asked = self.frame_interval == VSYNC;
+        // What the closed notch shows may have changed (a frame that would
+        // look the same isn't drawn: see frame()).
+        let asked = self.frame_interval == VSYNC || !self.queue.is_empty() || self.mood != was_mood;
         self.request_frame();
         self.tick_frame = !asked;
+        self.arm();
+    }
+
+    // -------------------------------------------------------- when to wake
+
+    /// Open, in use or saying something: everything is looked at each second.
+    fn busy(&self) -> bool {
+        self.mode() != Mode::Collapsed
+            || self.hover
+            || self.leave_at.is_some()
+            || self.toast.is_some()
+            || self.onboarding.is_some()
+            || self.drag_files
+            || self.dragging
+            || self.rdrag.is_some()
+            || self.inner_drag.is_some()
+            || self.keyboard.is_some()
+            || self.recording.is_some()
+            || self.full.is_some()
+            || self.swin.is_some()
+            || !self.queue.is_empty() && !self.hidden && !crate::modules::privacy::IN_CALL.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Nobody can see the notch.
+    fn unseen(&self) -> bool {
+        self.hidden || self.screen_off
+    }
+
+    /// Sleep until the earliest thing that's due: the clock's next minute, a
+    /// timer that ends, a reminder... (see when.rs and `Module::next`).
+    /// Everything else is told by Windows (window events, WM_APP_WAKE).
+    fn arm(&mut self) {
+        self.rearm = false;
+        self.all_next = false;
+        self.saves_seen = crate::store::SAVES.load(std::sync::atomic::Ordering::Relaxed);
+        let (now, t) = (crate::time::unix_now(), self.t());
+        let at = |x: f64| now + (x - t).max(0.0);
+        self.minute_at = when::next_minute(now);
+        let mut due = Vec::new();
+        if self.busy() {
+            // (Everything is looked at then.)
+            self.minute_at = now + 1.0;
+            due.push(self.minute_at);
+        }
+
+        // What's on screen: the closed notch's live activities and values...
+        let seen = !self.unseen();
+        let mut on_notch = Vec::new();
+        let mut seconds = false;
+        if seen {
+            let items = match &self.notch_shown {
+                Some(Shown::Wide(it)) => vec![it],
+                Some(Shown::Pair(l, r)) => [l.as_ref(), r.as_ref()].into_iter().flatten().collect(),
+                None => Vec::new(),
+            };
+            for it in items {
+                match it {
+                    ShownItem::Live(i) => {
+                        on_notch.push(*i);
+                        seconds |= self.modules[*i].live_ticks();
+                    }
+                    ShownItem::W(_, i) => on_notch.push(*i),
+                }
+            }
+            seconds |= self.settings.seconds;
+            // A small alert, or a value shown because it changed, goes again.
+            due.extend(self.small_alert.as_ref().map(|(_, until)| at(*until)));
+            due.extend(self.widget_seen.values().filter(|v| t - v.1 < 3.0).map(|v| at(v.1 + 3.0)));
+        }
+        // ...and the taskbar's widgets.
+        let out = !self.screen_off && self.bar_out && bar_window().is_some();
+        let on_bar: Vec<crate::barcfg::Placed> =
+            if out { crate::barcfg::placed(&self.settings).into_iter().enumerate().filter(|(k, _)| *k >= 64 || self.bar_seen & (1 << k) != 0).map(|(_, p)| p).collect() } else { Vec::new() };
+        for p in &on_bar {
+            match p.id.as_str() {
+                "clock" => seconds = true,
+                "datetime" => seconds |= p.size == crate::barcfg::Size::W,
+                // (Windows doesn't tell when something is deleted.)
+                "recycle" => due.push(now + 15.0),
+                _ => {}
+            }
+        }
+        if seconds {
+            due.push(when::next_second(now));
+        }
+
+        let on = self.notch_on();
+        self.due = (0..self.modules.len())
+            .map(|i| {
+                if !(if on { self.runs(i) } else { self.bar_uses(i) }) {
+                    return when::NEVER;
+                }
+                let title = self.modules[i].title();
+                let seen = on_notch.contains(&i) || on_bar.iter().any(|p| crate::barcfg::def(&p.id).is_some_and(|d| d.feature == title));
+                self.modules[i].next(now, seen, &self.settings)
+            })
+            .collect();
+
+        // The mascot: dozes off, wakes up, comes and goes.
+        if self.settings.personality && seen {
+            due.push(match self.mood {
+                Mood::Wave => at(self.mood_since + 3.05),
+                // (The mouse wakes it at once, see `pointer_back`; typing
+                // isn't told, so that's looked at now and then.)
+                Mood::Doze => now + if pointer::listening() { 5.0 } else { 1.0 },
+                m => {
+                    let doze = now + (120.1 - Self::system_idle_secs()).max(0.5);
+                    if m == Mood::Clock { doze.min(if t - self.last_activity < 45.0 { at(self.last_activity + 45.05) } else { when::NEVER }) } else { doze }
+                }
+            });
+        }
+        // Smart hide: settled under a window, or the pointer left.
+        if self.settings.make_room && self.covered && seen {
+            due.extend([self.covered_since + SMART_SETTLE, self.near_until].into_iter().filter(|&x| x > t).map(|x| at(x + 0.02)));
+        }
+        // An add-on being updated, or to be started again.
+        for a in &self.addons {
+            if a.updating {
+                due.push(now + 1.0);
+            } else if a.retry > t {
+                due.push(at(a.retry + 0.02));
+                self.minute_at = self.minute_at.min(at(a.retry + 0.02));
+            }
+        }
+        self.watch_room();
+        due.push(self.trim_at);
+        let ms = when::sleep_ms(now, due.into_iter().chain(self.due.iter().copied()).chain([self.minute_at]));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_TICK, ms, None);
+        }
+    }
+
+    fn watch_room(&mut self) {
+        let want = self.settings.make_room && !self.unseen() && self.mode() == Mode::Collapsed;
+        unsafe {
+            if want {
+                SetTimer(Some(self.hwnd), TIMER_ROOM, if Self::system_idle_secs() < 5.0 { 1000 } else { 5000 }, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ROOM);
+            }
+        }
+    }
+
+    /// Look at everything in a moment.
+    fn soon(&mut self, ms: u32) {
+        if !self.all_next {
+            self.all_next = true;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_TICK, ms, None);
+            }
+        }
+    }
+
+    /// After each message: a setting changed, or a module did something.
+    fn after_message(&mut self) {
+        let saved = self.saves_seen != crate::store::SAVES.load(std::sync::atomic::Ordering::Relaxed);
+        if saved || std::mem::take(&mut self.rearm) && !self.busy() {
+            self.soon(60);
+        }
+    }
+
+    /// Windows were moved, opened or closed.
+    fn look_soon(&mut self) {
+        if !self.looking {
+            self.looking = true;
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_LOOK, 120, None);
+            }
+        }
+    }
+
+    /// Ask to be told when the mouse is used again, while something waits
+    /// for that (see pointer.rs).
+    fn follow_pointer(&mut self) {
+        let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
+        let still = self.t() - self.ptr_at > 0.8;
+        let want = !testing && !self.unseen() && self.mode() == Mode::Collapsed && (self.pet_still || self.mood == Mood::Doze || self.mood == Mood::Eyes && still || self.poll_paused);
+        if want {
+            pointer::listen(self.hwnd);
+        } else {
+            pointer::stop();
+        }
+    }
+
+    /// The mouse (or, `key`, the keyboard) is used again.
+    fn pointer_back(&mut self, key: bool) {
+        if key && self.mood != Mood::Doze {
+            return;
+        }
+        pointer::stop();
+        self.ptr_at = self.t();
+        if std::mem::take(&mut self.pet_still) {
+            self.pet_frame();
+        }
+        if std::mem::take(&mut self.poll_paused) && self.passthrough {
+            self.poll_moved = self.t();
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_POLL, 90, None);
+            }
+        }
+        self.update_mood();
+        self.request_frame();
+        self.soon(60);
+    }
+
+    /// The display went off or on, the charger or battery changed, or the PC
+    /// woke up.
+    fn on_power(&mut self, wp: WPARAM, lp: LPARAM) {
+        use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+        use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+        if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
+            let Some(p) = (unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() }) else { return };
+            if p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                self.screen_off = p.Data[0] == 0;
+                self.sync_glass_probe();
+                self.follow_pointer();
+            }
+        }
+        self.tick();
     }
 
     // ------------------------------------------------------------ add-ons
@@ -1143,11 +1429,22 @@ impl App {
                 }
             }
         }
-        let run = &self.addons[i];
-        let running = run.child.is_some() || addon_window(spec).is_some();
+        let window = addon_window(spec);
+        let run = &mut self.addons[i];
+        let running = run.child.is_some() || window.is_some();
+        // Windows tells when it ends.
+        let pid = run.child.as_ref().map(|c| c.id()).or_else(|| {
+            let mut pid = 0;
+            window.map(|w| unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) });
+            (pid != 0).then_some(pid)
+        });
+        if run.told.as_ref().map(|t| t.0) != pid {
+            run.told = pid.and_then(|p| Some((p, crate::watch::Signal::process(p, wake)?)));
+        }
         if want && !running && !spec.kind.busy() && run.fails <= 3 && t >= run.retry {
             if let Some(exe) = addon_exe(spec) {
                 self.addons[i].child = std::process::Command::new(exe).arg("--from-notch").spawn().ok();
+                self.addons[i].told = self.addons[i].child.as_ref().and_then(|c| Some((c.id(), crate::watch::Signal::process(c.id(), wake)?)));
                 if spec.taskbar {
                     self.place();
                 }
@@ -1731,6 +2028,24 @@ impl App {
                 }
             }
             pet.gfx.end_and_present(pet.hwnd, pl.x, pl.y);
+            // Its eyes follow the pointer while that moves; then it only
+            // blinks, and asleep it breathes slowly.
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            if pet.ptr != (p.x, p.y) || pet.hover {
+                pet.ptr = (p.x, p.y);
+                pet.ptr_at = t;
+            }
+            self.pet_still = t - pet.ptr_at > 0.8;
+            self.follow_pointer();
+            let ms = match mood {
+                _ if !self.pet_still => 40,
+                Mood::Doze => 500,
+                _ => crate::mascot::until_blink(t).clamp(40, if pointer::listening() { 5000 } else { 90 }),
+            };
+            unsafe {
+                SetTimer(Some(pet.hwnd), crate::taskbar::TIMER_FRAME, ms, None);
+            }
         }
         self.pet = Some(pet);
     }
@@ -2221,7 +2536,7 @@ impl App {
     /// notch showing.
     fn sync_glass_probe(&mut self) {
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
-        let want = self.settings.theme == "glass" && !self.hidden && !testing;
+        let want = self.settings.theme == "glass" && !self.unseen() && !testing;
         if want == self.glass_probing {
             return;
         }
@@ -2274,7 +2589,9 @@ impl App {
         }
         // Nobody at the keyboard or the mouse: only something playing could
         // change it, so it looks less often.
-        let ms = if fast { GLASS_LIVE_MS } else if Self::system_idle_secs() > 3.0 { GLASS_IDLE_MS } else { GLASS_PROBE_MS };
+        // (Windows doesn't tell when pixels change, so it has to look.)
+        let idle = Self::system_idle_secs();
+        let ms = if fast { GLASS_LIVE_MS } else if idle > 120.0 { GLASS_AWAY_MS } else if idle > 3.0 { GLASS_IDLE_MS } else { GLASS_PROBE_MS };
         if ms != self.glass_probe_ms {
             self.glass_probe_ms = ms;
             unsafe {
@@ -2385,7 +2702,6 @@ impl App {
 
     pub fn update_make_room(&mut self) {
         let m = self.window_under();
-        self.under_at = self.t();
         if m != self.covered {
             dlog(format!("window under the notch: {m}"));
             self.covered = m;
@@ -2459,6 +2775,8 @@ impl App {
         }
         self.passthrough = want;
         self.poll_since = None;
+        self.poll_paused = false;
+        self.poll_moved = self.t();
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let t = WS_EX_TRANSPARENT.0 as isize;
@@ -2487,11 +2805,24 @@ impl App {
         let x = (p.x - self.origin.0) as f32 / self.scale;
         let y = (p.y - self.origin.1) as f32 / self.scale;
         self.poll_at(x, y);
-        // The window moved away: notice within half a second.
-        if self.t() - self.under_at >= 0.5 {
-            self.update_make_room();
-        }
         self.sync_yield();
+        // Still, and not about to open it: wait until it moves again.
+        let t = self.t();
+        if (p.x, p.y) != self.poll_ptr {
+            self.poll_ptr = (p.x, p.y);
+            self.poll_moved = t;
+        } else if t - self.poll_moved > 0.6 && self.poll_since.is_none() && self.passthrough && !self.poll_paused {
+            self.poll_paused = true;
+            self.follow_pointer();
+            if pointer::listening() {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_POLL);
+                }
+                self.soon(60);
+            } else {
+                self.poll_paused = false;
+            }
+        }
     }
 
     /// Cursor at canvas (x, y) while click-through: rest on the bar to open.
@@ -2538,6 +2869,7 @@ impl App {
         if busy != self.hidden {
             dlog(format!("fullscreen {busy}"));
             self.hidden = busy;
+            self.soon(60);
             unsafe {
                 let _ = ShowWindow(self.hwnd, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
@@ -2695,7 +3027,7 @@ impl App {
                 if ms == 0 {
                     let _ = KillTimer(Some(self.hwnd), TIMER_FRAME);
                 } else {
-                    SetTimer(Some(self.hwnd), TIMER_FRAME, if ms == VSYNC { 16 } else { ms }, None);
+                    SetTimer(Some(self.hwnd), TIMER_FRAME, if ms == VSYNC { 16 } else { ms.saturating_mul(2) }, None);
                 }
             }
         }
@@ -2840,7 +3172,7 @@ impl App {
         self.last_frame = t;
         // Hidden (a game or a video fills the screen, the notch is off):
         // nothing to draw until it's back.
-        if self.hidden && self.mode() != Mode::Expanded && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.unseen() && self.mode() != Mode::Expanded && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             self.set_frame_timer(0);
             return;
         }
@@ -2944,15 +3276,25 @@ impl App {
         // Tab switch: slide, highlight glide and glow all finish within 0.6 s.
         let moving = dist > 0.0 || t - self.switch_t < 0.6;
         self.perf_note(t, moving);
+        self.follow_pointer();
         let ms = if moving { VSYNC } else { self.ambient_ms(t) };
         self.set_frame_timer(ms);
+        if moving || self.mode() != Mode::Collapsed {
+            self.trim_at = crate::time::unix_now() + 3.0;
+        }
+        // Opened, touched or closed again: from now on each second, or not.
+        let busy = self.busy();
+        if busy != self.was_busy {
+            self.was_busy = busy;
+            self.all_next = false;
+            self.soon(if busy { 30 } else { 1200 });
+        }
     }
 
     /// With nothing in motion: how often to draw (milliseconds, 0: not until
     /// something happens). Only what can be seen counts, and only as often
     /// as it changes: every frame costs the GPU, and the CPU with it.
-    /// (Whatever else changes asks for its frame, and there's one a second
-    /// in any case.)
+    /// (Whatever else changes asks for its frame.)
     fn ambient_ms(&self, t: f64) -> u32 {
         let mut ms = 0u32;
         let mut want = |m: u32| ms = if ms == 0 { m } else { ms.min(m) };
@@ -2994,11 +3336,14 @@ impl App {
                 match self.mood {
                     Mood::Clock => {}
                     // A sleepy "z" floating up.
-                    // (Less often once you have been away a while.)
-                    Mood::Doze => want(if t - self.mood_since < 60.0 { 200 } else { 500 }),
+                    // (After a minute it sleeps on without moving: nobody has
+                    // been there for three.)
+                    Mood::Doze if t - self.mood_since < 60.0 => want(200),
+                    Mood::Doze if pointer::listening() => {}
+                    Mood::Doze => want(500),
                     // It looks at the pointer and blinks: nothing to see while
                     // the pointer is still and no blink is due.
-                    Mood::Eyes if self.mascot_drawn.is_some() && t - self.ptr_at > 0.8 => want(crate::mascot::until_blink(t).clamp(16, 90)),
+                    Mood::Eyes if self.mascot_drawn.is_some() && t - self.ptr_at > 0.8 => want(crate::mascot::until_blink(t).clamp(33, if pointer::listening() { 5000 } else { 90 })),
                     Mood::Eyes | Mood::Wave => want(33),
                 }
                 // Resting on it opens it in a moment.
@@ -4732,6 +5077,13 @@ impl App {
             self.surf_keys.clear();
             self.surf_cache.clear();
             self.push_faces();
+            self.soon(60);
+            return Some(LRESULT(0));
+        }
+        if msg == unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) } {
+            if matches!(wp.0, crate::shell::FULLSCREEN_ON | crate::shell::FULLSCREEN_OFF) {
+                self.look_soon();
+            }
             return Some(LRESULT(0));
         }
         if msg == unsafe { RegisterWindowMessageW(crate::surfaces::SHOWN_MSG) } {
@@ -4742,6 +5094,7 @@ impl App {
                 self.push_faces();
             }
             self.sync_fast();
+            self.soon(60);
             return Some(LRESULT(0));
         }
         if msg == unsafe { RegisterWindowMessageW(crate::surfaces::OPEN_MSG) } {
@@ -4778,7 +5131,24 @@ impl App {
         match msg {
             WM_TIMER => {
                 match wp.0 {
-                    TIMER_TICK => self.tick(),
+                    TIMER_TICK => {
+                        let all = self.all_next || crate::time::unix_now() >= self.minute_at;
+                        self.run_tick(all);
+                    }
+                    TIMER_ROOM => {
+                        self.update_make_room();
+                        self.watch_room();
+                    }
+                    TIMER_LOOK => {
+                        unsafe {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_LOOK);
+                        }
+                        self.looking = false;
+                        self.check_fullscreen();
+                        self.keep_on_top();
+                        self.update_make_room();
+                        self.soon(60);
+                    }
                     TIMER_FRAME => self.timer_frame(),
                     TIMER_POLL => self.poll_cursor(),
                     TIMER_GLASS => {
@@ -4943,8 +5313,17 @@ impl App {
                     crate::wallpaper::check(&self.settings);
                 }
                 self.place();
+                self.soon(60);
                 self.request_frame();
                 None
+            }
+            WM_TIMECHANGE => {
+                self.tick();
+                None
+            }
+            WM_POWERBROADCAST => {
+                self.on_power(wp, lp);
+                Some(LRESULT(1))
             }
             WM_APP_TRAY => {
                 let ev = (lp.0 & 0xffff) as u32;
@@ -5294,18 +5673,40 @@ fn is_fullscreen(win: RECT, mon: RECT, zoomed: bool, class: &str) -> bool {
 }
 
 /// Re-check full screen the moment another window takes the foreground or
-/// is minimized/restored (the 1 s tick covers everything else).
+/// is minimized/restored. (`on_show_hide`, the shell's own messages and
+/// TIMER_ROOM cover the rest.)
 extern "system" fn on_foreground(_h: windows::Win32::UI::Accessibility::HWINEVENTHOOK, e: u32, w: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
     with_app(|a| {
         a.check_fullscreen();
         a.keep_on_top();
         a.glass_changed();
+        a.soon(60);
         if e == EVENT_SYSTEM_FOREGROUND {
             a.window_switched(w);
         } else {
             a.update_make_room();
         }
     });
+}
+
+/// A window opened or closed somewhere.
+extern "system" fn on_show_hide(_h: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _e: u32, w: HWND, o: i32, c: i32, _t: u32, _ms: u32) {
+    if o == OBJID_WINDOW.0 && c == 0 && unsafe { GetAncestor(w, GA_ROOT) } == w {
+        with_app(|a| a.look_soon());
+    }
+}
+
+/// Be told (WM_POWERBROADCAST) about the display, the battery, the charger
+/// and waking from sleep.
+fn hear_power(hwnd: HWND) {
+    use windows::Win32::System::Power::{RegisterPowerSettingNotification, RegisterSuspendResumeNotification};
+    use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE};
+    unsafe {
+        for g in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING] {
+            let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+        let _ = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
+    }
 }
 
 extern "system" fn on_movesize(_h: windows::Win32::UI::Accessibility::HWINEVENTHOOK, e: u32, w: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
@@ -5551,6 +5952,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             if crate::modules::system::is_switch_key(lp) {
                 let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
             }
+            if pointer::listening() {
+                let key = crate::modules::system::is_keyboard(lp);
+                with_app(|a| a.pointer_back(key));
+            }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
     }
@@ -5561,6 +5966,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
     let res = with_app(|a| {
         let r = a.handle(msg, wp, lp);
+        a.after_message();
         (r, std::mem::take(&mut a.deferred))
     });
     if let Some((r, deferred)) = res {
@@ -5593,6 +5999,8 @@ type ExeCache = std::sync::Mutex<Option<(std::time::Instant, Option<std::path::P
 #[derive(Default)]
 pub struct AddOnRun {
     child: Option<std::process::Child>,
+    /// Told when this process ends.
+    told: Option<(u32, crate::watch::Signal)>,
     fails: u32,
     retry: f64,
     updating: bool,

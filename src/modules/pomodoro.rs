@@ -169,6 +169,9 @@ impl Module for Pomodoro {
         (440.0, 124.0)
     }
 
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        if self.running { self.end } else { crate::when::NEVER }
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let key = ctx.now.day_key();
         if key != self.today_key {

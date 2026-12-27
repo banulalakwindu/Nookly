@@ -28,16 +28,143 @@ pub struct Privacy {
     cam: Vec<String>,
     demo: bool,
     started: bool,
-    /// Ticks also run on every background wake-up; scan at most once a second.
-    last_scan: f64,
     watch: Watch,
     /// From the records, when they last changed: the microphone's and the
     /// camera's apps.
     recorded: (Vec<String>, Vec<String>),
-    mics: Vec<windows::Win32::Media::Audio::IAudioSessionManager2>,
-    mics_at: f64,
-    mic_at: f64,
-    mic_apps: Vec<String>,
+}
+
+/// Which apps record, kept up to date by a thread that sleeps until Windows
+/// says a recording started or stopped, or a microphone came or went.
+static RECORDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static MICS: std::sync::LazyLock<crate::watch::Bell> = std::sync::LazyLock::new(crate::watch::Bell::new);
+
+#[implement(windows::Win32::Media::Audio::IMMNotificationClient, windows::Win32::Media::Audio::IAudioSessionNotification, windows::Win32::Media::Audio::IAudioSessionEvents)]
+struct Heard;
+
+mod heard {
+    use super::{Heard_Impl, MICS};
+    use windows::core::*;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Media::Audio::*;
+
+    fn devices() -> Result<()> {
+        crate::modules::widgets::DEVICES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        MICS.ring();
+        crate::app::wake();
+        Ok(())
+    }
+
+    impl IMMNotificationClient_Impl for Heard_Impl {
+        fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+            devices()
+        }
+        fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+            devices()
+        }
+        fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+            devices()
+        }
+        fn OnDefaultDeviceChanged(&self, _: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+            if role == eConsole { devices() } else { Ok(()) }
+        }
+        fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl IAudioSessionNotification_Impl for Heard_Impl {
+        fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
+            MICS.ring();
+            Ok(())
+        }
+    }
+
+    impl IAudioSessionEvents_Impl for Heard_Impl {
+        fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+            Ok(())
+        }
+        fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+            Ok(())
+        }
+        fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> Result<()> {
+            Ok(())
+        }
+        fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
+            Ok(())
+        }
+        fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> Result<()> {
+            Ok(())
+        }
+        fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
+            MICS.ring();
+            Ok(())
+        }
+        fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
+            MICS.ring();
+            Ok(())
+        }
+    }
+}
+
+/// (Windows tells about new recordings only on a thread like this one, not
+/// on the one with the windows.)
+fn watch_mics() {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devs: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+        let on_device: IMMNotificationClient = Heard.into();
+        if let Some(e) = &devs {
+            let _ = e.RegisterEndpointNotificationCallback(&on_device);
+        }
+        let on_new: IAudioSessionNotification = Heard.into();
+        let on_state: IAudioSessionEvents = Heard.into();
+        let mut seen = u32::MAX;
+        let mut list: Vec<IAudioSessionManager2> = Vec::new();
+        let mut heard: Vec<IAudioSessionControl> = Vec::new();
+        loop {
+            let now = crate::modules::widgets::DEVICES.load(std::sync::atomic::Ordering::Relaxed);
+            // Told about each recording there is now (again: some may be new).
+            for c in heard.drain(..) {
+                let _ = c.UnregisterAudioSessionNotification(&on_state);
+            }
+            if now != seen {
+                seen = now;
+                for m in &list {
+                    let _ = m.UnregisterSessionNotification(&on_new);
+                }
+                list = mics();
+                for m in &list {
+                    let _ = m.RegisterSessionNotification(&on_new);
+                }
+            }
+            for m in &list {
+                let Ok(all) = m.GetSessionEnumerator() else { continue };
+                for c in (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.GetSession(i).ok()) {
+                    if c.RegisterAudioSessionNotification(&on_state).is_ok() {
+                        heard.push(c);
+                    }
+                }
+            }
+            let apps = recording(&list);
+            let news = {
+                let mut r = RECORDING.lock().unwrap();
+                let news = *r != apps;
+                *r = apps;
+                news
+            };
+            if news {
+                crate::app::wake();
+            }
+            // Until told. (And every ten minutes in any case: a driver that
+            // restarts doesn't always say so.)
+            if crate::watch::wait(&MICS, None, 600_000) == crate::watch::Woke::Time {
+                seen = u32::MAX;
+            }
+        }
+    }
 }
 
 /// Windows' own note that something under the records changed.
@@ -45,28 +172,30 @@ pub struct Privacy {
 struct Watch {
     key: HKEY,
     event: HANDLE,
-    /// When the records were last read.
-    read_at: f64,
+    /// Wakes the app when they change.
+    told: Option<crate::watch::Signal>,
 }
+
+static RECORDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Watch {
     /// The records may have changed since the last time it was asked.
-    fn changed(&mut self, now: f64) -> bool {
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    fn changed(&mut self) -> bool {
+        use windows::Win32::System::Threading::CreateEventW;
         let first = self.event.is_invalid();
         unsafe {
             if first {
                 self.event = CreateEventW(None, false, false, None).unwrap_or_default();
                 let _ = RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(ROOT), Some(0), KEY_NOTIFY, &mut self.key);
+                self.told = crate::watch::Signal::event(self.event, || {
+                    RECORDS.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::app::wake();
+                });
             }
-            let armed = !self.event.is_invalid() && !self.key.is_invalid();
-            // (Now and then in any case, should a note be missed.)
-            let fired = first || !armed || now - self.read_at > 30.0 || WaitForSingleObject(self.event, 0) == WAIT_OBJECT_0;
+            let armed = self.told.is_some() && !self.key.is_invalid();
+            let fired = first || !armed || RECORDS.swap(false, std::sync::atomic::Ordering::Relaxed);
             if fired && armed {
-                let _ = RegNotifyChangeKeyValue(self.key, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(self.event), true);
-            }
-            if fired {
-                self.read_at = now;
+                let _ = RegNotifyChangeKeyValue(self.key, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC, Some(self.event), true);
             }
             fired
         }
@@ -75,6 +204,7 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        self.told = None;
         unsafe {
             if !self.key.is_invalid() {
                 let _ = RegCloseKey(self.key);
@@ -249,24 +379,13 @@ impl Module for Privacy {
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
-        let now = crate::time::unix_now();
-        if now - self.last_scan < 0.9 && self.started {
-            return;
-        }
-        self.last_scan = now;
-        if self.watch.changed(now) {
+        static WATCHING: std::sync::Once = std::sync::Once::new();
+        WATCHING.call_once(|| drop(std::thread::spawn(watch_mics)));
+        if self.watch.changed() {
             self.recorded = (in_use_registry("microphone"), in_use_registry("webcam"));
         }
-        // Listing the microphones costs far more than asking them.
-        if now - self.mics_at > 10.0 || now < self.mics_at {
-            self.mics_at = now;
-            self.mics = mics();
-        }
-        if now - self.mic_at > 1.9 || now < self.mic_at {
-            self.mic_at = now;
-            self.mic_apps = recording(&self.mics);
-        }
-        let (mut mic, cam) = (in_use_by("microphone", &self.recorded.0, &self.mic_apps), in_use_by("webcam", &self.recorded.1, &[]));
+        let mic_apps = RECORDING.lock().unwrap().clone();
+        let (mut mic, cam) = (in_use_by("microphone", &self.recorded.0, &mic_apps), in_use_by("webcam", &self.recorded.1, &[]));
         // A call (an app other than Nookly using the mic): reminders wait.
         IN_CALL.store(mic.iter().any(|a| !a.to_lowercase().contains("nookly")), std::sync::atomic::Ordering::Relaxed);
         if self.demo {
@@ -306,7 +425,6 @@ impl Module for Privacy {
     fn action(&mut self, id: u32, _rel: Rel, _ctx: &mut Ctx) {
         if id == A_DEMO {
             self.demo = !self.demo;
-            self.last_scan = 0.0;
         }
     }
 

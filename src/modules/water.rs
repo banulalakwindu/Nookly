@@ -317,6 +317,10 @@ impl Module for Water {
         }
     }
 
+    fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        // (Outside your hours it's looked at each minute.)
+        if self.reminders && self.next_remind > now { self.next_remind } else { crate::when::NEVER }
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let now = ctx.now;
         let h = now.hour as u32;

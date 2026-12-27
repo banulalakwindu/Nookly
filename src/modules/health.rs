@@ -37,6 +37,12 @@ pub struct Health {
     /// A reminder waiting for a quiet moment: (key, title, sub).
     waiting: Vec<(&'static str, String, String)>,
     battery_told: bool,
+    /// The app in front when it last counted.
+    front: String,
+    /// You are at the PC.
+    here: bool,
+    /// The total last written.
+    saved: u32,
     pid: u32,
     pid_name: String,
     eye: bool,
@@ -136,6 +142,9 @@ impl Health {
             stand_run: 0,
             waiting: Vec::new(),
             battery_told: false,
+            front: String::new(),
+            here: true,
+            saved: 0,
             pid: 0,
             pid_name: String::new(),
             eye: true,
@@ -178,21 +187,62 @@ impl Health {
         }
         ctx.toast(Toast::new(key, "\u{E95E}", C_HEALTH, title, sub).action("Done", A_DONE).action("In 5 min", A_SNOOZE).secs(15.0).chime());
     }
-    /// Count one second of use (for the self-test too).
-    pub fn count(&mut self, app: &str, day: &str) {
+    /// Count seconds of use.
+    fn count(&mut self, app: &str, day: &str, secs: u32) {
         if self.day != day {
             self.day = day.to_string();
             self.total = 0;
             self.apps.clear();
         }
-        self.total += 1;
+        self.total += secs;
         match self.apps.iter_mut().find(|(k, _)| k == app) {
-            Some(e) => e.1 += 1,
-            None => self.apps.push((app.to_string(), 1)),
+            Some(e) => e.1 += secs,
+            None => self.apps.push((app.to_string(), secs)),
         }
     }
     pub fn today_total(&self) -> u32 {
         self.total
+    }
+}
+
+/// Whole seconds to count since `from`. None: the clock was set, or the PC
+/// slept (it counts at least once a minute otherwise), so start over.
+fn since(from: f64, now: f64) -> Option<u32> {
+    let d = now - from;
+    (0.0..90.0).contains(&d).then_some(d as u32)
+}
+
+/// How many of the last `secs` seconds you used the PC, untouched for
+/// `idle` seconds now (up to two minutes of reading count as use).
+fn used(secs: u32, idle: u32) -> u32 {
+    secs.saturating_sub(idle.saturating_sub(119))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_once_a_minute_is_as_each_second() {
+        // You stop at second 100: use counts until second 219.
+        let (mut each, mut minutes) = (0, 0);
+        for t in 1..=600u32 {
+            let idle = t.saturating_sub(100);
+            each += used(1, idle);
+            if t % 60 == 0 {
+                minutes += used(60, idle);
+            }
+        }
+        assert_eq!(each, 219);
+        assert_eq!(minutes, each);
+    }
+
+    #[test]
+    fn sleep_and_clock_changes_are_not_use() {
+        assert_eq!(since(1000.0, 1060.4), Some(60));
+        assert_eq!(since(1000.0, 1000.5), Some(0));
+        assert_eq!(since(1000.0, 1000.0 + 8.0 * 3600.0), None);
+        assert_eq!(since(1000.0, 400.0), None);
     }
 }
 
@@ -209,6 +259,11 @@ impl Module for Health {
     fn size(&self) -> (f32, f32) {
         (500.0, 170.0)
     }
+    fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        // Counted as you use the PC, so that's when the next one is due.
+        let left = |on: bool, run: u32, every: u32| if on && self.here { now + every.saturating_sub(run) as f64 + 0.05 } else { crate::when::NEVER };
+        left(self.eye, self.eye_run, 20 * 60).min(left(self.stand, self.stand_run, self.stand_min * 60))
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let x = &ctx.settings.extra;
         let flag = |k: &str| x.get(k).map_or(true, |v| v == "1");
@@ -219,30 +274,39 @@ impl Module for Health {
         if crate::time::demo() {
             return;
         }
-        // Ticks also come in between (a wake-up): a second is counted once.
+        // The seconds since the last time belong to the app that was in front
+        // then (switching to another one ticks right away).
         let clock = crate::time::unix_now();
-        if clock - self.counted_at < 0.8 && clock >= self.counted_at {
+        let secs = since(self.counted_at, clock);
+        if secs == Some(0) {
             return;
         }
-        self.counted_at = clock;
+        self.counted_at = secs.map_or(clock, |s| self.counted_at + s as f64);
         let idle = idle_secs();
         let day = ctx.now.day_key();
-        if idle < 120 {
-            let mut cache = (self.pid, std::mem::take(&mut self.pid_name));
-            if let Some(app) = front_app(&mut cache) {
-                self.count(&friendly(&app), &day);
+        let used = used(secs.unwrap_or(0), idle);
+        let was = std::mem::take(&mut self.front);
+        let mut cache = (self.pid, std::mem::take(&mut self.pid_name));
+        self.front = front_app(&mut cache).map(|a| friendly(&a)).unwrap_or_default();
+        (self.pid, self.pid_name) = cache;
+        if used > 0 {
+            let app = if was.is_empty() { self.front.clone() } else { was };
+            if !app.is_empty() {
+                self.count(&app, &day, used);
             }
-            (self.pid, self.pid_name) = cache;
-            self.eye_run += 1;
-            self.stand_run += 1;
-        } else if idle >= AWAY {
+            self.eye_run += used;
+            self.stand_run += used;
+        }
+        self.here = idle < 120;
+        if idle >= AWAY {
             // Away from the PC is a break.
             self.eye_run = 0;
             self.stand_run = 0;
         }
         let now = crate::time::unix_now();
-        if now - self.saved_at > 60.0 {
+        if (now - self.saved_at).abs() > 58.0 && self.saved != self.total {
             self.saved_at = now;
+            self.saved = self.total;
             self.save();
         }
         // Waiting reminders, once it's quiet.

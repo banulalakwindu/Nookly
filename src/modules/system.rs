@@ -42,6 +42,14 @@ fn hear_keys(hwnd: HWND) {
     }
 }
 
+/// WM_INPUT: from the keyboard (not the mouse)?
+pub fn is_keyboard(lp: LPARAM) -> bool {
+    let mut h = RAWINPUTHEADER::default();
+    let mut n = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    unsafe { GetRawInputData(HRAWINPUT(lp.0 as *mut _), RID_HEADER, Some(&mut h as *mut _ as *mut _), &mut n, n) };
+    h.dwType == RIM_TYPEKEYBOARD.0
+}
+
 /// WM_INPUT: was it one of those keys? (Which other keys are pressed isn't
 /// looked at or kept.)
 pub fn is_switch_key(lp: LPARAM) -> bool {
@@ -86,8 +94,16 @@ impl IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
 }
 
 struct Volume {
-    _ep: IAudioEndpointVolume,
-    _cb: IAudioEndpointVolumeCallback,
+    ep: IAudioEndpointVolume,
+    cb: IAudioEndpointVolumeCallback,
+}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.ep.UnregisterControlChangeNotify(&self.cb);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -119,6 +135,7 @@ pub struct System {
     hkl: Option<isize>,
     // volume
     _volume: Option<Volume>,
+    devices: u32,
     vol_shared: Arc<Mutex<Option<(f32, bool)>>>,
     // bluetooth
     bt: Arc<Mutex<BtShared>>,
@@ -135,6 +152,11 @@ impl System {
         let volume = Self::watch_volume(vol_shared.clone(), h);
         let bt = Arc::new(Mutex::new(BtShared::default()));
         spawn_bt_watcher(bt.clone(), h);
+        // The connection changed (looked at in `network`).
+        let _ = windows::Networking::Connectivity::NetworkInformation::NetworkStatusChanged(&windows::Networking::Connectivity::NetworkStatusChangedEventHandler::new(move |_| {
+            wake(h);
+            Ok(())
+        }));
         System {
             started: unix_now(),
             hwnd: h,
@@ -148,6 +170,7 @@ impl System {
             caps: None,
             hkl: None,
             _volume: volume,
+            devices: 0,
             vol_shared,
             bt,
         }
@@ -160,7 +183,7 @@ impl System {
             let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
             let cb: IAudioEndpointVolumeCallback = VolCb { shared, hwnd }.into();
             ep.RegisterControlChangeNotify(&cb).ok()?;
-            Some(Volume { _ep: ep, _cb: cb })
+            Some(Volume { ep, cb })
         }
     }
 
@@ -273,6 +296,11 @@ impl System {
     }
 
     fn volume(&mut self, ctx: &mut Ctx) {
+        if self.devices != crate::modules::widgets::DEVICES.load(Ordering::Relaxed) {
+            // Other speakers: listen to their volume.
+            self.devices = crate::modules::widgets::DEVICES.load(Ordering::Relaxed);
+            self._volume = Self::watch_volume(self.vol_shared.clone(), self.hwnd);
+        }
         let v = self.vol_shared.lock().unwrap().take();
         if let Some((level, muted)) = v {
             if !ctx.settings.volume_overlay || !self.warm() {
@@ -385,6 +413,10 @@ fn bt_watcher(shared: Arc<Mutex<BtShared>>, hwnd: isize) -> Result<DeviceWatcher
 }
 
 impl Module for System {
+    fn next(&mut self, _now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        // A change of the connection has to hold for two seconds.
+        self.net_pending.map_or(crate::when::NEVER, |(_, since)| since + 2.05)
+    }
     fn has_tab(&self) -> bool {
         false
     }

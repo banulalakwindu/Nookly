@@ -733,7 +733,7 @@ impl Bar {
         if !theme.glass || self.shown() < 0.5 || now < self.next_probe {
             return;
         }
-        self.next_probe = now + Duration::from_secs(2);
+        self.next_probe = now + Duration::from_millis(2000.max(crate::glass_ms() as u64));
         let strip = self.strip();
         let p = glass::probe(&[self.past(strip)]);
         if p == self.probe {

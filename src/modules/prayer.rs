@@ -586,6 +586,20 @@ impl Module for Prayer {
         crate::modules::PANEL
     }
 
+    fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
+        let t = self.today();
+        let n = Now::get();
+        let m = n.hour as f64 * 60.0 + n.min as f64 + n.sec as f64 / 60.0;
+        let mut at = crate::when::NEVER;
+        for i in (0..6).filter(|&i| self.bells[i] && t[i].is_finite()) {
+            for when in [t[i] * 60.0, t[i] * 60.0 - self.before as f64] {
+                if when > m {
+                    at = at.min(now + (when - m) * 60.0 + 0.02);
+                }
+            }
+        }
+        at
+    }
     fn tick(&mut self, ctx: &mut Ctx) {
         let want = if ctx.settings.place.prayer { crate::modules::widgets::PLACE.lock().unwrap().clone() } else { None };
         if want != self.ovr {
@@ -826,8 +840,8 @@ impl Module for Prayer {
     }
 
     fn animating(&self) -> bool {
-        // The countdown in the closed notch ticks every second.
-        self.editing.is_some() || self.live().is_some()
+        // (The countdown in the closed notch is drawn each second anyway.)
+        self.editing.is_some()
     }
 
     fn debug_state(&self) -> String {
