@@ -101,6 +101,23 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Only for examples/island (a drawing test): none of it reaches the programs.
+[dev-dependencies.windows]
+version = "0.62"
+features = [
+    "Graphics_DirectX",
+    "Graphics_Effects",
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_System_ProcessStatus",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_System_WindowsProgramming",
+]
+
 [profile.release]
 # For size: measured as fast as 3 in use (the drawing is Direct2D's), and
 # a quarter smaller.
