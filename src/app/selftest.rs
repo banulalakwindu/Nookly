@@ -1033,6 +1033,30 @@ pub fn selftest() -> String {
                 if let Some(sw) = a.swin.as_mut() {
                     sw.bar_section = 0;
                 }
+                // Style: a card picks it, its options show, and only its own.
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.bar_section = BAR_STYLE;
+                }
+                a.sw_render();
+                let none = !a.sw_has(S_BAR_OPTION);
+                out += &a.sw_snap("settings: taskbar, style");
+                let picked = a.sw_click_id(S_BAR_STYLE + 1);
+                a.sw_render();
+                out += &a.sw_snap("settings: taskbar, style islands");
+                let thick = a.sw_has(S_BAR_OPTION + 20) && a.sw_click_id(S_BAR_OPTION + 12);
+                let s = crate::barcfg::shape(&a.settings);
+                let islands = (s.style, s.height) == (crate::barcfg::Style::Islands, 56.0);
+                let classic = a.sw_click_id(S_BAR_STYLE + 3);
+                a.sw_render();
+                let own = !a.sw_has(S_BAR_OPTION + 20) && !a.sw_has(S_BAR_OPTION + 30) && a.sw_has(S_BAR_OPTION);
+                let back = a.sw_click_id(S_BAR_STYLE) && crate::barcfg::shape(&a.settings).height == 48.0;
+                for k in ["bar_style", "bar_thick"] {
+                    a.settings.extra.remove(k);
+                }
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.bar_section = 0;
+                }
+                out += &format!("{:<4} Taskbar > Style picks a style and shows its own options\n", if none && picked && thick && islands && classic && own && back { "OK" } else { "FAIL" });
                 out += &format!("{:<4} Taskbar > Layout moves and hides items\n", if moved && hid { "OK" } else { "FAIL" });
                 // Other screens: Start comes and goes there, not on the main one.
                 if let Some(sw) = a.swin.as_mut() {
@@ -2978,7 +3002,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             a.glass_raw = None;
         }
         // The Settings window, at the same 2x scale.
-        for (name, tab, sec) in [("settings_general", 0u8, 0u8), ("settings_privacy", 0, SEC_PRIVACY), ("settings_look", 0, SEC_THEME), ("settings_features", 0, SEC_FEATURES), ("settings_shortcuts", 0, SEC_SHORTCUTS), ("settings_widgets", 0, SEC_WIDGETS), ("settings_panels", 0, SEC_PANELS), ("settings_location", 0, SEC_LOCATION), ("settings_taskbar", 1, 0), ("settings_bar_layout", 1, 1), ("settings_bar_widgets", 1, 4), ("settings_bar_screens", 1, 5), ("settings_ambience", 2, 0)] {
+        for (name, tab, sec) in [("settings_general", 0u8, 0u8), ("settings_privacy", 0, SEC_PRIVACY), ("settings_look", 0, SEC_THEME), ("settings_features", 0, SEC_FEATURES), ("settings_shortcuts", 0, SEC_SHORTCUTS), ("settings_widgets", 0, SEC_WIDGETS), ("settings_panels", 0, SEC_PANELS), ("settings_location", 0, SEC_LOCATION), ("settings_taskbar", 1, 0), ("settings_bar_style", 1, 6), ("settings_bar_theme", 1, 3), ("settings_bar_layout", 1, 1), ("settings_bar_widgets", 1, 4), ("settings_bar_screens", 1, 5), ("settings_ambience", 2, 0)] {
             a.sw_view(tab, sec);
             if let Some(sw) = a.swin.as_mut() {
                 if tab == 1 {

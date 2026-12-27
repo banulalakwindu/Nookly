@@ -114,13 +114,32 @@ const BAR_MAX_TOP: usize = 60;
 /// 20) + a widget's place.
 pub(super) const S_BAR_OTHER: u32 = 5400;
 pub(super) const BAR_OTHER: u8 = 5;
-pub(super) const BAR_SECTIONS: [(&str, &str, &str); 6] = [
+pub(super) const BAR_STYLE: u8 = 6;
+/// The order the sections are listed in (Style right after General).
+const BAR_LISTED: [u8; 7] = [0, BAR_STYLE, 1, 2, 3, 4, BAR_OTHER];
+pub(super) const BAR_SECTIONS: [(&str, &str, &str); 7] = [
     ("\u{E771}", "General", "How the taskbar shows and behaves"),
     ("\u{E8FD}", "Layout", "Everything on the taskbar, in order: pin it at an end or let it scroll in the middle"),
     ("\u{ECAA}", "Apps", "Hovering an app, how many show, and collections"),
     ("\u{E790}", "Theme", "The same as the notch, or a theme of the taskbar's own"),
     ("\u{E710}", "Add widgets", "Every widget there is: click one to put it on the taskbar, again to take it off"),
     ("\u{E7F4}", "Other screens", "A taskbar on your other screens, and what it shows there"),
+    ("\u{E70F}", "Style", "The taskbar's shape, and where it sits"),
+];
+/// Settings > Taskbar > Style: + index into barcfg::Style::ALL, and into
+/// each option's choices (`BAR_OPTIONS`, ten to an option).
+pub(super) const S_BAR_STYLE: u32 = 3940;
+pub(super) const S_BAR_OPTION: u32 = 3950;
+/// Settings > Taskbar > Theme: colours from the wallpaper.
+pub(super) const S_BAR_WALL: u32 = 3935;
+/// The options of the styles but Notch: setting, label, its choices.
+type BarOption = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+pub(super) const BAR_OPTIONS: [BarOption; 5] = [
+    ("bar_edge", "Screen edge", &[("bottom", "Bottom"), ("top", "Top")]),
+    ("bar_thick", "Thickness", &[("s", "Slim"), ("m", "Normal"), ("l", "Thick")]),
+    ("bar_corners", "Corners", &[("round", "Round"), ("soft", "Soft"), ("square", "Square")]),
+    ("bar_gap", "Gap from the edge", &[("0", "None"), ("4", "Small"), ("8", "Normal"), ("14", "Large")]),
+    ("bar_opacity", "Background", &[("100", "Solid"), ("85", "85%"), ("70", "70%"), ("50", "50%")]),
 ];
 /// Settings > Taskbar > Theme: Yours, its colours, and making them readable.
 pub(super) const S_BAR_CUSTOM: u32 = 3900;
@@ -1213,9 +1232,10 @@ impl App {
             }
             if tab == 1 {
                 if bar_installed {
-                    for (k, (g, name, _)) in BAR_SECTIONS.iter().enumerate() {
+                    for k in BAR_LISTED {
+                        let (g, name, _) = &BAR_SECTIONS[k as usize];
                         let r = list.cut_top(31.0, 2.0);
-                        let sel = bar_section == k as u8;
+                        let sel = bar_section == k;
                         if sel {
                             ui.fill_rr(r, 11.0, col::TEXT.with_a(0.10));
                         } else if ui.hovered(r) {
@@ -1793,6 +1813,25 @@ impl App {
             i if (S_BAR_THEME..S_BAR_THEME + crate::gfx::THEMES.len() as u32).contains(&i) => {
                 self.settings.extra.insert("bar_theme".into(), crate::gfx::THEMES[(i - S_BAR_THEME) as usize].key.into());
             }
+            S_BAR_WALL => {
+                let on = self.settings.extra.get("bar_theme").is_some_and(|k| k == "wallpaper");
+                let v = if on { "follow" } else { "wallpaper" };
+                self.settings.extra.insert("bar_theme".into(), v.into());
+                crate::wallpaper::check(&self.settings);
+            }
+            i if (S_BAR_STYLE..S_BAR_STYLE + crate::barcfg::Style::ALL.len() as u32).contains(&i) => {
+                let s = crate::barcfg::Style::ALL[(i - S_BAR_STYLE) as usize];
+                self.settings.extra.insert("bar_style".into(), s.key().into());
+                // (The notch gives way when they'd share an edge.)
+                self.place();
+            }
+            i if (S_BAR_OPTION..S_BAR_OPTION + 50).contains(&i) => {
+                let (o, v) = (((i - S_BAR_OPTION) / 10) as usize, ((i - S_BAR_OPTION) % 10) as usize);
+                if let Some((v, _)) = BAR_OPTIONS[o].2.get(v) {
+                    self.settings.extra.insert(BAR_OPTIONS[o].0.into(), (*v).into());
+                    self.place();
+                }
+            }
             S_BAR_CUSTOM => {
                 // Yours starts from the notch's own colours.
                 if !self.settings.extra.contains_key("bar_custom_bg") {
@@ -2273,6 +2312,81 @@ fn taskbar_picture(ui: &mut Ui, ill: Rect) {
     }
 }
 
+/// Settings > Taskbar > Style: a style's card, a little screen with the
+/// taskbar on it as your options and theme make it.
+fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Shape, th: &crate::gfx::Theme, left: bool, sel: bool, id: u32) {
+    use crate::barcfg::Style;
+    let accent = col::ACCENT;
+    let bg = if sel { accent.with_a(0.18) } else if ui.hovered(cell) { col::BTN_HOVER } else { col::BTN };
+    ui.fill_rr(cell, 12.0, bg);
+    if sel {
+        ui.stroke_rr(cell, 12.0, accent.with_a(0.85), 1.4);
+    }
+    let mut c = cell.inset(6.0);
+    let screen = c.cut_top(72.0, 4.0);
+    ui.push_clip(screen);
+    // A desktop, with a window.
+    ui.fill_rr_raw(screen, 7.0, hex(0x2B3557));
+    for (r, a) in [(34.0, 0.5), (24.0, 0.5)] {
+        ui.fill_rr_raw(Rect::new(screen.r() - r * 1.3, screen.cy() - r, r * 2.0, r * 2.0), r, hex(0x5A3F70).with_a(a));
+    }
+    ui.fill_rr_raw(Rect::new(screen.x + 12.0, screen.y + 18.0, screen.w - 34.0, 30.0), 4.0, hex(0xFFFFFF).with_a(0.13));
+    ui.fill_rr_raw(Rect::new(screen.x + 18.0, screen.y + 24.0, 26.0, 3.0), 1.5, hex(0xFFFFFF).with_a(0.25));
+    // The taskbar: about a quarter of its size.
+    let k = 0.25;
+    let h = s.height * k;
+    let gap = s.gap * k;
+    let y = if s.top { screen.y + gap } else { screen.b() - gap - h };
+    // Start, the apps, the right end.
+    let parts = [(16.0, 2), (36.0, 5), (16.0, 2)];
+    let space = match s.style {
+        Style::Islands => 3.0,
+        _ => 1.0,
+    };
+    let total: f32 = parts.iter().map(|p| p.0).sum::<f32>() + space * 2.0;
+    let from = if left { screen.x + 4.0 } else { screen.cx() - total / 2.0 };
+    let fill = if th.glass { hex(0xFFFFFF).with_a(0.24) } else { th.bg.with_a(s.opacity) };
+    let rad = (s.radius * k).min(h / 2.0);
+    let shape = |ui: &mut Ui, r: Rect, rad: f32| {
+        ui.fill_rr_raw(r, rad, fill);
+        ui.stroke_rr_raw(r, rad, hex(0xFFFFFF).with_a(if th.glass { 0.5 } else { 0.16 }), 0.8);
+    };
+    let whole = Rect::new(from, y, total, h);
+    match s.style {
+        Style::Notch => {
+            // (Its flat side is off the picture.)
+            shape(ui, Rect::new(whole.x, whole.y, whole.w, h + 8.0), 4.0);
+        }
+        Style::Floating => shape(ui, whole, rad),
+        Style::Classic => shape(ui, Rect::new(screen.x - 2.0, y + if s.top { -2.0 } else { 0.0 }, screen.w + 4.0, h + 2.0), 0.0),
+        Style::Islands | Style::Bare => {}
+    }
+    let mut x = from;
+    for (p, (w, n)) in parts.into_iter().enumerate() {
+        let r = Rect::new(if p == 2 && matches!(s.style, Style::Classic | Style::Bare) { screen.r() - w - 3.0 } else { x }, y, w, h);
+        if s.style == Style::Islands {
+            shape(ui, r, rad);
+        }
+        let step = (w - 4.0) / n as f32;
+        for i in 0..n {
+            let ic = Rect::new(r.x + 2.0 + step * i as f32 + (step - 4.0) / 2.0, r.cy() - 2.0, 4.0, 4.0);
+            let color = match (p, i) {
+                (0, 0) => hex(0x4AA8FF),
+                (1, 1) => hex(0xFFB43C),
+                (1, 3) => hex(0x5CE1D2),
+                _ => if th.glass { hex(0xFFFFFF).with_a(0.8) } else { th.text.with_a(0.6) },
+            };
+            ui.fill_rr_raw(ic, 1.3, color);
+        }
+        x += w + space;
+    }
+    ui.pop_clip();
+    let name = s.style.name();
+    ui.text(name, c, 12.0, if sel { col::TEXT } else { col::DIM }, Weight::Semi, Align::Center);
+    fit(ui, tight, name, 12.0, Weight::Semi, c.w);
+    ui.hit_tip(cell, id, "");
+}
+
 /// An add-on's tab before it's installed: a picture, what it is, and a
 /// button to get it (then how the download went).
 fn draw_addon_get(ui: &mut Ui, body: Rect, picture: fn(&mut Ui, Rect), name: &str, about: &str, get: &str, note: &str, state: crate::modules::update::AddOn, id: u32) {
@@ -2476,7 +2590,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
         0 => {
             let autohide = crate::barcfg::flag(st, "bar_autohide", false);
             let hover = crate::barcfg::flag(st, "bar_hover", true);
-            switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", "Slides away; touch the bottom edge of the screen to bring it back", autohide, S_BAR_AUTOHIDE);
+            switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", "Slides away; touch its edge of the screen to bring it back", autohide, S_BAR_AUTOHIDE);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Open on hover", "Off: lists and pop-ups open only when you click", hover, S_BAR_HOVER);
             c.cut_top(6.0, 0.0);
             let mut row = c.cut_top(30.0, 10.0);
@@ -2502,7 +2616,10 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             // The theme: the notch's, or one of its own (the same picker).
             let own = st.extra.get("bar_theme").filter(|k| !k.is_empty() && *k != "follow").cloned();
             switch_row(ui, tight, c.cut_top(ROW_H, 14.0), "Same theme as the notch", "Off: pick the taskbar's own theme below", own.is_none(), S_BAR_FOLLOW);
+            let wall = own.as_deref() == Some("wallpaper");
+            switch_row(ui, tight, c.cut_top(ROW_H, 14.0), "Colours from your wallpaper", "A deep shade of its strongest colour, new with every wallpaper", wall, S_BAR_WALL);
             match own {
+                Some(_) if wall => {}
                 Some(k) => {
                     group(ui, &mut c, "Theme  \u{00B7}  the taskbar and its pop-ups");
                     theme_picker(ui, tight, &mut c, st, &k, BAR_PICK);
@@ -2511,6 +2628,37 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                     let name = if st.theme == "custom" { "Yours" } else { crate::gfx::THEMES.iter().find(|t| t.key == st.theme).map_or("Default", |t| t.name) };
                     ui.text(&format!("Now: {name}, as the notch (Settings > Notch > Theme)."), c.cut_top(20.0, 0.0), 11.5, col::DIM, Weight::Regular, Align::Left);
                 }
+            }
+        }
+        BAR_STYLE => {
+            let now = crate::barcfg::shape(st);
+            let theme = crate::gfx::pick_theme(st, &crate::barcfg::theme_key(st), false);
+            for (k, cell) in c.cut_top(112.0, 14.0).columns(5, 8.0).into_iter().enumerate() {
+                let s = crate::barcfg::Style::ALL[k];
+                let mut st = st.clone();
+                st.extra.insert("bar_style".into(), s.key().into());
+                style_card(ui, tight, cell, &crate::barcfg::shape(&st), &theme, st.extra.get("bar_align").is_some_and(|v| v == "left"), now.style == s, S_BAR_STYLE + k as u32);
+            }
+            if now.style == crate::barcfg::Style::Notch {
+                ui.text_wrap("Grown out of the edge of the screen, like the notch. The other styles have options here: corners, thickness, the gap from the edge and more.", c.cut_top(40.0, 0.0), 11.5, col::DIM, Weight::Regular, Align::Left);
+            }
+            for (o, (key, label, list)) in BAR_OPTIONS.iter().enumerate() {
+                // (Glass has its own see-through look.)
+                if now.style == crate::barcfg::Style::Notch || !now.style.has(key) || (*key == "bar_opacity" && theme.glass) {
+                    continue;
+                }
+                let mut row = c.cut_top(30.0, 10.0);
+                let name = row.cut_left(130.0, 10.0);
+                ui.text(label, name, 12.5, col::TEXT, Weight::Semi, Align::Left);
+                fit(ui, tight, label, 12.5, Weight::Semi, name.w);
+                let is = crate::barcfg::option(st, now.style, key);
+                for (i, (cell, (v, name))) in row.columns(list.len(), 6.0).into_iter().zip(list.iter()).enumerate() {
+                    ui.chip(cell, name, S_BAR_OPTION + o as u32 * 10 + i as u32, is == *v, accent);
+                    fit(ui, tight, name, 12.0, Weight::Semi, cell.w - 10.0);
+                }
+            }
+            if now.top {
+                ui.text("The notch moves to the bottom while the taskbar has the top.", c.cut_top(18.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
             }
         }
         BAR_OTHER => {
@@ -2871,15 +3019,26 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_AMB_FULLSCREEN => "Stop while a game, video or presentation fills the screen",
         S_AMB_BATTERY => "Stop while this PC runs on battery",
         i if (S_AMB_FPS..S_AMB_FPS + 2).contains(&i) => "Frames a second: 30 uses less power, 60 is smoother",
-        S_BAR_AUTOHIDE => "Slide the taskbar away; touch the bottom edge of the screen to bring it back",
+        S_BAR_AUTOHIDE => "Slide the taskbar away; touch its edge of the screen to bring it back",
         S_BAR_HOVER => "Off: lists and pop-ups open only when you click",
         S_BAR_SCREENS => "A taskbar on every screen, or only on the main one",
         i if (S_BAR_OTHER..S_BAR_OTHER + 100).contains(&i) => "Show it on your other screens' taskbars, or not",
         S_BAR_FOLLOW => "Use the same theme as the notch",
+        S_BAR_WALL => "Colour the taskbar after your wallpaper. The picture stays on this PC",
+        S_BAR_STYLE => "Grown out of the screen's edge, like the notch",
+        i if i == S_BAR_STYLE + 1 => "A few rounded islands: Start, your apps, widgets, the right end. Clicks between them reach what's behind",
+        i if i == S_BAR_STYLE + 2 => "One rounded bar, a little off the edge",
+        i if i == S_BAR_STYLE + 3 => "Along the whole edge, like Windows' own",
+        i if i == S_BAR_STYLE + 4 => "No background: just your apps and widgets on the desktop",
+        i if (S_BAR_OPTION..S_BAR_OPTION + 10).contains(&i) => "Which edge of the screen the taskbar has",
+        i if (S_BAR_OPTION + 10..S_BAR_OPTION + 20).contains(&i) => "How tall the taskbar is",
+        i if (S_BAR_OPTION + 20..S_BAR_OPTION + 30).contains(&i) => "How round its corners are",
+        i if (S_BAR_OPTION + 30..S_BAR_OPTION + 40).contains(&i) => "How far it floats from the edge",
+        i if (S_BAR_OPTION + 40..S_BAR_OPTION + 50).contains(&i) => "How solid its background is",
         i if (S_BAR_THEME..S_BAR_THEME + 10).contains(&i) => "Use this theme for the taskbar",
         S_BAR_CUSTOM => "The taskbar's own colours: pick a background and a text colour",
         S_BAR_CFIX => "Make the text readable on this background",
-        i if (S_BAR_ALIGN..S_BAR_ALIGN + 2).contains(&i) => "Where the taskbar sits along the bottom edge",
+        i if (S_BAR_ALIGN..S_BAR_ALIGN + 2).contains(&i) => "Where the taskbar sits along its edge",
         i if (S_BAR_SIZE..S_BAR_SIZE + 3).contains(&i) => "Make the taskbar a little smaller or larger",
         i if (S_BAR_UP..S_BAR_UP + 7).contains(&i) => "Move it earlier in the taskbar",
         i if (S_BAR_DOWN..S_BAR_DOWN + 7).contains(&i) => "Move it later in the taskbar",
