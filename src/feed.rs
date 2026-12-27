@@ -16,7 +16,9 @@ use windows::core::*;
 
 use crate::gfx::Color;
 
-const NAME: PCWSTR = w!("Local\\Nookly.BarFeed");
+fn name() -> PCWSTR {
+    if crate::shell::beside() { w!("Local\\Nookly.BarFeed.Beside") } else { w!("Local\\Nookly.BarFeed") }
+}
 const SIZE: usize = 128 * 1024;
 const HEAD: usize = 8;
 /// Notch -> taskbar: the feed changed.
@@ -101,7 +103,7 @@ pub struct Writer {
 impl Writer {
     pub fn open() -> Option<Writer> {
         unsafe {
-            let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, SIZE as u32, NAME).ok()?;
+            let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, SIZE as u32, name()).ok()?;
             let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, SIZE);
             if view.Value.is_null() {
                 let _ = CloseHandle(handle);
@@ -144,7 +146,7 @@ impl Drop for Writer {
 /// The taskbar's side: the latest snapshot (None until the notch made one).
 pub fn read() -> Option<Vec<Item>> {
     unsafe {
-        let handle = OpenFileMappingW(FILE_MAP_READ.0, false, NAME).ok()?;
+        let handle = OpenFileMappingW(FILE_MAP_READ.0, false, name()).ok()?;
         let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, SIZE);
         let out = if view.Value.is_null() {
             None

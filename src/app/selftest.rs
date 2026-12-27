@@ -4432,6 +4432,43 @@ fn widget_tests_2(a: &mut App) -> String {
     out
 }
 
+/// Sent by the measuring script (tools/idle) to a notch started with
+/// `--beside`: wParam 0 closes it, 1 opens it, 2 shows the next panel,
+/// 3 hides it as a full-screen app does, 4 shows it again.
+pub const WM_BESIDE: u32 = WM_APP + 77;
+
+/// `--beside`: the notch beside the one you use, for measuring it. Only
+/// with a data folder of its own (NOOKLY_DATA_DIR). True: that's what runs.
+pub fn beside(args: &[String]) -> bool {
+    let on = args.iter().any(|a| a == "--beside") && std::env::var("NOOKLY_DATA_DIR").is_ok_and(|d| !d.trim().is_empty());
+    if on {
+        crate::shell::BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::modules::music::QUIET.store(args.iter().any(|a| a == "--quiet"), std::sync::atomic::Ordering::Relaxed);
+    }
+    on
+}
+
+impl App {
+    pub(super) fn beside_step(&mut self, what: usize) {
+        match what {
+            0 => self.expanded = false,
+            1 => self.open_from_hover(),
+            2 => {
+                let tabs = self.tab_list();
+                let at = tabs.iter().position(|&i| i == self.tab).unwrap_or(0);
+                if let Some(&i) = tabs.get((at + 1) % tabs.len().max(1)) {
+                    self.tab = i;
+                }
+            }
+            _ => {
+                FORCE_HIDDEN.store(what == 3, std::sync::atomic::Ordering::Relaxed);
+                self.check_fullscreen();
+            }
+        }
+        self.request_frame();
+    }
+}
+
 /// Do what the command line asks for (and end), if it's one of these.
 pub fn run_tests(args: &[String]) {
     unsafe {

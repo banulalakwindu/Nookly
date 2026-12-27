@@ -27,7 +27,7 @@ mod settings;
 #[cfg(feature = "selftest")]
 mod selftest;
 #[cfg(feature = "selftest")]
-pub use selftest::run_tests;
+pub use selftest::{beside, run_tests};
 use settings::*;
 
 pub const WM_APP_WAKE: u32 = WM_APP + 1;
@@ -158,6 +158,9 @@ pub static IDLE_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::Atom
 /// Self-test: behave as if no full-screen app were running (the tests run
 /// on the user's PC, maybe while a game is open).
 pub static FORCE_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// And the other way round (`--beside`).
+pub static FORCE_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// "Is a maximized window under the notch?" override: 0 = ask Windows,
 /// 1 = yes, 2 = no. Self-test and docs renders use 2 (his PC may have a
@@ -567,6 +570,12 @@ pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
+/// A test run, or one beside the Nookly you use (`--beside`): add-ons,
+/// shortcuts and the tray are left to that one.
+fn hands_off() -> bool {
+    crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) || crate::shell::beside()
+}
+
 /// Append a line to debug.log in the data folder when NOOKLY_DEBUG=1.
 pub fn dlog(msg: impl AsRef<str>) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -588,7 +597,13 @@ impl App {
             let hinst = GetModuleHandleW(None)?;
             // Self-test and docs renders use their own class, so agent hooks
             // (and the uninstaller) only ever find the real notch.
-            let class = if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) { w!("NooklyNotchTest") } else { w!("NooklyNotch") };
+            let class = if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+                w!("NooklyNotchTest")
+            } else if crate::shell::beside() {
+                w!("NooklyNotchBeside")
+            } else {
+                w!("NooklyNotch")
+            };
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
@@ -774,7 +789,9 @@ impl App {
                 let _ = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_movesize), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
-                tray::add(hwnd);
+                if !hands_off() {
+                    tray::add(hwnd);
+                }
                 dragdrop::register(hwnd);
             }
             app.tick();
@@ -1062,7 +1079,7 @@ impl App {
     /// An add-on is installed and switched on (and this isn't a test run).
     pub fn addon_wanted(&self, i: usize) -> bool {
         let spec = ADDONS[i];
-        self.settings.extra.get(spec.on_key).is_some_and(|v| v == "1") && addon_exe(spec).is_some() && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed)
+        self.settings.extra.get(spec.on_key).is_some_and(|v| v == "1") && addon_exe(spec).is_some() && !hands_off()
     }
 
     /// Start, watch or stop an add-on to match its setting. If it quits
@@ -1071,7 +1088,7 @@ impl App {
     /// brings the Windows taskbar back at once.
     pub fn sync_addon(&mut self, i: usize) {
         // A test run: the add-ons on screen belong to the real Nookly.
-        if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        if hands_off() {
             return;
         }
         let spec = ADDONS[i];
@@ -1157,7 +1174,7 @@ impl App {
     /// Close an add-on (the taskbar also puts the Windows taskbar back).
     pub fn stop_addon(&mut self, i: usize) {
         // A test run: the add-ons on screen belong to the real Nookly.
-        if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        if hands_off() {
             return;
         }
         let spec = ADDONS[i];
@@ -2514,7 +2531,7 @@ impl App {
     /// busy while the desktop itself has focus and for some ordinary
     /// windows, which made the notch vanish until the Start menu was opened.
     pub fn check_fullscreen(&mut self) {
-        let busy = !FORCE_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) && unsafe {
+        let busy = FORCE_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) || !FORCE_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) && unsafe {
             matches!(SHQueryUserNotificationState(), Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE)) || self.foreground_fullscreen()
         } || self.hide_for_front_app()
             || !self.notch_on();
@@ -3602,7 +3619,7 @@ impl App {
     }
 
     fn sync_hotkeys(&mut self) {
-        if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        if hands_off() {
             return;
         }
         self.hotkey_fail = crate::features::register(self.hwnd, &self.settings);
@@ -4753,6 +4770,11 @@ impl App {
             self.open_from_bar(wp.0);
             return Some(LRESULT(0));
         }
+        #[cfg(feature = "selftest")]
+        if crate::shell::beside() && msg == selftest::WM_BESIDE {
+            self.beside_step(wp.0);
+            return Some(LRESULT(0));
+        }
         match msg {
             WM_TIMER => {
                 match wp.0 {
@@ -5626,7 +5648,9 @@ pub fn forget_bar_exe() {
 
 /// An add-on's window while it runs.
 fn addon_window(spec: &AddOnSpec) -> Option<HWND> {
-    unsafe { FindWindowW(&HSTRING::from(spec.class), PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
+    // (Trying it out: only a taskbar that's also being tried out.)
+    let class = if crate::shell::beside() { format!("{}Beside", spec.class) } else { spec.class.to_string() };
+    unsafe { FindWindowW(&HSTRING::from(class), PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
 }
 
 /// The running taskbar add-on's window.

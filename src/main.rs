@@ -143,7 +143,11 @@ fn main() {
             std::process::exit(2);
         }
 
-        let mutex = CreateMutexW(None, true, w!("Local\\Nookly.SingleInstance"));
+        #[cfg(feature = "selftest")]
+        let beside = app::beside(&args);
+        #[cfg(not(feature = "selftest"))]
+        let beside = false;
+        let mutex = CreateMutexW(None, true, if beside { w!("Local\\Nookly.Beside") } else { w!("Local\\Nookly.SingleInstance") });
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }

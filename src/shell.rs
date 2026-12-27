@@ -18,6 +18,15 @@ use windows::core::*;
 
 const STATE: &str = "taskbar_state.txt";
 
+/// Trying the notch or the taskbar out beside the ones you use (`--beside`):
+/// windows, shared memory and locks have names of their own, and nothing of
+/// Windows' or of the running Nookly's is touched.
+pub static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn beside() -> bool {
+    BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The window property on the taskbar add-on's own tray window (it has
 /// Windows' class name, so apps' tray icons reach it).
 pub const TRAY_MARK: PCWSTR = w!("Nookly.Tray");

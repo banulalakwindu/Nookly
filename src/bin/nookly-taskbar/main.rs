@@ -68,24 +68,18 @@ fn demo() -> bool {
 /// Trying it out (`--beside`, see `free.rs`): the real bar beside Windows'
 /// own taskbar, which it leaves alone; so is all else of Windows' and the
 /// notch's.
-pub static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use nookly_core::shell::{BESIDE, beside};
 /// And with the made-up apps of the website's pictures.
 pub static SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn beside() -> bool {
-    BESIDE.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 fn sample() -> bool {
     SAMPLE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The notch's window, to talk to (nobody when only trying the bar out).
+/// The notch's window, to talk to (one that's only being tried out too,
+/// when this bar is).
 pub fn notch_window() -> Option<HWND> {
-    if beside() {
-        return None;
-    }
-    unsafe { FindWindowW(w!("NooklyNotch"), PCWSTR::null()).ok() }
+    unsafe { FindWindowW(if beside() { w!("NooklyNotchBeside") } else { w!("NooklyNotch") }, PCWSTR::null()).ok() }
 }
 
 /// Window class; the notch finds the bar by it.

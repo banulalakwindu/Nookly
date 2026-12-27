@@ -122,6 +122,9 @@ fn wake(h: isize) {
     }
 }
 
+/// Measuring (`--beside --quiet`): as if nothing played, whatever does.
+pub static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -155,7 +158,10 @@ fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, hwnd: isize) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            let info = poll(&mgr, &shared, &mut art);
+            let mut info = poll(&mgr, &shared, &mut art);
+            if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+                info = MediaInfo::default();
+            }
             let changed = {
                 let mut cur = shared.lock().unwrap();
                 let drift = (cur.position() - info.position()).abs() > 2.5;
