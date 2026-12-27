@@ -233,7 +233,19 @@ pub fn restore_windows_taskbar() {
     if kv.get("hidden").is_none_or(|v| v != "1") {
         return;
     }
-    let was_autohide = kv.get("autohide").is_some_and(|v| v == "1");
+    restore_to(kv.get("autohide").is_some_and(|v| v == "1"));
+}
+
+/// Was Windows' taskbar set to auto-hide before we hid it?
+pub fn was_autohide() -> bool {
+    match crate::store::parse_kv(&crate::store::read(STATE)).get("autohide") {
+        Some(v) if hidden_by_us() => v == "1",
+        _ => autohide(),
+    }
+}
+
+/// Show Windows' taskbar, auto-hiding or not.
+pub fn restore_to(was_autohide: bool) {
     if autohide() != was_autohide {
         set_autohide(was_autohide);
     }

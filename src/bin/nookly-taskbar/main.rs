@@ -27,6 +27,7 @@ mod bubble;
 mod comp;
 mod drop;
 mod free;
+mod guard;
 mod items;
 mod jump;
 mod layout;
@@ -3247,6 +3248,8 @@ fn create() -> Result<()> {
         let _ = RegisterShellHookWindow(hwnd);
         bar.load_settings();
         if !beside() {
+            // (First someone who brings it back, whatever happens to us.)
+            guard::start(false);
             shell::hide_windows_taskbar();
         }
         bar.place();
@@ -3398,6 +3401,9 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let args: Vec<String> = std::env::args().collect();
+        if guard::run(&args) {
+            return;
+        }
         // `--restore`: just put the Windows taskbar back (used by the
         // uninstaller and as a manual escape hatch).
         if args.iter().any(|a| a == "--restore") {

@@ -809,6 +809,10 @@ pub fn beside_start(args: &[String]) {
     if !crate::beside() {
         return;
     }
+    // `--guarded`: with a guard that only writes down that it would act.
+    if args.iter().any(|a| a == "--guarded") {
+        crate::guard::start(true);
+    }
     if let Some(s) = arg(args, "--secs").and_then(|s| s.parse::<u64>().ok()) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(s));
