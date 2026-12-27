@@ -1,0 +1,465 @@
+{
+ "default": {
+  "rest": {
+   "notch": {
+    "wakeups_per_s": 63.99,
+    "busiest_threads_per_s": [
+     42.21,
+     5.13,
+     4.09,
+     3.98,
+     3.67,
+     2.27
+    ],
+    "cpu_ms": 4437.5,
+    "cpu_percent_of_a_core": 1.479,
+    "mcycles_per_s": 39.497,
+    "private_mb": 34.2,
+    "private_mb_most": 37.0,
+    "private_ws_mb": 8.4,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 4.1,
+    "threads": 23,
+    "handles": 701
+   },
+   "taskbar": {
+    "wakeups_per_s": 152.11,
+    "busiest_threads_per_s": [
+     151.97,
+     0.06,
+     0.04,
+     0.04
+    ],
+    "cpu_ms": 1062.5,
+    "cpu_percent_of_a_core": 0.354,
+    "mcycles_per_s": 9.061,
+    "private_mb": 21.0,
+    "private_mb_most": 22.1,
+    "private_ws_mb": 14.7,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.2,
+    "threads": 4,
+    "handles": 499
+   },
+   "seconds": 300.0,
+   "window_events_per_s": 32.9,
+   "pc_in_use": 0.0
+  },
+  "use": {
+   "notch": {
+    "wakeups_per_s": 303.43,
+    "busiest_threads_per_s": [
+     279.23,
+     5.08,
+     4.39,
+     4.27,
+     4.14,
+     3.85
+    ],
+    "cpu_ms": 7796.9,
+    "cpu_percent_of_a_core": 19.234,
+    "mcycles_per_s": 503.521,
+    "private_mb": 43.9,
+    "private_mb_most": 43.9,
+    "private_ws_mb": 22.2,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 7.3,
+    "threads": 24,
+    "handles": 705
+   },
+   "taskbar": {
+    "wakeups_per_s": 153.29,
+    "busiest_threads_per_s": [
+     153.1,
+     0.12,
+     0.05,
+     0.02
+    ],
+    "cpu_ms": 187.5,
+    "cpu_percent_of_a_core": 0.463,
+    "mcycles_per_s": 9.623,
+    "private_mb": 21.2,
+    "private_mb_most": 22.0,
+    "private_ws_mb": 14.9,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.2,
+    "threads": 6,
+    "handles": 503
+   },
+   "seconds": 40.5,
+   "window_events_per_s": 30.6,
+   "pc_in_use": 0.0
+  },
+  "after_use": {
+   "notch": {
+    "wakeups_per_s": 82.8,
+    "busiest_threads_per_s": [
+     59.94,
+     5.23,
+     5.08,
+     4.0,
+     3.98,
+     3.28
+    ],
+    "cpu_ms": 1312.5,
+    "cpu_percent_of_a_core": 2.187,
+    "mcycles_per_s": 52.312,
+    "private_mb": 43.3,
+    "private_mb_most": 43.3,
+    "private_ws_mb": 8.5,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.6,
+    "threads": 23,
+    "handles": 705
+   },
+   "taskbar": {
+    "wakeups_per_s": 151.55,
+    "busiest_threads_per_s": [
+     151.52,
+     0.02,
+     0.02
+    ],
+    "cpu_ms": 156.2,
+    "cpu_percent_of_a_core": 0.26,
+    "mcycles_per_s": 8.485,
+    "private_mb": 21.0,
+    "private_mb_most": 22.0,
+    "private_ws_mb": 14.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.2,
+    "threads": 4,
+    "handles": 503
+   },
+   "seconds": 60.0,
+   "window_events_per_s": 35.2,
+   "pc_in_use": 0.0
+  }
+ },
+ "full": {
+  "rest": {
+   "notch": {
+    "wakeups_per_s": 275.0,
+    "busiest_threads_per_s": [
+     110.34,
+     105.73,
+     16.03,
+     5.44,
+     5.24,
+     3.82
+    ],
+    "cpu_ms": 13125.0,
+    "cpu_percent_of_a_core": 4.375,
+    "mcycles_per_s": 107.245,
+    "private_mb": 56.1,
+    "private_mb_most": 58.3,
+    "private_ws_mb": 30.2,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 10.0,
+    "threads": 25,
+    "handles": 769
+   },
+   "taskbar": {
+    "wakeups_per_s": 327.58,
+    "busiest_threads_per_s": [
+     273.55,
+     4.88,
+     4.81,
+     4.72,
+     4.66,
+     4.63
+    ],
+    "cpu_ms": 17453.1,
+    "cpu_percent_of_a_core": 5.817,
+    "mcycles_per_s": 146.591,
+    "private_mb": 43.0,
+    "private_mb_most": 45.9,
+    "private_ws_mb": 30.2,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.5,
+    "threads": 18,
+    "handles": 593
+   },
+   "seconds": 300.0,
+   "window_events_per_s": 33.7,
+   "pc_in_use": 0.43
+  },
+  "use": {
+   "notch": {
+    "wakeups_per_s": 398.12,
+    "busiest_threads_per_s": [
+     230.48,
+     102.22,
+     15.07,
+     7.92,
+     5.28,
+     4.32
+    ],
+    "cpu_ms": 9250.0,
+    "cpu_percent_of_a_core": 22.811,
+    "mcycles_per_s": 578.873,
+    "private_mb": 62.9,
+    "private_mb_most": 75.0,
+    "private_ws_mb": 39.4,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 10.9,
+    "threads": 28,
+    "handles": 863
+   },
+   "taskbar": {
+    "wakeups_per_s": 261.8,
+    "busiest_threads_per_s": [
+     161.6,
+     12.26,
+     11.0,
+     10.6,
+     9.47,
+     8.9
+    ],
+    "cpu_ms": 593.8,
+    "cpu_percent_of_a_core": 1.464,
+    "mcycles_per_s": 48.852,
+    "private_mb": 44.8,
+    "private_mb_most": 47.6,
+    "private_ws_mb": 11.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.5,
+    "threads": 19,
+    "handles": 593
+   },
+   "seconds": 40.6,
+   "window_events_per_s": 30.3,
+   "pc_in_use": 0.0
+  },
+  "after_use": {
+   "notch": {
+    "wakeups_per_s": 217.85,
+    "busiest_threads_per_s": [
+     103.5,
+     54.28,
+     15.06,
+     11.63,
+     4.48,
+     3.77
+    ],
+    "cpu_ms": 1218.8,
+    "cpu_percent_of_a_core": 2.031,
+    "mcycles_per_s": 49.7,
+    "private_mb": 58.0,
+    "private_mb_most": 59.8,
+    "private_ws_mb": 16.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 10.3,
+    "threads": 25,
+    "handles": 859
+   },
+   "taskbar": {
+    "wakeups_per_s": 250.74,
+    "busiest_threads_per_s": [
+     160.1,
+     10.13,
+     10.11,
+     9.96,
+     9.48,
+     9.31
+    ],
+    "cpu_ms": 843.8,
+    "cpu_percent_of_a_core": 1.406,
+    "mcycles_per_s": 37.516,
+    "private_mb": 45.0,
+    "private_mb_most": 45.9,
+    "private_ws_mb": 12.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 1.7,
+    "threads": 19,
+    "handles": 593
+   },
+   "seconds": 60.0,
+   "window_events_per_s": 35.4,
+   "pc_in_use": 0.0
+  }
+ },
+ "glass": {
+  "rest": {
+   "notch": {
+    "wakeups_per_s": 75.27,
+    "busiest_threads_per_s": [
+     55.39,
+     5.21,
+     3.99,
+     3.89,
+     3.04,
+     1.14
+    ],
+    "cpu_ms": 5375.0,
+    "cpu_percent_of_a_core": 1.792,
+    "mcycles_per_s": 43.375,
+    "private_mb": 35.2,
+    "private_mb_most": 37.3,
+    "private_ws_mb": 8.6,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 6.3,
+    "threads": 20,
+    "handles": 706
+   },
+   "taskbar": {
+    "wakeups_per_s": 162.13,
+    "busiest_threads_per_s": [
+     162.0,
+     0.08,
+     0.03,
+     0.02
+    ],
+    "cpu_ms": 2187.5,
+    "cpu_percent_of_a_core": 0.729,
+    "mcycles_per_s": 16.666,
+    "private_mb": 26.3,
+    "private_mb_most": 28.2,
+    "private_ws_mb": 18.3,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 10.2,
+    "threads": 4,
+    "handles": 511
+   },
+   "seconds": 300.0,
+   "window_events_per_s": 33.5,
+   "pc_in_use": 0.0
+  },
+  "use": {
+   "notch": {
+    "wakeups_per_s": 321.68,
+    "busiest_threads_per_s": [
+     298.23,
+     5.18,
+     4.24,
+     4.04,
+     3.43,
+     3.08
+    ],
+    "cpu_ms": 9937.5,
+    "cpu_percent_of_a_core": 24.505,
+    "mcycles_per_s": 628.523,
+    "private_mb": 47.7,
+    "private_mb_most": 47.7,
+    "private_ws_mb": 17.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 8.7,
+    "threads": 22,
+    "handles": 710
+   },
+   "taskbar": {
+    "wakeups_per_s": 165.12,
+    "busiest_threads_per_s": [
+     164.87,
+     0.12,
+     0.05,
+     0.02,
+     0.02,
+     0.02
+    ],
+    "cpu_ms": 406.2,
+    "cpu_percent_of_a_core": 1.002,
+    "mcycles_per_s": 22.169,
+    "private_mb": 26.5,
+    "private_mb_most": 28.3,
+    "private_ws_mb": 19.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 11.5,
+    "threads": 8,
+    "handles": 519
+   },
+   "seconds": 40.6,
+   "window_events_per_s": 30.2,
+   "pc_in_use": 0.0
+  },
+  "after_use": {
+   "notch": {
+    "wakeups_per_s": 105.63,
+    "busiest_threads_per_s": [
+     81.94,
+     5.38,
+     5.11,
+     4.37,
+     3.8,
+     3.43
+    ],
+    "cpu_ms": 1593.8,
+    "cpu_percent_of_a_core": 2.655,
+    "mcycles_per_s": 73.507,
+    "private_mb": 40.7,
+    "private_mb_most": 41.1,
+    "private_ws_mb": 14.4,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 8.1,
+    "threads": 23,
+    "handles": 710
+   },
+   "taskbar": {
+    "wakeups_per_s": 164.9,
+    "busiest_threads_per_s": [
+     164.89,
+     0.02
+    ],
+    "cpu_ms": 328.1,
+    "cpu_percent_of_a_core": 0.547,
+    "mcycles_per_s": 18.634,
+    "private_mb": 26.5,
+    "private_mb_most": 28.0,
+    "private_ws_mb": 19.8,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 11.5,
+    "threads": 6,
+    "handles": 521
+   },
+   "seconds": 60.0,
+   "window_events_per_s": 35.2,
+   "pc_in_use": 0.0
+  }
+ },
+ "hidden": {
+  "rest": {
+   "notch": {
+    "wakeups_per_s": 168.62,
+    "busiest_threads_per_s": [
+     105.89,
+     21.57,
+     16.37,
+     9.46,
+     4.82,
+     3.8
+    ],
+    "cpu_ms": 3718.8,
+    "cpu_percent_of_a_core": 1.24,
+    "mcycles_per_s": 28.925,
+    "private_mb": 37.2,
+    "private_mb_most": 37.3,
+    "private_ws_mb": 25.9,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 5.1,
+    "threads": 17,
+    "handles": 712
+   },
+   "taskbar": {
+    "wakeups_per_s": 183.72,
+    "busiest_threads_per_s": [
+     183.63,
+     0.04,
+     0.03,
+     0.02
+    ],
+    "cpu_ms": 1296.9,
+    "cpu_percent_of_a_core": 0.432,
+    "mcycles_per_s": 9.223,
+    "private_mb": 13.1,
+    "private_mb_most": 13.3,
+    "private_ws_mb": 9.5,
+    "gpu_dedicated_mb": 0.0,
+    "gpu_shared_mb": 1.9,
+    "threads": 4,
+    "handles": 382
+   },
+   "seconds": 300.0,
+   "window_events_per_s": 33.5,
+   "pc_in_use": 0.0
+  }
+ }
+}
