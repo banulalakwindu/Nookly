@@ -307,6 +307,8 @@ pub struct App {
     last_minute: u16,
     /// Once closed and still: give back what drawing used.
     trim_at: f64,
+    /// How often that was done since the last movement.
+    trims: usize,
     /// The display is off: nothing is drawn.
     screen_off: bool,
     /// The taskbar mascot waits for the pointer to move again.
@@ -697,6 +699,7 @@ impl App {
                 saves_seen: 0,
                 last_minute: u16::MAX,
                 trim_at: when::NEVER,
+                trims: 0,
                 screen_off: false,
                 pet_still: false,
                 looking: false,
@@ -1109,9 +1112,11 @@ impl App {
             self.update_make_room();
         }
         // Closed and untouched for a moment: give back memory that drawing
-        // and grabbing used and no longer need, once.
+        // and grabbing used and no longer need.
         if clock >= self.trim_at && self.mode() == Mode::Collapsed && !self.hover {
-            self.trim_at = when::NEVER;
+            // (Twice more: a blink or a new minute brings some of it back.)
+            self.trim_at = [60.0, 180.0].get(self.trims).map_or(when::NEVER, |s| clock + s);
+            self.trims += 1;
             self.gfx.forget_text();
             trim_memory();
         }
@@ -3281,6 +3286,7 @@ impl App {
         self.set_frame_timer(ms);
         if moving || self.mode() != Mode::Collapsed {
             self.trim_at = crate::time::unix_now() + 3.0;
+            self.trims = 0;
         }
         // Opened, touched or closed again: from now on each second, or not.
         let busy = self.busy();
@@ -3336,9 +3342,9 @@ impl App {
                 match self.mood {
                     Mood::Clock => {}
                     // A sleepy "z" floating up.
-                    // (After a minute it sleeps on without moving: nobody has
-                    // been there for three.)
-                    Mood::Doze if t - self.mood_since < 60.0 => want(200),
+                    // (After 20 seconds it sleeps on without moving: nobody
+                    // has been there for over two minutes.)
+                    Mood::Doze if t - self.mood_since < 20.0 => want(200),
                     Mood::Doze if pointer::listening() => {}
                     Mood::Doze => want(500),
                     // It looks at the pointer and blinks: nothing to see while

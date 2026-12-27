@@ -371,7 +371,10 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
             continue;
         }
         let sig = (stat("wpndatabase.db-wal"), stat("wpndatabase.db"));
-        let fallback = if sig.0.is_some() && folder.is_some() { 55.0 } else { 3.0 };
+        // (Reading the list is a lot of work for Windows with many in it, and
+        // the files' time says when there's something new: so without that,
+        // only every ten minutes.)
+        let fallback = if sig.0.is_some() && folder.is_some() { 595.0 } else { 3.0 };
         if seen.is_some() && !again && sig == last_sig && last_read.elapsed().as_secs_f64() < fallback {
             continue;
         }

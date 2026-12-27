@@ -778,7 +778,7 @@ impl Bar {
 /// icon is taken, no key is registered and the notch isn't told anything.
 /// Only with a data folder of its own (NOOKLY_DATA_DIR). With it:
 /// `--sample <dir>` the made-up apps and the faces from a docs render in
-/// that folder, `--plain` drawn without the compositor, `--open <what>` a pop-up open (app0, group, tray...), `--secs <n>` ends by itself.
+/// that folder, `--plain` drawn without the compositor, `--open <what>` a pop-up open (app0, group, tray...; `--after <ms>`), `--secs <n>` ends by itself.
 pub fn beside_args(args: &[String]) -> bool {
     if std::env::var("NOOKLY_DATA_DIR").map_or(true, |d| d.trim().is_empty()) {
         return false;
@@ -822,7 +822,7 @@ pub fn beside_start(args: &[String]) {
     if let Some(o) = arg(args, "--open") {
         let _ = OPEN.set(o.to_string());
         unsafe {
-            SetTimer(None, 0, 1200, Some(open_one));
+            SetTimer(None, 0, arg(args, "--after").and_then(|s| s.parse().ok()).unwrap_or(1200), Some(open_one));
         }
     }
 }
