@@ -4466,6 +4466,16 @@ impl App {
                     self.tab = i;
                 }
             }
+            // The display goes off or on; a countdown starts.
+            4 | 5 => {
+                self.screen_off = what == 4;
+                self.tick();
+            }
+            6 => {
+                if let Some(i) = (0..self.modules.len()).find(|&i| self.modules[i].title() == "Timer") {
+                    self.call(i, |m, c| m.action(3, Default::default(), c));
+                }
+            }
             _ => {
                 FORCE_HIDDEN.store(what == 3, std::sync::atomic::Ordering::Relaxed);
                 self.check_fullscreen();

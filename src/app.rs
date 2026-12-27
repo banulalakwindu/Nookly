@@ -309,6 +309,8 @@ pub struct App {
     trim_at: f64,
     /// How often that was done since the last movement.
     trims: usize,
+    /// How many times in a row something was due at once.
+    hurried: u32,
     /// The display is off: nothing is drawn.
     screen_off: bool,
     /// The taskbar mascot waits for the pointer to move again.
@@ -700,6 +702,7 @@ impl App {
                 last_minute: u16::MAX,
                 trim_at: when::NEVER,
                 trims: 0,
+                hurried: 0,
                 screen_off: false,
                 pet_still: false,
                 looking: false,
@@ -1113,7 +1116,7 @@ impl App {
         }
         // Closed and untouched for a moment: give back memory that drawing
         // and grabbing used and no longer need.
-        if clock >= self.trim_at && self.mode() == Mode::Collapsed && !self.hover {
+        if clock >= self.trim_at && self.resting() {
             // (Twice more: a blink or a new minute brings some of it back.)
             self.trim_at = [60.0, 180.0].get(self.trims).map_or(when::NEVER, |s| clock + s);
             self.trims += 1;
@@ -1145,10 +1148,11 @@ impl App {
 
     /// Open, in use or saying something: everything is looked at each second.
     fn busy(&self) -> bool {
-        self.mode() != Mode::Collapsed
+        self.mode() == Mode::Expanded
             || self.hover
             || self.leave_at.is_some()
-            || self.toast.is_some()
+            // (One that was up when the notch went away waits for it.)
+            || self.toast.is_some() && !self.hidden
             || self.onboarding.is_some()
             || self.drag_files
             || self.dragging
@@ -1159,6 +1163,11 @@ impl App {
             || self.full.is_some()
             || self.swin.is_some()
             || !self.queue.is_empty() && !self.hidden && !crate::modules::privacy::IN_CALL.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Closed and untouched, or out of sight.
+    fn resting(&self) -> bool {
+        !self.hover && (self.mode() == Mode::Collapsed || self.hidden && self.mode() != Mode::Expanded)
     }
 
     /// Nobody can see the notch.
@@ -1263,8 +1272,15 @@ impl App {
             }
         }
         self.watch_room();
-        due.push(self.trim_at);
-        let ms = when::sleep_ms(now, due.into_iter().chain(self.due.iter().copied()).chain([self.minute_at]));
+        if self.resting() {
+            due.push(self.trim_at);
+        }
+        let mut ms = when::sleep_ms(now, due.into_iter().chain(self.due.iter().copied()).chain([self.minute_at]));
+        // Something overdue that nobody does must never keep the PC awake.
+        self.hurried = if ms < 40 { self.hurried + 1 } else { 0 };
+        if self.hurried > 20 {
+            ms = 1000;
+        }
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_TICK, ms, None);
         }
@@ -3177,7 +3193,9 @@ impl App {
         self.last_frame = t;
         // Hidden (a game or a video fills the screen, the notch is off):
         // nothing to draw until it's back.
-        if self.unseen() && self.mode() != Mode::Expanded && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        // (With only the display off, a reminder still comes and chimes.)
+        let quiet = self.hidden || self.screen_off && self.toast.is_none() && self.queue.is_empty();
+        if quiet && self.mode() != Mode::Expanded && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             self.set_frame_timer(0);
             return;
         }
@@ -3218,6 +3236,7 @@ impl App {
             if self.toast.is_none() && !front {
                 if let Some(next) = self.queue.pop_front() {
                     let end = t + next.secs as f64;
+                    dlog(format!("shown: {}", next.key));
                     if next.chime {
                         sound::chime();
                     }
