@@ -22,7 +22,8 @@ Written down, for both programs:
 
 - **wake-ups a second**: how often Windows ran one of their threads (context
   switches). At rest this is what keeps a processor from sleeping.
-- **CPU**: in percent of the whole PC, and as time.
+- **CPU**: in percent of one processor core (Task Manager divides that by the
+  number of cores), and in million cycles a second.
 - **private memory** (committed), **private working set** (what Task Manager
   shows) and **GPU memory** (dedicated and shared).
 

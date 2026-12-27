@@ -210,6 +210,9 @@ def run(name, folder, rest):
             out['after_use'] = span(pids, min(rest, 60))
         return out
     finally:
+        for f in data.glob('*crash*'):
+            print(name, f.name, f.read_text(errors='replace'), flush=True)
+        print(name, {k: p.poll() for k, p in ps.items() if p.poll() is not None} or '', flush=True)
         for cls in ('NooklyTaskbarBeside', 'NooklyNotchBeside'):
             if h := window(cls):
                 u32.PostMessageW(h, WM_CLOSE, 0, 0)
