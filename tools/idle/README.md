@@ -32,3 +32,7 @@ events a second other programs caused): two runs are only comparable when
 those are alike, so leave the PC alone meanwhile. Music isn't looked at, as
 what plays would change the numbers; `--only playing` is the same as `full`
 with it.
+
+`results/before.json` and `results/after.json` are the runs from before and
+after Nookly learned to sleep until something is due (five minutes at rest
+each, the same PC, a video playing in a browser on it).

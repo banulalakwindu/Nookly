@@ -147,6 +147,12 @@ fn main() {
         let beside = app::beside(&args);
         #[cfg(not(feature = "selftest"))]
         let beside = false;
+        // (Only the self-test build can run beside the real one: this one would
+        // take over the taskbar.)
+        #[cfg(not(feature = "selftest"))]
+        if args.iter().any(|a| a == "--beside") {
+            return;
+        }
         let mutex = CreateMutexW(None, true, if beside { w!("Local\\Nookly.Beside") } else { w!("Local\\Nookly.SingleInstance") });
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
