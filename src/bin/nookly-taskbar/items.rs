@@ -156,9 +156,24 @@ pub struct Plan {
     /// which slots are in it.
     pub strip: Option<(f32, f32, f32)>,
     pub in_strip: Vec<bool>,
+    /// The shapes it all sits on in the styles but Notch (free.rs): a key
+    /// that stays the same as they move, x and width.
+    pub isles: Vec<(u32, f32, f32)>,
 }
 
 const WIDGET_GAP: f32 = 3.0;
+
+/// Things of a kind share an island: Start and Search, the apps, the
+/// widgets, the right end.
+pub fn kind(it: Item, zone: Zone) -> u32 {
+    match it {
+        _ if zone == Zone::Right => 3,
+        Item::Start | Item::Search => 0,
+        Item::Apps => 1,
+        Item::Widget(_) => 2,
+        _ => 3,
+    }
+}
 
 /// The space between two neighbours: widgets sit close (one row of
 /// cards), the small buttons and the right end's items close too (like
@@ -234,17 +249,23 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
             _ => break,
         }
     }
+    let shape = bar.shape;
+    let split = |a: &(Item, Zone, f32), b: &(Item, Zone, f32)| shape.split() && (a.1 != b.1 || kind(a.0, a.1) != kind(b.0, b.1));
+    let pad = shape.pad(PAD);
     let first = shown.iter().position(|x| x.1 == Zone::Mid);
     let last = shown.iter().rposition(|x| x.1 == Zone::Mid);
     let gap = |i: usize| -> f32 {
         let (a, b) = (&shown[i - 1], &shown[i]);
+        if split(a, b) {
+            return 2.0 * pad + crate::free::ISLE_GAP;
+        }
         // Between an end and the middle: at least a little air (not added
         // to the apps' own: that left a wide hole).
         let g = gap_between(a.0, b.0);
         if a.1 != b.1 { g.max(GAP + SPACE) } else { g }
     };
     // Everything but the apps.
-    let others: f32 = shown.iter().filter(|x| x.0 != Item::Apps).map(|x| x.2).sum::<f32>() + PAD * 2.0 + (1..shown.len()).map(gap).sum::<f32>();
+    let others: f32 = shown.iter().filter(|x| x.0 != Item::Apps).map(|x| x.2).sum::<f32>() + pad * 2.0 + (1..shown.len()).map(gap).sum::<f32>();
     let gw = groups_w(n_groups, !bar.apps.list.is_empty());
     let max = max_apps(&bar.settings);
     let n = bar.apps.list.len();
@@ -258,7 +279,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
         layout::fit_apps(n, 0, (max_w - others - gw).max(4.0 * (TILE + TILE_GAP)), TILE, TILE_GAP)
     };
     let apps_w = layout::apps_width(fit, TILE, TILE_GAP) + groups_w(n_groups, fit.shown + fit.overflow as usize > 0);
-    let mut x = PAD;
+    let mut x = pad;
     let mut slots = Vec::new();
     let (mut x0, mut x1) = (0.0, 0.0);
     for i in 0..shown.len() {
@@ -277,7 +298,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
         }
     }
     let in_strip: Vec<bool> = (0..slots.len()).map(|i| first.is_some_and(|f| i >= f) && last.is_some_and(|l| i <= l)).collect();
-    let mut width = x + PAD;
+    let mut width = x + pad;
     let mut strip = None;
     if width > max_w + 0.5 && first.is_some() {
         let content = x1 - x0;
@@ -290,7 +311,12 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
         width -= content - view;
         strip = Some((x0, view, content));
     }
-    Plan { slots, fit, width: width.max(120.0), strip, in_strip }
+    let mut p = Plan { slots, fit, width: width.max(120.0), strip, in_strip, isles: Vec::new() };
+    if bar.is_free() {
+        let zones: Vec<Zone> = shown.iter().map(|x| x.1).collect();
+        crate::free::arrange(&mut p, &zones, pad, shape, bar.w, bar.scale, bar.align_left(), !bar.autohide());
+    }
+    p
 }
 
 /// A face the notch drew, centred on `cy`, on whole pixels (it was drawn
@@ -749,7 +775,7 @@ pub fn windows_size(bar: &Bar, app: &apps::App) -> (f32, f32) {
 /// row as wide as the bar (less room for the flares), wrapping onto more
 /// rows only when there are more apps than that.
 fn grid(bar: &Bar, n: usize) -> (usize, usize) {
-    let room = bar.content_w() - 2.0 * crate::HOLD - 20.0;
+    let room = if bar.is_free() { bar.max_bar_w() * 0.6 } else { bar.content_w() - 2.0 * crate::HOLD - 20.0 };
     let fit = ((room / CELL_W).floor() as usize).max(1);
     let cols = n.max(1).min(fit);
     (cols, n.max(1).div_ceil(cols))
@@ -762,6 +788,10 @@ const CELL_H: f32 = TILE + 6.0;
 /// of its apps stands on it whole: it never has to widen while open (its
 /// cells would slide under the mouse onto another app).
 fn room_for_windows(bar: &Bar, list: &[apps::App]) -> f32 {
+    // (A floating one stands on its own.)
+    if bar.is_free() {
+        return 0.0;
+    }
     list.iter().map(|a| windows_size(bar, a).0 + 2.0 * crate::HOLD).fold(0.0, f32::max)
 }
 
@@ -849,7 +879,7 @@ pub fn draw_windows(bar: &mut Bar, ui: &mut Ui, app: &apps::App, r: Rect, ids: I
                 ui.fill_rr(slot, 8.0, col::TEXT.with_a(0.05));
                 app_icon(&mut bar.icons, ui, app, slot.centered(36.0, 36.0), &mut bar.apps);
                 ui.text("Minimized", Rect::new(slot.x, slot.b() - 22.0, slot.w, 18.0), 10.0, col::FAINT, Weight::Regular, Align::Center);
-            } else if crate::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            } else if crate::render::title(h).is_some() {
                 crate::render::preview(ui, slot, h);
             } else {
                 bar.thumb_slots.push((h, slot));
@@ -1129,8 +1159,8 @@ pub fn tell_full(bar: &Bar, pos: Option<usize>) {
         .and_then(|p| nookly_core::barcfg::CATALOG.iter().position(|d| d.id == p.id))
         .map_or(0, |k| k + 1);
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
-        if let Ok(notch) = FindWindowW(windows::core::w!("NooklyNotch"), windows::core::PCWSTR::null()) {
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW};
+        if let Some(notch) = crate::notch_window() {
             let msg = RegisterWindowMessageW(nookly_core::surfaces::OPEN_MSG);
             let _ = PostMessageW(Some(notch), msg, windows::Win32::Foundation::WPARAM(k), windows::Win32::Foundation::LPARAM(0));
         }

@@ -1,0 +1,700 @@
+//! Shapes drawn by Windows' compositor, for the styles other than Notch: a
+//! rounded body (solid, or live glass), its shadow and rim, and a picture of
+//! its content that only this program paints. The springs run inside DWM, at
+//! the screen's own rate, and nothing here runs while they do.
+//!
+//! A `Stage` is a click-through window that goes under one of the taskbar's
+//! own (that one takes the mouse). Everything is in the stage's pixels.
+//!
+//! `Effect`, `shadow_pixels` and the way the springs drive one property set
+//! are adapted from the `smooth-compose` crate of github.com/fursonek/smooth,
+//! copyright (c) 2026 Smooth contributors, used under the MIT licence
+//! (LICENSE-smooth-MIT.txt beside this file).
+
+use windows::Foundation::{IPropertyValue, IReference, PropertyValue, Size, TimeSpan};
+use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
+use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl};
+use windows::System::DispatcherQueueController;
+use windows::UI::Color as UiColor;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::CLSID_D2D1Saturation;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::WinRT::Composition::*;
+use windows::Win32::System::WinRT::Graphics::Direct2D::*;
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+use windows_numerics::{Vector2, Vector3};
+
+use nookly_core::gfx::Color;
+
+pub const CLASS: PCWSTR = w!("NooklyTaskbarStage");
+
+/// A Direct2D effect the compositor should run, and its one number.
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct Effect {
+    id: GUID,
+    value: f32,
+    source: IGraphicsEffectSource,
+}
+
+impl IGraphicsEffect_Impl for Effect_Impl {
+    fn Name(&self) -> Result<HSTRING> {
+        Ok(HSTRING::new())
+    }
+    fn SetName(&self, _: &HSTRING) -> Result<()> {
+        Ok(())
+    }
+}
+impl IGraphicsEffectSource_Impl for Effect_Impl {}
+impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
+    fn GetEffectId(&self) -> Result<GUID> {
+        Ok(self.id)
+    }
+    fn GetNamedPropertyMapping(&self, _: &PCWSTR, _: *mut u32, _: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> Result<()> {
+        Err(E_INVALIDARG.into())
+    }
+    fn GetPropertyCount(&self) -> Result<u32> {
+        Ok(1)
+    }
+    fn GetProperty(&self, i: u32) -> Result<IPropertyValue> {
+        if i == 0 { PropertyValue::CreateSingle(self.value)?.cast() } else { Err(E_INVALIDARG.into()) }
+    }
+    fn GetSource(&self, _: u32) -> Result<IGraphicsEffectSource> {
+        Ok(self.source.clone())
+    }
+    fn GetSourceCount(&self) -> Result<u32> {
+        Ok(1)
+    }
+}
+
+/// A shadow to stretch around the shape (nine parts): premultiplied BGRA.
+/// `hollow`: none under the shape itself (it can be seen through).
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, hollow: bool) -> Vec<u8> {
+    let half = n as f32 / 2.0;
+    let edge = half - reach;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+            let (qx, qy) = (px - edge + corner, py - edge + corner);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+            let mut soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * strength;
+            if hollow {
+                soft *= (d + 0.5).clamp(0.0, 1.0);
+            }
+            out.extend_from_slice(&[0, 0, 0, (soft.clamp(0.0, 1.0) * 255.0).round() as u8]);
+        }
+    }
+    out
+}
+
+fn ui(c: Color) -> UiColor {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    UiColor { A: b(c.a), R: b(c.r), G: b(c.g), B: b(c.b) }
+}
+
+fn white(a: f32) -> Color {
+    nookly_core::gfx::hex(0xFFFFFF).with_a(a)
+}
+
+fn single(v: f32) -> Result<IReference<f32>> {
+    PropertyValue::CreateSingle(v)?.cast()
+}
+
+/// Trying the bar out as if the compositor couldn't be had.
+pub static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What all the stages share: one compositor and one painting device.
+struct Shared {
+    c: Compositor,
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    graphics: CompositionGraphicsDevice,
+    _queue: DispatcherQueueController,
+}
+
+thread_local! {
+    /// (None inside: it couldn't start, and isn't tried again.)
+    static SHARED: std::cell::RefCell<Option<Option<std::rc::Rc<Shared>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn shared() -> Option<std::rc::Rc<Shared>> {
+    if PLAIN.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    SHARED.with(|s| {
+        s.borrow_mut()
+            .get_or_insert_with(|| match make_shared() {
+                Ok(s) => Some(std::rc::Rc::new(s)),
+                Err(e) => {
+                    crate::dbg_log(&format!("no compositor: {e}"));
+                    None
+                }
+            })
+            .clone()
+    })
+}
+
+fn make_shared() -> Result<Shared> {
+    unsafe {
+        let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_NONE,
+        })?;
+        let c = Compositor::new()?;
+        let (mut d3d, mut ctx) = (None, None);
+        // (Painted without the GPU: the pictures are small, and a device on
+        // it costs megabytes.)
+        D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, Some(&mut ctx))?;
+        let (device, ctx) = (d3d.ok_or(Error::empty())?, ctx.ok_or(Error::empty())?);
+        let graphics = c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
+        Ok(Shared { c, device, ctx, graphics, _queue: queue })
+    }
+}
+
+/// Is what's behind a window to be had live? (Documented for Windows 11.)
+pub fn live_glass() -> bool {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        use windows::Win32::System::Registry::*;
+        let mut b = [0u16; 16];
+        let mut n = std::mem::size_of_val(&b) as u32;
+        unsafe {
+            let _ = RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), w!("CurrentBuildNumber"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
+        }
+        String::from_utf16_lossy(&b).trim_end_matches('\0').parse().unwrap_or(0)
+    }) >= 22000
+}
+
+/// How the shapes look.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    pub radius: f32,
+    /// The background (its alpha: how solid).
+    pub fill: Color,
+    pub glass: bool,
+    /// Light glass (dark text on it).
+    pub light: bool,
+    /// Only the content.
+    pub bare: bool,
+    pub shadow: bool,
+    /// The background reaches the screen's edges: a line on this side only
+    /// (1 the top, -1 the bottom).
+    pub line: i8,
+    pub scale: f32,
+}
+
+/// Where a shape goes. It stands on `base` and reaches `h` up (or down).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Goal {
+    pub key: u32,
+    pub x: f32,
+    pub w: f32,
+    pub h: f32,
+    pub base: f32,
+    pub up: bool,
+    /// What it grows out of when it's new (its width and height).
+    pub from: (f32, f32),
+    /// Closing: its content goes, and the shape goes back to `from`.
+    pub closing: bool,
+}
+
+/// (stiffness, damping ratio) of the centre, the width and the height.
+pub type Springs = [(f32, f32); 3];
+
+struct Blob {
+    goal: Goal,
+    props: CompositionPropertySet,
+    root: ContainerVisual,
+    /// The content: its picture is the stage's, moved to this shape's part.
+    art: SpriteVisual,
+    brush: CompositionSurfaceBrush,
+}
+
+pub struct Stage {
+    pub hwnd: HWND,
+    s: std::rc::Rc<Shared>,
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+    look: Option<Look>,
+    blobs: Vec<Blob>,
+    /// The painted picture, its size, where it is on the stage, and a
+    /// fingerprint of its pixels.
+    art: Option<CompositionDrawingSurface>,
+    art_size: (u32, u32),
+    art_at: (f32, f32),
+    art_key: u64,
+    at: RECT,
+    slide: f32,
+    visible: bool,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+impl Stage {
+    /// None when Windows' compositor can't be had.
+    pub fn new() -> Option<Stage> {
+        let s = shared()?;
+        match Self::make(s) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                crate::dbg_log(&format!("no stage: {e}"));
+                None
+            }
+        }
+    }
+
+    fn make(s: std::rc::Rc<Shared>) -> Result<Stage> {
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let hwnd = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )?;
+            nookly_core::shell::keep_in_peek(hwnd);
+            let made = (|| {
+                let target = s.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)?;
+                let root = s.c.CreateContainerVisual()?;
+                target.SetRoot(&root)?;
+                Ok((target, root))
+            })();
+            let (target, root) = match made {
+                Ok(x) => x,
+                Err(e) => {
+                    let _ = DestroyWindow(hwnd);
+                    return Err(e);
+                }
+            };
+            Ok(Stage {
+                hwnd,
+                s,
+                _target: target,
+                root,
+                look: None,
+                blobs: Vec::new(),
+                art: None,
+                art_size: (0, 0),
+                art_at: (0.0, 0.0),
+                art_key: 0,
+                at: RECT::default(),
+                slide: 0.0,
+                visible: false,
+            })
+        }
+    }
+
+    /// Put it here on the screen, right under `above`.
+    pub fn place(&mut self, r: RECT, above: HWND) {
+        unsafe {
+            if r != self.at {
+                self.at = r;
+                let _ = self.root.SetSize(Vector2 { X: (r.right - r.left) as f32, Y: (r.bottom - r.top) as f32 });
+            }
+            let _ = SetWindowPos(self.hwnd, Some(above), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        }
+    }
+
+    pub fn show(&mut self, on: bool) {
+        if self.visible != on {
+            self.visible = on;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+            if !on {
+                self.clear();
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for b in self.blobs.drain(..) {
+            let _ = self.root.Children().and_then(|c| c.Remove(&b.root));
+        }
+    }
+
+    /// The content's picture (premultiplied BGRA) and where its top left is.
+    /// The same picture again costs nothing.
+    pub fn paint(&mut self, w: u32, h: u32, px: &[u8], at: (f32, f32)) -> Result<()> {
+        // (Eight bytes at a time: this runs for every repaint.)
+        let key = px.chunks_exact(8).fold(0xcbf2_9ce4_8422_2325u64 ^ ((w as u64) << 32 | h as u64), |k, b| {
+            (k ^ u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).wrapping_mul(0x100_0000_01b3).rotate_left(23)
+        });
+        let new = self.art.is_none() || self.art_size != (w, h);
+        if new {
+            let size = Size { Width: w as f32, Height: h as f32 };
+            self.art = Some(self.s.graphics.CreateDrawingSurface(size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?);
+            self.art_size = (w, h);
+        }
+        let Some(art) = self.art.as_ref() else { return Ok(()) };
+        if new || key != self.art_key {
+            fill(art, &self.s.ctx, w, h, px)?;
+            self.art_key = key;
+        }
+        if new {
+            for b in &self.blobs {
+                b.brush.SetSurface(art)?;
+            }
+        }
+        if new || at != self.art_at {
+            self.art_at = at;
+            for b in &self.blobs {
+                aim_art(b, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Send the shapes where they should be, on their springs (`still`: at
+    /// once). New ones grow, ones no longer there go.
+    pub fn go(&mut self, look: Look, goals: &[Goal], springs: &Springs, still: bool) -> Result<()> {
+        if self.look != Some(look) {
+            // (Another look: made again where they are.)
+            if look.glass {
+                let on = BOOL(1);
+                unsafe {
+                    let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
+                }
+            }
+            self.clear();
+            self.look = Some(look);
+            for g in goals.iter().filter(|g| !g.closing) {
+                let b = self.blob(&look, Goal { from: (g.w, g.h), ..*g })?;
+                self.blobs.push(b);
+            }
+        }
+        let mut k = 0;
+        while k < self.blobs.len() {
+            if goals.iter().any(|g| g.key == self.blobs[k].goal.key) {
+                k += 1;
+            } else {
+                let b = self.blobs.remove(k);
+                self.root.Children()?.Remove(&b.root)?;
+            }
+        }
+        for g in goals {
+            let i = match self.blobs.iter().position(|b| b.goal.key == g.key) {
+                Some(i) => i,
+                None if g.closing => continue,
+                None => {
+                    let b = self.blob(&look, *g)?;
+                    self.blobs.push(b);
+                    self.blobs.len() - 1
+                }
+            };
+            let was = self.blobs[i].goal;
+            let fresh = was.x.is_nan();
+            if was == *g {
+                continue;
+            }
+            self.blobs[i].goal = *g;
+            let b = &self.blobs[i];
+            let (w, h) = if g.closing { g.from } else { (g.w, g.h) };
+            for (name, v, s) in [(h!("x"), g.x + g.w / 2.0, springs[0]), (h!("w"), w, springs[1]), (h!("h"), h, springs[2])] {
+                if still {
+                    b.props.StopAnimation(name)?;
+                    b.props.InsertScalar(name, v)?;
+                    continue;
+                }
+                let a = self.s.c.CreateSpringScalarAnimation()?;
+                a.SetDampingRatio(s.1)?;
+                // (The "period" is the inverse of the angular frequency.)
+                a.SetPeriod(TimeSpan { Duration: (1e7 / s.0) as i64 })?;
+                a.SetFinalValue(&single(v)?)?;
+                b.props.StartAnimation(name, &a)?;
+            }
+            b.props.InsertScalar(h!("b"), g.base)?;
+            b.props.InsertScalar(h!("u"), if g.up { 1.0 } else { 0.0 })?;
+            if g.closing {
+                self.fade(&b.props, 0.0, if still { 1 } else { 90 })?;
+            } else {
+                b.props.InsertScalar(h!("tw"), g.w)?;
+                b.props.InsertScalar(h!("th"), g.h)?;
+                b.art.SetSize(Vector2 { X: g.w, Y: g.h })?;
+                aim_art(b, self.art_at)?;
+                if was.closing || fresh {
+                    self.fade(&b.props, 1.0, 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fade(&self, props: &CompositionPropertySet, to: f32, ms: i64) -> Result<()> {
+        let a = self.s.c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, to)?;
+        a.SetDuration(TimeSpan { Duration: ms * 10_000 })?;
+        props.StartAnimation(h!("a"), &a)
+    }
+
+    /// Move everything this far down (off the screen's edge, or back).
+    pub fn slide(&mut self, y: f32, spring: (f32, f32), still: bool) -> Result<()> {
+        if y == self.slide {
+            return Ok(());
+        }
+        self.slide = y;
+        if still {
+            self.root.StopAnimation(h!("Offset.Y"))?;
+            return self.root.SetOffset(Vector3 { X: 0.0, Y: y, Z: 0.0 });
+        }
+        let a = self.s.c.CreateSpringScalarAnimation()?;
+        a.SetDampingRatio(spring.1)?;
+        a.SetPeriod(TimeSpan { Duration: (1e7 / spring.0) as i64 })?;
+        a.SetFinalValue(&single(y)?)?;
+        self.root.StartAnimation(h!("Offset.Y"), &a)
+    }
+
+    /// Give back what painting holds (what's shown stays with DWM).
+    pub fn trim(&self) {
+        unsafe {
+            self.s.ctx.ClearState();
+            self.s.ctx.Flush();
+            if let Ok(d) = self.s.device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                d.Trim();
+            }
+        }
+    }
+
+    /// A shape's visuals. One set of numbers says where it is (centre,
+    /// width, height, base); all the rest follows them.
+    fn blob(&self, l: &Look, g: Goal) -> Result<Blob> {
+        let c = &self.s.c;
+        let props = c.CreatePropertySet()?;
+        for (name, v) in [
+            (h!("x"), g.x + g.w / 2.0),
+            (h!("w"), g.from.0),
+            (h!("h"), g.from.1),
+            (h!("b"), g.base),
+            (h!("u"), if g.up { 1.0 } else { 0.0 }),
+            (h!("a"), 1.0),
+            (h!("tw"), g.w),
+            (h!("th"), g.h),
+        ] {
+            props.InsertScalar(name, v)?;
+        }
+        let expr = |e: String| -> Result<ExpressionAnimation> {
+            let a = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+            a.SetReferenceParameter(h!("g"), &props)?;
+            Ok(a)
+        };
+        let whole = Vector2 { X: 1.0, Y: 1.0 };
+        const X: &str = "(g.x - Max(g.w, 0) / 2)";
+        const Y: &str = "(g.b - g.u * Max(g.h, 0))";
+        const W: &str = "Max(g.w, 0)";
+        const H: &str = "Max(g.h, 0)";
+        // It has no size of its own: nothing in it is cut to one.
+        let root = c.CreateContainerVisual()?;
+        root.SetRelativeSizeAdjustment(whole)?;
+        let k = l.scale;
+
+        if l.shadow && !l.bare {
+            // (A little less round than the shape: with nothing left between
+            // its corners DWM doesn't take the picture apart.)
+            let (reach, corner) = ((14.0 * k).round(), (l.radius.round() - 1.0).max(2.0));
+            let inset = reach + corner;
+            // (None seen through the shape: it has to line up.)
+            let see = l.glass || l.fill.a < 0.99;
+            let down = if see { 0.0 } else { k.round() };
+            let n = inset as u32 * 2 + 2;
+            let px = shadow_pixels(n, reach, corner, if l.glass && l.light { 0.30 } else { 0.55 }, see);
+            let pic = self.s.graphics.CreateDrawingSurface(Size { Width: n as f32, Height: n as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+            fill(&pic, &self.s.ctx, n, n, &px)?;
+            let nine = c.CreateNineGridBrush()?;
+            nine.SetInsets(inset)?;
+            let whole_pic = c.CreateSurfaceBrushWithSurface(&pic)?;
+            whole_pic.SetStretch(CompositionStretch::Fill)?;
+            nine.SetSource(&whole_pic)?;
+            let v = c.CreateSpriteVisual()?;
+            v.SetBrush(&nine)?;
+            v.StartAnimation(h!("Offset"), &expr(format!("Vector3({X} - {reach}, {Y} - {reach} + {down}, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &expr(format!("Vector2({W} + {r}, {H} + {r})", r = reach * 2.0))?)?;
+            // (While it's smaller than its corners the parts would overlap.)
+            v.StartAnimation(h!("Opacity"), &expr(format!("Clamp((Min(g.w, g.h) - {}) / 4, 0, 1)", corner * 2.0))?)?;
+            root.Children()?.InsertAtTop(&v)?;
+        }
+
+        // The body, cut to the rounded shape.
+        let body = c.CreateContainerVisual()?;
+        body.SetRelativeSizeAdjustment(whole)?;
+        root.Children()?.InsertAtTop(&body)?;
+        let fade = |stops: &[(f32, Color)]| -> Result<CompositionBrush> {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            for (t, col) in stops {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*t, ui(*col))?)?;
+            }
+            b.cast()
+        };
+        let round = |inset: f32| -> Result<CompositionRoundedRectangleGeometry> {
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            let r = (l.radius - inset).max(0.0);
+            geo.StartAnimation(h!("CornerRadius"), &expr(format!("Vector2(Min({r}, Max(Min(g.w, g.h) / 2 - {inset}, 0)), Min({r}, Max(Min(g.w, g.h) / 2 - {inset}, 0)))"))?)?;
+            geo.StartAnimation(h!("Offset"), &expr(format!("Vector2({X} + {inset}, {Y} + {inset})"))?)?;
+            geo.StartAnimation(h!("Size"), &expr(format!("Vector2(Max({W} - {i}, 0), Max({H} - {i}, 0))", i = inset * 2.0))?)?;
+            Ok(geo)
+        };
+        if !l.bare {
+            body.SetClip(&c.CreateGeometricClipWithGeometry(&round(0.0)?)?)?;
+            let layer = |brush: &CompositionBrush| -> Result<()> {
+                let v = c.CreateSpriteVisual()?;
+                v.SetBrush(brush)?;
+                v.StartAnimation(h!("Offset"), &expr(format!("Vector3({X}, {Y}, 0)"))?)?;
+                v.StartAnimation(h!("Size"), &expr(format!("Vector2({W}, {H})"))?)?;
+                body.Children()?.InsertAtTop(&v)
+            };
+            if l.glass {
+                // What's behind the window, blurred by DWM and always live.
+                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                let fx: IGraphicsEffect = Effect { id: CLSID_D2D1Saturation, value: 1.35, source: src.cast()? }.into();
+                let b = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+                b.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
+                layer(&b.cast()?)?;
+            }
+            layer(&c.CreateColorBrushWithColor(ui(l.fill))?.cast()?)?;
+            if l.glass {
+                let up = if l.light { 0.22 } else { 0.10 };
+                layer(&fade(&[(0.0, white(up)), (0.45, white(0.0)), (1.0, white(0.04))])?)?;
+            }
+        }
+
+        let art = c.CreateSpriteVisual()?;
+        art.SetSize(Vector2 { X: g.w, Y: g.h })?;
+        let brush = c.CreateSurfaceBrush()?;
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        if let Some(s) = &self.art {
+            brush.SetSurface(s)?;
+        }
+        art.SetBrush(&brush)?;
+        // It stands still on the base; the shape only uncovers it.
+        art.StartAnimation(h!("Offset"), &expr("Vector3(g.x - g.tw / 2, g.b - g.u * g.th, 0)".into())?)?;
+        art.StartAnimation(h!("Opacity"), &expr("g.a * Pow(Clamp(g.h / Max(g.th, 1), 0, 1) * Clamp(1 - Abs(g.w - g.tw) / Max(g.tw * 0.5, 1), 0, 1), 2)".into())?)?;
+        body.Children()?.InsertAtTop(&art)?;
+
+        if !l.bare && l.line != 0 {
+            // Only the side toward the windows.
+            let v = c.CreateSpriteVisual()?;
+            let t = k.round().max(1.0);
+            let c0 = if l.glass { white(if l.light { 0.55 } else { 0.28 }) } else { white(0.10) };
+            v.SetBrush(&c.CreateColorBrushWithColor(ui(c0))?)?;
+            let y = if l.line > 0 { Y.to_string() } else { format!("{Y} + {H} - {t}") };
+            v.StartAnimation(h!("Offset"), &expr(format!("Vector3({X}, {y}, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &expr(format!("Vector2({W}, {t})"))?)?;
+            body.Children()?.InsertAtTop(&v)?;
+        } else if !l.bare {
+            // The rim: a line of light along the edge (a faint one when solid,
+            // so a dark shape stands out on a dark desktop).
+            let t = (if l.glass { 1.2 } else { 1.0 } * k).max(1.0);
+            let shape = c.CreateSpriteShapeWithGeometry(&round(t / 2.0)?)?;
+            shape.SetStrokeThickness(t)?;
+            let stops = match (l.glass, l.light) {
+                (true, true) => [0.85, 0.35, 0.60],
+                (true, false) => [0.50, 0.14, 0.30],
+                _ => [0.13, 0.07, 0.07],
+            };
+            shape.SetStrokeBrush(&fade(&[(0.0, white(stops[0])), (0.5, white(stops[1])), (1.0, white(stops[2]))])?)?;
+            let rim = c.CreateShapeVisual()?;
+            rim.SetRelativeSizeAdjustment(whole)?;
+            rim.Shapes()?.Append(&shape)?;
+            rim.StartAnimation(h!("Opacity"), &expr(format!("Clamp(Min(g.w, g.h) / {}, 0, 1)", 8.0 * k))?)?;
+            root.Children()?.InsertAtTop(&rim)?;
+        }
+        self.root.Children()?.InsertAtTop(&root)?;
+        // (Not on its way yet: `go` sends it.)
+        Ok(Blob { goal: Goal { x: f32::NAN, ..g }, props, root, art, brush })
+    }
+}
+
+/// Point a shape's content at its part of the picture.
+fn aim_art(b: &Blob, at: (f32, f32)) -> Result<()> {
+    let g = &b.goal;
+    if g.x.is_nan() {
+        return Ok(());
+    }
+    let top = if g.up { g.base - g.h } else { g.base };
+    b.brush.SetOffset(Vector2 { X: at.0 - g.x, Y: at.1 - top })
+}
+
+fn fill(s: &CompositionDrawingSurface, ctx: &ID3D11DeviceContext, w: u32, h: u32, px: &[u8]) -> Result<()> {
+    if px.len() < (w * h * 4) as usize {
+        return Err(E_INVALIDARG.into());
+    }
+    unsafe {
+        let i: ICompositionDrawingSurfaceInterop = s.cast()?;
+        let mut at = POINT::default();
+        let tex: ID3D11Texture2D = i.BeginDraw(None, &mut at)?;
+        let part = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: at.x as u32 + w, bottom: at.y as u32 + h, back: 1 };
+        ctx.UpdateSubresource(&tex, 0, Some(&part), px.as_ptr() as *const _, w * 4, 0);
+        i.EndDraw()
+    }
+}
+
+/// Make a layered window take the mouse exactly here (its own pixels:
+/// rectangle and corner radius) and nowhere else, showing nothing: a picture
+/// too faint to see. Set once; Windows keeps it.
+pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(nookly_core::gfx::Rect, f32)]) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w < 1 || h < 1 {
+        return;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        if let Ok(dib) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, dib.into());
+            if !bits.is_null() {
+                let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+                for (p, rad) in parts {
+                    let (x0, y0) = ((p.x.round() as i32).clamp(0, w), (p.y.round() as i32).clamp(0, h));
+                    let (x1, y1) = ((p.r().round() as i32).clamp(x0, w), (p.b().round() as i32).clamp(y0, h));
+                    let rad = rad.min(p.w / 2.0).min(p.h / 2.0);
+                    for y in y0..y1 {
+                        let fy = y as f32 + 0.5;
+                        let dy = (p.y + rad - fy).max(fy - (p.b() - rad)).max(0.0);
+                        let cut = (rad - (rad * rad - dy * dy).max(0.0).sqrt()).round() as i32;
+                        let (a, b) = ((x0 + cut).min(x1), (x1 - cut).max(x0));
+                        if a < b {
+                            px[(y * w + a) as usize..(y * w + b) as usize].fill(0x0300_0000);
+                        }
+                    }
+                }
+            }
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let _ = UpdateLayeredWindow(hwnd, Some(screen), Some(&POINT { x: r.left, y: r.top }), Some(&SIZE { cx: w, cy: h }), Some(mem), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+            SelectObject(mem, old);
+            let _ = DeleteObject(dib.into());
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+    }
+}

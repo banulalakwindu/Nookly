@@ -32,6 +32,8 @@ const ROOM: f32 = 14.0;
 const SPRING_W: (f32, f32) = (19.0, 0.55);
 const SPRING_H: (f32, f32) = (16.0, 0.62);
 const SPRING_X: (f32, f32) = (22.0, 0.8);
+/// The same for the compositor: centre, width, height.
+pub const SPRINGS: crate::comp::Springs = [SPRING_X, SPRING_W, SPRING_H];
 
 /// Where a bubble is going: its centre x and size, the edge it grows from
 /// (its base y), and the width it starts from (the tile it opens over).
@@ -42,6 +44,9 @@ pub struct Goal {
     pub h: f32,
     pub base: f32,
     pub from_w: f32,
+    /// A shape of its own (the styles but Notch), growing up from its base
+    /// (true) or down from it; None: out of the edge, with flares.
+    pub float: Option<bool>,
 }
 
 pub struct Bubble {
@@ -63,10 +68,16 @@ pub struct Bubble {
     pub last: Goal,
     /// Liquid Glass: what's behind the bubble, and where (bar coordinates).
     pub backdrop: Option<(ID2D1Bitmap, Rect, u32)>,
+    /// What it's drawn with in those styles (else it draws itself), where
+    /// its window last took the mouse, and where its previews go.
+    pub stage: Option<crate::comp::Stage>,
+    pub caught: Option<RECT>,
+    pub slots: Vec<(HWND, Rect)>,
 }
 
 impl Bubble {
-    pub fn new() -> Option<Bubble> {
+    /// `soft`: its picture is painted without the GPU.
+    pub fn new(soft: bool) -> Option<Bubble> {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
             let hwnd = CreateWindowExW(
@@ -85,7 +96,7 @@ impl Bubble {
             )
             .ok()?;
             nookly_core::shell::keep_in_peek(hwnd);
-            let gfx = Gfx::new(10, 10).ok()?;
+            let gfx = if soft { Gfx::small(10, 10) } else { Gfx::new(10, 10) }.ok()?;
             Some(Bubble {
                 hwnd,
                 gfx,
@@ -99,6 +110,9 @@ impl Bubble {
                 goal: None,
                 last: Goal::default(),
                 backdrop: None,
+                stage: None,
+                caught: None,
+                slots: Vec::new(),
             })
         }
     }
@@ -165,6 +179,11 @@ impl Bubble {
         self.clear_thumbs();
         self.inside = false;
         self.backdrop = None;
+        self.caught = None;
+        self.slots.clear();
+        if let Some(s) = self.stage.as_mut() {
+            s.show(false);
+        }
         if self.visible {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -187,14 +206,16 @@ impl Bubble {
         let k = |v: f32| (v * 0.00004).clamp(-0.06, 0.06);
         let w = (self.w.pos * (1.0 - k(self.h.vel))).max(0.0);
         let h = (self.h.pos * (1.0 - k(self.w.vel))).max(0.0);
-        Rect::new(self.cx.pos - w / 2.0, self.last.base - h, w, h)
+        let y = if self.last.float == Some(false) { self.last.base } else { self.last.base - h };
+        Rect::new(self.cx.pos - w / 2.0, y, w, h)
     }
 
     /// Where the content goes (bar coordinates): its full size, standing on
     /// the edge, moving with the bubble.
     pub fn content(&self) -> Rect {
         let g = self.last;
-        Rect::new(self.cx.pos - g.w / 2.0, g.base - g.h, g.w, g.h)
+        let y = if g.float == Some(false) { g.base } else { g.base - g.h };
+        Rect::new(self.cx.pos - g.w / 2.0, y, g.w, g.h)
     }
 
     /// Everything it can cover from where it is to where it's going, its
@@ -204,6 +225,9 @@ impl Bubble {
         let (g, s) = (self.last, self.shape());
         let (w, h) = (g.w * 1.15 + 2.0 * EAR, g.h * 1.15);
         let (l, r) = ((g.cx - w / 2.0).min(s.x - EAR), (g.cx + w / 2.0).max(s.r() + EAR));
+        if g.float == Some(false) {
+            return Rect::new(l - 8.0, g.base, r - l + 16.0, h.max(s.h) + 8.0);
+        }
         let t = (g.base - h).min(s.y);
         Rect::new(l - 8.0, t - 8.0, r - l + 16.0, g.base - t + 8.0)
     }
@@ -229,7 +253,7 @@ impl Bubble {
         // The base lands exactly on a pixel row (it meets the edge with a
         // crisp line: no soft gap, no overlap).
         let maxh = (maxh * scale).round() / scale;
-        let origin = (self.cx.pos - maxw / 2.0, g.base - maxh);
+        let origin = (self.cx.pos - maxw / 2.0, if g.float == Some(false) { g.base } else { g.base - maxh });
         let pw = (maxw * scale).ceil() as i32;
         let ph = ((maxh + SINK + 1.0) * scale).ceil() as i32;
         // Only grow, or shrink by a lot: resizing every frame is wasted work.
@@ -260,6 +284,9 @@ impl Bubble {
     /// part, below its top), so the light runs up into it as one shape.
     pub fn draw_shape(&mut self, theme: &Theme, glass_light: bool, child: Option<(Rect, f32, f32)>) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
         let s = self.local(self.shape());
+        if self.last.float.is_some() {
+            return self.draw_floating(theme, glass_light, s);
+        }
         let s = Rect::new(s.x, s.y, s.w, s.h + SINK);
         let rad = RAD.min(s.h / 2.0).min(s.w / 2.0);
         let ear = EAR.min(s.h / 3.0);
@@ -296,6 +323,14 @@ impl Bubble {
             self.gfx.pop_clip();
         }
         self.gfx.pop_clip();
+        Some(geo)
+    }
+
+    /// The same for one that floats: rounded all around.
+    fn draw_floating(&mut self, theme: &Theme, glass_light: bool, s: Rect) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
+        let geo = self.gfx.round_geometry(s, RAD.min(s.h / 2.0).min(s.w / 2.0))?;
+        let behind = self.backdrop.clone().filter(|_| theme.glass).map(|(b, r, _)| (b, self.local(r)));
+        crate::free::draw_shape(&mut self.gfx, &geo, s, theme, glass_light, 1.0, behind);
         Some(geo)
     }
 }

@@ -326,10 +326,135 @@ pub fn flag(st: &Settings, key: &str, default: bool) -> bool {
 
 /// The taskbar's theme key: its own, or the notch's ("follow", the default).
 pub fn theme_key(st: &Settings) -> String {
-    match st.extra.get("bar_theme").map(String::as_str) {
+    let key = match st.extra.get("bar_theme").map(String::as_str) {
         Some(k) if !k.is_empty() && k != "follow" => k.to_string(),
         _ => st.theme.clone(),
+    };
+    // Without a background, dark text would be lost on most wallpapers.
+    if st.extra.get("bar_style").is_some_and(|s| s == Style::Bare.key()) {
+        let t = crate::gfx::pick_theme(st, &key, false);
+        if !t.glass && crate::gfx::luminance(t.bg) > 0.45 {
+            return "default".into();
+        }
     }
+    key
+}
+
+// -------------------------------------------------------------- style
+
+/// How the bar looks (`bar_style`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Grown out of the screen edge like the notch (the default).
+    Notch,
+    /// A few rounded islands: Start, the apps, the widgets, the right end.
+    Islands,
+    /// One rounded bar, a little off the edge.
+    Floating,
+    /// Along the whole edge, like Windows' own.
+    Classic,
+    /// No background at all.
+    Bare,
+}
+
+impl Style {
+    pub const ALL: [Style; 5] = [Style::Notch, Style::Islands, Style::Floating, Style::Classic, Style::Bare];
+    pub fn key(self) -> &'static str {
+        match self {
+            Style::Notch => "notch",
+            Style::Islands => "islands",
+            Style::Floating => "floating",
+            Style::Classic => "classic",
+            Style::Bare => "bare",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Notch => "Notch",
+            Style::Islands => "Islands",
+            Style::Floating => "Floating",
+            Style::Classic => "Classic",
+            Style::Bare => "Bare",
+        }
+    }
+    /// Which of the options below mean anything for it.
+    pub fn has(self, key: &str) -> bool {
+        match key {
+            "bar_corners" => matches!(self, Style::Islands | Style::Floating),
+            "bar_opacity" => matches!(self, Style::Islands | Style::Floating | Style::Classic),
+            "bar_gap" => matches!(self, Style::Islands | Style::Floating | Style::Bare),
+            "bar_thick" | "bar_edge" => self != Style::Notch,
+            _ => true,
+        }
+    }
+}
+
+/// Everything about the bar's shape (DIPs), as the settings say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub style: Style,
+    pub height: f32,
+    /// Corner radius.
+    pub radius: f32,
+    /// Its distance from the screen edge.
+    pub gap: f32,
+    /// How solid its background is (0 .. 1).
+    pub opacity: f32,
+    /// Along the top edge (else the bottom).
+    pub top: bool,
+}
+
+impl Shape {
+    /// In several shapes (else one holds it all).
+    pub fn split(&self) -> bool {
+        matches!(self.style, Style::Islands | Style::Bare)
+    }
+    /// The room inside a shape's ends (`notch`: the notch style's).
+    pub fn pad(&self, notch: f32) -> f32 {
+        match self.style {
+            Style::Notch => notch,
+            Style::Islands => 6.0,
+            Style::Bare => 4.0,
+            Style::Floating | Style::Classic => 8.0,
+        }
+    }
+}
+
+/// The option `key`, or what it is unless you say otherwise.
+pub fn option(st: &Settings, style: Style, key: &str) -> String {
+    let d = match key {
+        "bar_corners" => "round",
+        "bar_opacity" => "100",
+        "bar_gap" if style == Style::Bare => "0",
+        "bar_gap" => "8",
+        "bar_thick" => "m",
+        "bar_edge" => "bottom",
+        _ => "",
+    };
+    st.extra.get(key).filter(|v| !v.is_empty()).map_or(d, String::as_str).to_string()
+}
+
+pub fn shape(st: &Settings) -> Shape {
+    let style = st.extra.get("bar_style").and_then(|k| Style::ALL.into_iter().find(|s| s.key() == k)).unwrap_or(Style::Notch);
+    if style == Style::Notch {
+        return Shape { style, height: 48.0, radius: 16.0, gap: 0.0, opacity: 1.0, top: false };
+    }
+    let opt = |k: &str| option(st, style, k);
+    let num = |k: &str, d: f32, lo: f32, hi: f32| opt(k).parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(d).clamp(lo, hi);
+    let height = match opt("bar_thick").as_str() {
+        "s" => 44.0,
+        "l" => 56.0,
+        _ => 48.0,
+    };
+    let radius = match opt("bar_corners").as_str() {
+        _ if style == Style::Classic => 0.0,
+        "soft" => 12.0,
+        "square" => 0.0,
+        _ => height / 2.0,
+    };
+    let gap = if style == Style::Classic { 0.0 } else { num("bar_gap", 8.0, 0.0, 24.0) };
+    let opacity = if style.has("bar_opacity") { num("bar_opacity", 100.0, 20.0, 100.0) / 100.0 } else { 1.0 };
+    Shape { style, height, radius, gap, opacity, top: opt("bar_edge") == "top" }
 }
 
 // ------------------------------------------------------------ widgets
@@ -647,6 +772,29 @@ mod tests {
         let s = st();
         assert_eq!(keys(&s), ["start:l", "search:l", "apps:m", "@system:m:m", "tray:r", "lang:r", "quick:r", "clock:r", "notifs:r"]);
         assert!(order(&s).iter().all(|x| x.1));
+    }
+
+    #[test]
+    fn styles_and_their_options() {
+        let mut s = st();
+        let notch = shape(&s);
+        assert_eq!((notch.style, notch.height, notch.gap, notch.top), (Style::Notch, 48.0, 0.0, false));
+        // The options never touch the notch style.
+        for (k, v) in [("bar_thick", "l"), ("bar_gap", "20"), ("bar_edge", "top"), ("bar_opacity", "50")] {
+            s.extra.insert(k.into(), v.into());
+        }
+        assert_eq!(shape(&s), notch);
+        s.extra.insert("bar_style".into(), "islands".into());
+        let i = shape(&s);
+        assert_eq!((i.height, i.radius, i.gap, i.opacity, i.top), (56.0, 28.0, 20.0, 0.5, true));
+        s.extra.insert("bar_style".into(), "classic".into());
+        assert_eq!((shape(&s).gap, shape(&s).radius), (0.0, 0.0));
+        // Nonsense: as if it weren't there.
+        s.extra.insert("bar_gap".into(), "NaN".into());
+        s.extra.insert("bar_style".into(), "floating".into());
+        assert_eq!(shape(&s).gap, 8.0);
+        s.extra.insert("bar_style".into(), "whatever".into());
+        assert_eq!(shape(&s), notch);
     }
 
     #[test]

@@ -113,7 +113,7 @@ fn app(id: &str, name: &str, pinned: bool, windows: &[(isize, &str, bool, u8)]) 
     App { key: id.to_lowercase(), name: name.into(), launch, pinned, windows: windows.iter().map(|w| hw(w.0)).collect(), front: windows.first().map(|w| hw(w.0)), target: None }
 }
 
-fn demo_apps(b: &mut Bar) {
+pub fn demo_apps(b: &mut Bar) {
     let list = vec![
         app("MSEdge", "Microsoft Edge", true, &[(1, "Q3 report - Dashboard - Microsoft Edge", false, 0), (2, "Design review notes - Microsoft Edge", false, 2), (3, "Flights to Colombo - Microsoft Edge", true, 0)]),
         app("C:\\Windows\\explorer.exe", "File Explorer", true, &[(4, "Downloads", false, 2), (5, "Projects", false, 2)]),
@@ -167,7 +167,7 @@ fn badge(n: u32) -> Option<crate::apps::Icon> {
 }
 
 /// The faces the notch's docs render drew for this theme.
-fn faces(dir: &Path, theme: &str) -> Vec<Face> {
+pub fn faces(dir: &Path, theme: &str) -> Vec<Face> {
     let Ok(b) = std::fs::read(dir.join(format!("bar_faces_{theme}.bin"))) else { return Vec::new() };
     let rd = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
     let mut out = Vec::new();
@@ -262,7 +262,8 @@ fn write(b: &mut Bar, dir: &Path, name: &str) {
     };
     let Some(g) = b.gfx.as_ref() else { return };
     let (pw, ph) = (g.pw as usize, g.ph as usize);
-    let top = ch as i32 - ph as i32;
+    // (The styles on the top edge: the top of the screen.)
+    let top = if b.shape.top { 0 } else { ch as i32 - ph as i32 };
     let bar_px = g.pixels();
     for (sub, bb) in [(false, b.pop_b.as_ref()), (true, b.sub_b.as_ref())] {
         let Some(bb) = bb.filter(|x| x.visible && x.active()) else { continue };
@@ -279,14 +280,23 @@ fn write(b: &mut Bar, dir: &Path, name: &str) {
     println!("  tb_{name}");
 }
 
-/// A bar of the demo in `theme` (on the main screen, or another one).
-fn bar(dir: &Path, theme: &str, light: bool, other: bool) -> Option<Bar> {
+/// A bar of the demo in `theme` (on the main screen, or another one),
+/// with these settings.
+fn bar(dir: &Path, theme: &str, light: bool, other: bool, set: &[(&str, &str)]) -> Option<Bar> {
     let mut b = Bar::new(if other { "DEMO2" } else { "" }).ok()?;
+    for (k, v) in set {
+        b.settings.extra.insert((*k).into(), (*v).into());
+    }
     b.settings.extra.insert("bar_theme".into(), theme.into());
     b.load_settings();
     b.settings.extra.insert("bar_theme".into(), theme.into());
+    for (k, v) in set {
+        b.settings.extra.insert((*k).into(), (*v).into());
+    }
+    b.shape = nookly_core::barcfg::shape(&b.settings);
+    b.sync_drawing();
     demo_apps(&mut b);
-    b.faces.list = faces(dir, &format!("{theme}{}", if light { "_light" } else { "" }));
+    b.faces.list = faces(dir, &format!("{}{}", b.theme().key, if light { "_light" } else { "" }));
     b.feed = std::fs::read_to_string(dir.join("bar_feed.txt")).map(|s| nookly_core::feed::decode(&s)).unwrap_or_default();
     b.glass_light = light;
     b.mon = RECT { left: 0, top: 0, right: (W * K) as i32, bottom: (SH * K) as i32 };
@@ -322,7 +332,7 @@ pub fn run(dir: &Path) -> i32 {
     if crate::register_classes().is_err() {
         return 1;
     }
-    let Some(mut b) = bar(dir, "default", false, false) else { return 1 };
+    let Some(mut b) = bar(dir, "default", false, false, &[]) else { return 1 };
     write(&mut b, dir, "bar");
 
     // An app's windows, with their previews (one minimized).
@@ -398,13 +408,25 @@ pub fn run(dir: &Path) -> i32 {
         if let Ok(p) = std::env::var(if light { "NOOKLY_GLASS_SCENE_LIGHT" } else { "NOOKLY_GLASS_SCENE_DARK" }) {
             unsafe { std::env::set_var("NOOKLY_GLASS_SCENE", p) };
         }
-        if let Some(mut b) = bar(dir, theme, light, false) {
+        if let Some(mut b) = bar(dir, theme, light, false, &[]) {
             write(&mut b, dir, &format!("theme_{name}"));
         }
     }
     // A bar on another screen: the apps and widgets there.
-    if let Some(mut b) = bar(dir, "default", false, true) {
+    if let Some(mut b) = bar(dir, "default", false, true, &[]) {
         write(&mut b, dir, "other");
+    }
+    // The other styles, with an app's windows open.
+    for style in ["islands", "floating", "classic", "bare"] {
+        for (theme, light, edge) in [("default", false, "bottom"), ("paper", false, "top"), ("glass", false, "bottom"), ("glass", true, "top")] {
+            if let Ok(p) = std::env::var(if light { "NOOKLY_GLASS_SCENE_LIGHT" } else { "NOOKLY_GLASS_SCENE_DARK" }) {
+                unsafe { std::env::set_var("NOOKLY_GLASS_SCENE", p) };
+            }
+            let Some(mut b) = bar(dir, theme, light, false, &[("bar_style", style), ("bar_edge", edge)]) else { continue };
+            let x = tile_x(&b, items::APP + 1);
+            open(&mut b, Pop::App(0, x));
+            write(&mut b, dir, &format!("style_{style}_{theme}{}", if light { "_light" } else { "" }));
+        }
     }
     0
 }

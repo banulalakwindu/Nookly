@@ -1,0 +1,960 @@
+//! The bar in the styles but Notch (Settings > Taskbar > Style): islands,
+//! one floating bar, Windows' own shape along the edge, or no background at
+//! all; at the bottom or the top of the screen.
+//!
+//! What's in it, its clicks and its pop-ups are the same (items.rs); only
+//! where things sit and how the shapes are drawn differ. Windows' compositor
+//! draws them (comp.rs): this program paints the content when it changes and
+//! says where the shapes go, and nothing of it runs while they move. The
+//! bar's own window lies over that, unseen, and takes the mouse on the
+//! shapes only: between them it reaches the window underneath.
+//!
+//! Without the compositor (or Liquid Glass before Windows 11) the bar draws
+//! the shapes itself, on springs of its own, as the notch style does.
+//!
+//! `--beside` tries it all out next to Windows' own taskbar.
+
+use std::time::{Duration, Instant};
+
+use nookly_core::barcfg::{Shape, Style, Zone};
+use nookly_core::gfx::*;
+use nookly_core::ui::{Hit, Ui};
+use nookly_core::glass;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1PathGeometry};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::{Bar, Pop, Spring, bubble, comp, items};
+
+/// Room at the screen's sides.
+pub const SIDE: f32 = 8.0;
+/// Between two islands.
+pub const ISLE_GAP: f32 = 8.0;
+/// Between the bar and a pop-up, and between two pop-ups.
+const POP_GAP: f32 = 8.0;
+const SUB_GAP: f32 = 6.0;
+/// Room for the shadow (past the bar, toward the windows).
+const SHADE: f32 = 18.0;
+const POP_RAD: f32 = 16.0;
+/// Painting's memory is given back this long after the last picture.
+const TRIM_MS: u128 = 3000;
+
+/// (stiffness, damping ratio) of the centre, the width and the height: the
+/// notch's.
+const BAR_SPRINGS: comp::Springs = [(22.0, 0.8), (19.0, 0.55), (16.0, 0.62)];
+const SLIDE: (f32, f32) = (16.0, 0.72);
+
+/// What the bar keeps for these styles.
+#[derive(Default)]
+pub struct Free {
+    /// Set up for them.
+    on: bool,
+    stage: Option<comp::Stage>,
+    /// The compositor can't be had.
+    failed: bool,
+    /// Where its window takes the mouse now.
+    caught: Option<(RECT, Vec<(Rect, f32)>)>,
+    /// The shapes as last drawn: (key, x, width).
+    drawn: Vec<(u32, f32, f32)>,
+    /// Their springs when the bar draws them itself: (key, centre, width).
+    springs: Vec<(u32, Spring, Spring)>,
+    /// When it was last painted (None: the memory for it is given back).
+    painted: Option<Instant>,
+}
+
+/// Put what `plan` laid out in a row where this style has it on the bar
+/// (`w` wide), and work out the shapes under it. `zones`: each thing's.
+/// Whole pixels (`k` to a DIP), so nothing is soft at rest.
+pub fn arrange(p: &mut items::Plan, zones: &[Zone], pad: f32, shape: Shape, w: f32, k: f32, left: bool, corner: bool) {
+    let snap = |v: f32| (v * k).round() / k;
+    // The right end on the right (Classic and Bare), when it all fits.
+    let apart = matches!(shape.style, Style::Classic | Style::Bare) && p.strip.is_none();
+    let right = (0..p.slots.len()).find(|&i| apart && zones[i] == Zone::Right).unwrap_or(p.slots.len());
+    let main_w = if right == p.slots.len() { p.width } else if right == 0 { 0.0 } else { p.slots[right - 1].1 + p.slots[right - 1].2 + pad };
+    let edge = if shape.style == Style::Classic && corner { 8.0 } else { SIDE };
+    let right_x = if right < p.slots.len() { w - edge - (p.width - p.slots[right].1 + pad) } else { w };
+    let x0 = if left { SIDE } else { ((w - main_w) / 2.0).min(right_x - ISLE_GAP - main_w).max(SIDE.min((w - main_w) / 2.0)) };
+    let (x0, right_x) = (snap(x0), snap(right_x));
+    let by = if right < p.slots.len() { right_x + pad - p.slots[right].1 } else { 0.0 };
+    for (i, s) in p.slots.iter_mut().enumerate() {
+        s.1 += if i < right { x0 } else { by };
+    }
+    if let Some(s) = p.strip.as_mut() {
+        s.0 += x0;
+    }
+    p.isles = match shape.style {
+        Style::Classic => vec![(0, 0.0, w)],
+        _ if !shape.split() => vec![(0, x0, snap(p.width))],
+        _ => {
+            // What scrolls together is one island.
+            let strip = p.strip;
+            let scrolls = |i: usize| strip.is_some() && p.in_strip.get(i).copied().unwrap_or(false);
+            let kind = |i: usize| if scrolls(i) { 4 } else { items::kind(p.slots[i].0, zones[i]) };
+            let mut v: Vec<(u32, f32, f32)> = Vec::new();
+            for i in 0..p.slots.len() {
+                let (a, b) = match strip.filter(|_| scrolls(i)) {
+                    Some((x, view, _)) => (x, x + view),
+                    None => (p.slots[i].1, p.slots[i].1 + p.slots[i].2),
+                };
+                let (a, b) = (snap(a - pad), snap(b + pad));
+                let joins = i > 0 && kind(i) == kind(i - 1) && zones[i] == zones[i - 1];
+                match v.last_mut().filter(|_| joins) {
+                    Some(l) => l.2 = b - l.1,
+                    None => {
+                        // (The key: its kind, and which of that kind it is.)
+                        let n = v.iter().filter(|x| x.0 / 16 == kind(i)).count() as u32;
+                        v.push((kind(i) * 16 + n, a, b - a));
+                    }
+                }
+            }
+            v
+        }
+    };
+}
+
+/// A shape of these styles drawn by this program (not the compositor).
+/// `behind`: what's behind it, for glass, and where that goes.
+pub fn draw_shape(g: &mut Gfx, geo: &ID2D1PathGeometry, r: Rect, theme: &Theme, light: bool, opacity: f32, behind: Option<(ID2D1Bitmap, Rect)>) {
+    if let Some((bmp, at)) = behind {
+        g.push_layer(Some(geo), 1.0);
+        g.image_rr(&bmp, at, 0.0);
+        g.pop_layer();
+    }
+    g.fill_geometry(geo, col::NOTCH.with_a(opacity));
+    g.push_layer(Some(geo), 1.0);
+    if theme.glass {
+        g.glass_rim(geo, light, r.h);
+        g.glass_sheen(Rect::new(r.x, r.y, r.w, r.h * 0.4), if light { 0.14 } else { 0.07 });
+    } else {
+        g.stroke_geometry_raw(geo, hex(0xFFFFFF).with_a(0.10), 2.0);
+    }
+    g.pop_layer();
+}
+
+/// A soft edge around what's drawn (not the see-through cards), in `c`, so
+/// it's readable on any desktop. `px`: premultiplied BGRA; `r`: how far it reaches (pixels).
+fn halo(px: &mut [u8], w: usize, h: usize, r: usize, c: Color) {
+    if w == 0 || h == 0 || r == 0 {
+        return;
+    }
+    let mut a: Vec<u32> = px.chunks_exact(4).map(|p| if p[3] > 150 { p[3] as u32 } else { 0 }).collect();
+    let mut tmp = vec![0u32; a.len()];
+    let n = (2 * r + 1) as u32;
+    for _ in 0..2 {
+        for y in 0..h {
+            let row = &a[y * w..(y + 1) * w];
+            let mut sum: u32 = row.iter().take(r).sum();
+            for x in 0..w {
+                sum += row.get(x + r).copied().unwrap_or(0);
+                tmp[y * w + x] = sum / n;
+                if x >= r {
+                    sum -= row[x - r];
+                }
+            }
+        }
+        for x in 0..w {
+            let mut sum: u32 = (0..r.min(h)).map(|y| tmp[y * w + x]).sum();
+            for y in 0..h {
+                if y + r < h {
+                    sum += tmp[(y + r) * w + x];
+                }
+                a[y * w + x] = sum / n;
+                if y >= r {
+                    sum -= tmp[(y - r) * w + x];
+                }
+            }
+        }
+    }
+    for (p, s) in px.chunks_exact_mut(4).zip(a) {
+        if s == 0 || p[3] == 255 {
+            continue;
+        }
+        let k = (s as f32 / 255.0 * 1.9).min(0.8) * (1.0 - p[3] as f32 / 255.0);
+        for (v, c) in p.iter_mut().zip([c.b, c.g, c.r, 1.0]) {
+            *v = (*v as f32 + c * k * 255.0).min(255.0) as u8;
+        }
+    }
+}
+
+impl Bar {
+    /// Any style but Notch.
+    pub fn is_free(&self) -> bool {
+        self.shape.style != Style::Notch
+    }
+
+    /// Windows' compositor draws it.
+    pub fn live(&self) -> bool {
+        self.free.stage.is_some()
+    }
+
+    /// The top of the bar in its window (DIPs): off the edge by its gap.
+    pub fn bar_y(&self) -> f32 {
+        if self.shape.top { (self.shape.gap * self.scale).round() / self.scale } else { 0.0 }
+    }
+
+    /// How tall its window is: the bar and its gap to the edge.
+    pub fn strip_px(&self) -> i32 {
+        if !self.is_free() {
+            return (crate::BAR_H * self.scale).ceil() as i32;
+        }
+        (self.shape.height * self.scale).round() as i32 + (self.shape.gap * self.scale).round() as i32
+    }
+
+    /// What a fixed bar keeps free of windows: as much on its other side as
+    /// on the edge's.
+    pub fn reserve_px(&self) -> i32 {
+        if !self.is_free() {
+            return (crate::BAR_H * self.scale).round() as i32;
+        }
+        self.strip_px() + (self.shape.gap * self.scale).round() as i32
+    }
+
+    /// Its window's top left on the screen.
+    pub fn origin(&self) -> (i32, i32) {
+        (self.mon.left, if self.shape.top { self.mon.top } else { self.mon.bottom - self.strip_px() })
+    }
+
+    /// The strip of the screen it's on.
+    pub fn strip(&self) -> RECT {
+        let hpx = if self.is_free() { self.strip_px() } else { (crate::BAR_H * self.scale).round() as i32 };
+        let top = if self.shape.top { self.mon.top } else { self.mon.bottom - hpx };
+        RECT { left: self.mon.left, top, right: self.mon.right, bottom: top + hpx }
+    }
+
+    /// A line of the screen just past a strip (to see if anything changed).
+    pub fn past(&self, r: RECT) -> RECT {
+        if self.shape.top { RECT { top: r.bottom + 2, bottom: r.bottom + 6, ..r } } else { RECT { top: r.top - 6, bottom: r.top - 2, ..r } }
+    }
+
+    /// Set up (or put away) what the style is drawn with.
+    pub fn sync_drawing(&mut self) {
+        let on = self.is_free();
+        let glass = self.theme().glass;
+        let live = on && !crate::demo() && !self.free.failed && (!glass || comp::live_glass());
+        if on != self.free.on || live != self.live() {
+            self.drop_pops();
+            self.free.on = on;
+            self.free.caught = None;
+            self.free.drawn.clear();
+            self.free.springs.clear();
+            self.free.stage = None;
+            if live {
+                self.free.stage = comp::Stage::new();
+                self.free.failed = self.free.stage.is_none();
+            }
+            self.new_gfx(10, 10);
+            self.width = Spring::default();
+            self.depth = Spring::default();
+        }
+    }
+
+    /// Another drawing surface (and nothing kept for the last).
+    fn new_gfx(&mut self, w: i32, h: i32) {
+        // (Small pictures: painted without the GPU.)
+        if let Ok(g) = if self.is_free() { Gfx::small(w, h) } else { Gfx::new(w, h) } {
+            self.gfx = Some(g);
+            self.icons = crate::Icons::default();
+            self.faces.forget_bitmaps();
+            self.backdrop = None;
+        }
+    }
+
+    /// The compositor let us down: the bar draws itself from now on.
+    fn no_stage(&mut self, e: windows::core::Error) {
+        crate::dbg_log(&format!("compositor: {e}"));
+        self.free.failed = true;
+        self.sync_drawing();
+        self.size_window();
+        self.dirty = true;
+    }
+
+    fn drop_pops(&mut self) {
+        self.set_pop(None);
+        for b in [self.pop_b.take(), self.sub_b.take()].into_iter().flatten() {
+            let mut b = b;
+            b.clear_thumbs();
+            unsafe {
+                let _ = windows::Win32::System::Ole::RevokeDragDrop(b.hwnd);
+                let _ = DestroyWindow(b.hwnd);
+            }
+        }
+    }
+
+    /// The compositor's window, under the bar's own: the strip and room for
+    /// the shadow.
+    pub fn place_stage(&mut self) {
+        let mut r = self.strip();
+        let shade = self.shade();
+        if self.shape.top {
+            r.bottom += shade;
+        } else {
+            r.top -= shade;
+        }
+        let above = self.hwnd;
+        if let Some(s) = self.free.stage.as_mut() {
+            s.place(r, above);
+            s.show(true);
+        }
+    }
+
+    fn shade(&self) -> i32 {
+        (SHADE * self.scale).round() as i32
+    }
+
+    /// The bar's shape (all of it, or its widest island), for Ambience.
+    pub fn free_body(&self) -> Rect {
+        let v: &[(u32, f32, f32)] = self.plan.as_ref().map_or(&[], |p| &p.isles);
+        let (x, w) = v.iter().filter(|_| self.shape.style != Style::Bare).max_by(|a, b| a.2.total_cmp(&b.2)).map_or((0.0, 0.0), |i| (i.1, i.2));
+        Rect::new(x, self.bar_y(), w, self.shape.height)
+    }
+
+    /// Does the mouse moving here change anything that's drawn?
+    pub fn sees_move(&self, to: (f32, f32)) -> bool {
+        self.drag.is_some() || self.plan.as_ref().is_some_and(|p| p.strip.is_some()) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
+    }
+
+    pub fn step_free(&mut self, dt: f32, out: bool) -> bool {
+        let reduce = self.reduce_motion();
+        let mut moving = false;
+        for b in [self.pop_b.as_mut(), self.sub_b.as_mut()].into_iter().flatten() {
+            if b.active() {
+                moving |= b.step(dt, reduce);
+            }
+        }
+        let want = if out { self.shape.height } else { 0.0 };
+        let isles = self.plan.as_ref().map(|p| p.isles.clone()).unwrap_or_default();
+        if isles != self.free.drawn {
+            self.dirty = true;
+        }
+        if self.live() || reduce {
+            // (DWM moves it.)
+            if self.depth.pos != want {
+                self.depth = Spring { pos: want, vel: 0.0 };
+                self.dirty = true;
+            }
+            self.free.springs = isles.iter().map(|&(k, x, w)| (k, Spring { pos: x + w / 2.0, vel: 0.0 }, Spring { pos: w, vel: 0.0 })).collect();
+        } else {
+            let mut next = Vec::with_capacity(isles.len());
+            let n = ((dt * 240.0).ceil() as usize).clamp(1, 32);
+            let h = dt / n as f32;
+            for &(key, x, w) in &isles {
+                let c = x + w / 2.0;
+                let (mut sx, mut sw) = self.free.springs.iter().find(|s| s.0 == key).map_or((Spring { pos: c, vel: 0.0 }, Spring { pos: w * 0.6, vel: 0.0 }), |s| (s.1, s.2));
+                for _ in 0..n {
+                    sx.step(c, h, BAR_SPRINGS[0].0, BAR_SPRINGS[0].1);
+                    sw.step(w, h, BAR_SPRINGS[1].0, BAR_SPRINGS[1].1);
+                }
+                if (sx.pos - c).abs() + (sw.pos - w).abs() < 0.3 && sx.vel.abs() + sw.vel.abs() < 6.0 {
+                    (sx, sw) = (Spring { pos: c, vel: 0.0 }, Spring { pos: w, vel: 0.0 });
+                } else {
+                    moving = true;
+                }
+                next.push((key, sx, sw));
+            }
+            self.free.springs = next;
+            if self.depth.pos != want {
+                for _ in 0..n {
+                    self.depth.step(want, h, SLIDE.0, SLIDE.1);
+                }
+                self.depth.pos = self.depth.pos.max(0.0);
+                if (self.depth.pos - want).abs() < 0.3 && self.depth.vel.abs() < 6.0 {
+                    self.depth = Spring { pos: want, vel: 0.0 };
+                }
+                self.dirty = true;
+                moving = true;
+            }
+        }
+        let before = self.popup;
+        moving |= self.step_hover();
+        moving |= self.step_peek();
+        if self.attention_moving() {
+            self.dirty = true;
+            moving = true;
+        }
+        moving || self.popup != before
+    }
+
+    /// Point the pop-up at `p`: over its tile, a little off the bar, on the
+    /// screen.
+    pub fn aim_pop_free(&mut self, p: Pop) {
+        let (w, h) = items::pop_size(self, p);
+        let ax = match p {
+            Pop::App(_, x) | Pop::Overflow(x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
+        };
+        let up = !self.shape.top;
+        let base = if up { self.bar_y() - POP_GAP } else { self.bar_y() + self.shape.height + POP_GAP };
+        let g = self.pop_goal(ax, w, h, base, items::TILE, up);
+        self.make_pop();
+        if let Some(b) = self.pop_b.as_mut() {
+            if b.goal != Some(g) {
+                b.open(g);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The windows of an app in a grid: on the far side of the grid.
+    pub fn aim_sub_free(&mut self, main: bubble::Goal, cell_x: f32) {
+        let Some(g) = self.sub_b.as_ref().and_then(|b| b.goal) else { return };
+        let up = !self.shape.top;
+        let base = if up { main.base - main.h - SUB_GAP } else { main.base + main.h + SUB_GAP };
+        let g = self.pop_goal(cell_x, g.w, g.h, base, g.from_w, up);
+        if let Some(b) = self.sub_b.as_mut() {
+            if b.goal != Some(g) {
+                b.open(g);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// On whole pixels, and on the screen.
+    fn pop_goal(&self, ax: f32, w: f32, h: f32, base: f32, from_w: f32, up: bool) -> bubble::Goal {
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        let w = snap(w.min(self.max_bar_w()));
+        let x = snap((ax - w / 2.0).clamp(SIDE, (self.w - SIDE - w).max(SIDE)));
+        bubble::Goal { cx: x + w / 2.0, w, h: snap(h), base: snap(base), from_w, float: Some(up) }
+    }
+
+    pub fn render_free(&mut self, theme: Theme) {
+        let isles = self.plan.as_ref().map(|p| p.isles.clone()).unwrap_or_default();
+        self.free.drawn = isles.clone();
+        let body = self.free_body();
+        self.tell_shape(body);
+        let t = self.t();
+        if self.live() {
+            if let Err(e) = self.render_live(theme, &isles, t) {
+                return self.no_stage(e);
+            }
+        } else {
+            self.render_plain(theme, t);
+        }
+        self.render_bubble(false, theme, t);
+        self.render_bubble(true, theme, t);
+    }
+
+    /// The content (and what can be clicked) into the drawing surface.
+    fn draw_content(&mut self, g: &mut Gfx, t: f64) {
+        let mut hits = Vec::new();
+        let content = self.content();
+        let mouse = self.mouse;
+        let plan = self.plan.take();
+        if let Some(p) = &plan {
+            let mut ui = Ui { g: &mut *g, hits: &mut hits, module: 0, mouse, t };
+            items::draw(self, &mut ui, content, p);
+        }
+        self.plan = plan;
+        // The screen's far corner, as Windows' own has it: the desktop.
+        if self.shape.style == Style::Classic && !self.autohide() {
+            let r = Rect::new(self.w - 8.0, 0.0, 8.0, self.h);
+            if r.contains(mouse.0, mouse.1) {
+                g.fill_rr_raw(Rect::new(self.w - 4.0, self.h / 2.0 - 10.0, 2.0, 20.0), 1.0, g.theme.text.with_a(0.7));
+            }
+            hits.push(Hit { rect: r, module: 0, id: items::DESKTOP, tip: "" });
+        }
+        self.hits = hits;
+    }
+
+    fn fit_gfx(&mut self) -> Gfx {
+        let (w, h) = (self.mon.right - self.mon.left, self.strip_px());
+        let mut g = self.gfx.take().expect("gfx");
+        let _ = g.resize(w, h);
+        g
+    }
+
+    fn render_live(&mut self, theme: Theme, isles: &[(u32, f32, f32)], t: f64) -> windows::core::Result<()> {
+        let k = self.scale;
+        let out = self.depth.pos > 0.0;
+        let still = self.reduce_motion();
+        let shade = self.shade();
+        // The content's place on the stage.
+        let top = if self.shape.top { 0.0 } else { shade as f32 };
+        let bar_y = top + (self.bar_y() * k).round();
+        let bh = (self.shape.height * k).round();
+        let classic = self.shape.style == Style::Classic;
+        let bare = self.shape.style == Style::Bare;
+        if out {
+            let mut g = self.fit_gfx();
+            g.theme = theme;
+            g.begin(k);
+            self.draw_content(&mut g, t);
+            let ok = g.end();
+            let (w, h) = (g.pw as u32, g.ph as u32);
+            let mut px = g.pixels();
+            self.gfx = Some(g);
+            self.free.painted = Some(Instant::now());
+            if !ok {
+                self.dirty = true;
+                return Ok(());
+            }
+            if bare {
+                halo(&mut px, w as usize, h as usize, (1.5 * k).round() as usize, theme.bg.with_a(1.0));
+            }
+            let look = comp::Look {
+                radius: (self.shape.radius * k).round(),
+                fill: theme.bg.with_a(theme.bg.a * self.shape.opacity),
+                glass: theme.glass,
+                light: self.glass_light,
+                bare,
+                shadow: !classic,
+                line: match (classic, self.shape.top) {
+                    (false, _) => 0,
+                    (true, true) => -1,
+                    (true, false) => 1,
+                },
+                scale: k,
+            };
+            // (Classic's sides are off the screen.)
+            let over = if classic { 40.0 } else { 0.0 };
+            let goals: Vec<comp::Goal> = isles
+                .iter()
+                .map(|&(key, x, w)| {
+                    let (x, w) = ((x * k).round() - over, (w * k).round() + over * 2.0);
+                    comp::Goal { key, x, w, h: bh, base: bar_y, up: false, from: (w * 0.6, bh), closing: false }
+                })
+                .collect();
+            if let Some(s) = self.free.stage.as_mut() {
+                s.paint(w, h, &px, (0.0, top))?;
+                s.go(look, &goals, &BAR_SPRINGS, still)?;
+            }
+        } else {
+            self.hits.clear();
+        }
+        let away = (self.strip_px() + shade) as f32 * if self.shape.top { -1.0 } else { 1.0 };
+        if let Some(s) = self.free.stage.as_mut() {
+            s.slide(if out { 0.0 } else { away }, SLIDE, still)?;
+        }
+        // Its own window: the mouse, on the shapes and from there to the edge.
+        let strip = self.strip();
+        let h = (strip.bottom - strip.top) as f32;
+        let parts: Vec<(Rect, f32)> = if out {
+            isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).collect()
+        } else if self.fullscreen {
+            Vec::new()
+        } else {
+            let span = isles.iter().fold((f32::MAX, 0.0f32), |s, i| (s.0.min(i.1), s.1.max(i.1 + i.2)));
+            vec![(Rect::new(span.0 * k, if self.shape.top { 0.0 } else { h - 2.0 }, (span.1 - span.0).max(0.0) * k, 2.0), 0.0)]
+        };
+        let now = Some((strip, parts));
+        if now != self.free.caught {
+            if let Some((r, p)) = &now {
+                comp::catch_mouse(self.hwnd, *r, p);
+            }
+            self.free.caught = now;
+        }
+        Ok(())
+    }
+
+    /// Drawn by the bar itself, all of it into its own window.
+    fn render_plain(&mut self, theme: Theme, t: f64) {
+        let k = self.scale;
+        let mut g = self.fit_gfx();
+        g.theme = theme;
+        g.begin(k);
+        let away = (1.0 - self.depth.pos / self.shape.height) * self.h * if self.shape.top { -1.0 } else { 1.0 };
+        let shapes: Vec<Rect> = self.free.springs.iter().map(|(_, c, w)| Rect::new(c.pos - w.pos / 2.0, self.bar_y() + away, w.pos.max(0.0), self.shape.height)).collect();
+        if self.depth.pos < 0.5 {
+            self.hits.clear();
+            if let (false, Some(a), Some(b)) = (self.fullscreen, shapes.first(), shapes.last()) {
+                let y = if self.shape.top { 0.0 } else { self.h - 2.0 };
+                g.fill_rect(Rect::new(a.x, y, b.r() - a.x, 2.0), hex(0x000000).with_a(0.012));
+            }
+        } else {
+            for r in &shapes {
+                // (From the shape to the edge, for the mouse.)
+                g.fill_rect(Rect::new(r.x, 0.0, r.w, self.h), hex(0x000000).with_a(0.012));
+                let classic = self.shape.style == Style::Classic;
+                let r = if classic { Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h) } else { *r };
+                let rad = self.shape.radius.min(r.h / 2.0).min(r.w / 2.0);
+                let Some(geo) = g.round_geometry(r, rad) else { continue };
+                if self.shape.style == Style::Bare {
+                    g.fill_geometry(&geo, col::NOTCH.with_a(0.30));
+                    continue;
+                }
+                let behind = self.backdrop.clone().filter(|_| theme.glass).map(|b| (b, Rect::new(0.0, 0.0, self.w, self.h)));
+                draw_shape(&mut g, &geo, r, &theme, self.glass_light, self.shape.opacity, behind);
+            }
+            g.push_layer(None, self.shown().powi(2));
+            self.draw_content(&mut g, t);
+            g.pop_layer();
+        }
+        let at = self.origin();
+        g.end_and_present(self.hwnd, at.0, at.1);
+        self.gfx = Some(g);
+    }
+
+    /// A pop-up (or the windows grown out of one), by the compositor.
+    pub fn render_bubble_live(&mut self, sub: bool, theme: Theme, t: f64) {
+        let taken = if sub { self.sub_b.take() } else { self.pop_b.take() };
+        let Some(mut b) = taken else { return };
+        if !b.active() {
+            b.hide();
+        } else {
+            if b.stage.is_none() {
+                b.stage = comp::Stage::new();
+            }
+            if let Err(e) = self.paint_bubble(&mut b, sub, theme, t) {
+                crate::dbg_log(&format!("pop-up: {e}"));
+                b.hide();
+                b.stage = None;
+            }
+        }
+        if sub {
+            self.sub_b = Some(b);
+        } else {
+            self.pop_b = Some(b);
+        }
+    }
+
+    fn paint_bubble(&mut self, b: &mut bubble::Bubble, sub: bool, theme: Theme, t: f64) -> windows::core::Result<()> {
+        let k = self.scale;
+        let g = b.last;
+        let up = g.float != Some(false);
+        let r = Rect::new(g.cx - g.w / 2.0, if up { g.base - g.h } else { g.base }, g.w, g.h);
+        let at = self.origin();
+        let px = RECT {
+            left: at.0 + (r.x * k).round() as i32,
+            top: at.1 + (r.y * k).round() as i32,
+            right: at.0 + (r.x * k).round() as i32 + (r.w * k).round() as i32,
+            bottom: at.1 + (r.y * k).round() as i32 + (r.h * k).round() as i32,
+        };
+        let open = b.goal.is_some();
+        // On the whole screen (it costs nothing: only the shapes are kept).
+        let on_stage = |x: i32, y: i32| ((x - self.mon.left) as f32, (y - self.mon.top) as f32);
+        let (sx, sy) = on_stage(px.left, px.top);
+        if open {
+            let (w, h) = (px.right - px.left, px.bottom - px.top);
+            b.gfx.resize(w, h)?;
+            b.origin = (r.x, r.y);
+            b.gfx.theme = theme;
+            b.gfx.begin(k);
+            let mut hits = Vec::new();
+            let mouse = (self.mouse.0 - r.x, self.mouse.1 - r.y);
+            let whole = Rect::new(0.0, 0.0, r.w, r.h);
+            {
+                let mut ui = Ui { g: &mut b.gfx, hits: &mut hits, module: 0, mouse, t };
+                // The shape catches clicks (they don't fall through).
+                ui.hit(whole, 0);
+                self.thumb_slots.clear();
+                if sub {
+                    if let Some((app, _)) = self.sub_app.clone() {
+                        items::draw_windows(self, &mut ui, &app, whole, items::SUB_IDS);
+                    }
+                } else if let Some(p) = self.popup {
+                    items::draw_pop(self, &mut ui, p, whole);
+                }
+            }
+            b.slots = std::mem::take(&mut self.thumb_slots);
+            if b.gfx.end() {
+                let pic = b.gfx.pixels();
+                if let Some(s) = b.stage.as_mut() {
+                    s.paint(w as u32, h as u32, &pic, (sx, sy))?;
+                }
+            }
+            for mut h in hits {
+                h.rect = Rect::new(h.rect.x + r.x, h.rect.y + r.y, h.rect.w, h.rect.h);
+                self.hits.push(h);
+            }
+            if b.caught != Some(px) {
+                b.caught = Some(px);
+                comp::catch_mouse(b.hwnd, px, &[(Rect::new(0.0, 0.0, w as f32, h as f32), POP_RAD * k)]);
+            }
+        }
+        let look = comp::Look {
+            radius: (POP_RAD * k).round(),
+            fill: theme.bg,
+            glass: theme.glass,
+            light: self.glass_light,
+            bare: false,
+            shadow: true,
+            line: 0,
+            scale: k,
+        };
+        let goal = comp::Goal {
+            key: 0,
+            x: sx,
+            w: (px.right - px.left) as f32,
+            h: (px.bottom - px.top) as f32,
+            base: if up { sy + (px.bottom - px.top) as f32 } else { sy },
+            up,
+            from: ((g.from_w * k).round(), 0.0),
+            closing: !open,
+        };
+        let still = self.reduce_motion();
+        let (mon, above) = (self.mon, b.hwnd);
+        unsafe {
+            let _ = ShowWindow(b.hwnd, if open { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            if !b.visible {
+                let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        let first = !b.visible;
+        b.visible = true;
+        if let Some(s) = b.stage.as_mut() {
+            if first {
+                s.place(mon, above);
+            }
+            s.go(look, &[goal], &bubble::SPRINGS, still)?;
+            s.show(true);
+        }
+        Ok(())
+    }
+
+    /// Live previews go in once their pop-up has grown.
+    pub fn follow(&mut self) {
+        if !self.live() || crate::demo() {
+            return;
+        }
+        for sub in [false, true] {
+            let taken = if sub { self.sub_b.take() } else { self.pop_b.take() };
+            let Some(mut b) = taken else { continue };
+            if !b.slots.is_empty() || !b.thumbs.is_empty() {
+                let alpha = b.content_alpha();
+                if alpha > 0.9 {
+                    let slots = std::mem::take(&mut b.slots);
+                    self.sync_thumbs(&mut b, &slots, alpha);
+                    b.slots = slots;
+                } else {
+                    b.clear_thumbs();
+                }
+            }
+            if sub {
+                self.sub_b = Some(b);
+            } else {
+                self.pop_b = Some(b);
+            }
+        }
+    }
+
+    /// Is it bright behind the bar (dark text on light glass)? The glass
+    /// itself is live and needs no picture: only a look, when something past
+    /// the bar changed, every two seconds at most.
+    pub fn look_behind(&mut self, theme: &Theme) {
+        let now = Instant::now();
+        if !theme.glass || self.shown() < 0.5 || now < self.next_probe {
+            return;
+        }
+        self.next_probe = now + Duration::from_secs(2);
+        let strip = self.strip();
+        let p = glass::probe(&[self.past(strip)]);
+        if p == self.probe {
+            return;
+        }
+        self.probe = p;
+        let Some(hwnd) = self.free.stage.as_ref().map(|s| s.hwnd) else { return };
+        let Some((_, _, _, lum)) = glass::capture_behind(hwnd, strip) else { return };
+        let light = if lum > 0.62 { true } else if lum < 0.5 { false } else { self.glass_light };
+        if light != self.glass_light {
+            self.glass_light = light;
+            self.dirty = true;
+            sample_faces(self);
+            if self.is_main() {
+                crate::want_faces(light, self.scale);
+            }
+        }
+    }
+
+    /// How long until painting's memory can go (ms), if there's any.
+    pub fn trim_in(&self) -> Option<u32> {
+        let at = self.free.painted.filter(|_| self.live() && !self.inside && self.popup.is_none())?;
+        Some(TRIM_MS.saturating_sub(at.elapsed().as_millis()) as u32)
+    }
+
+    pub fn trim_drawing(&mut self) {
+        if self.trim_in() != Some(0) {
+            return;
+        }
+        self.free.painted = None;
+        self.new_gfx(1, 1);
+        if let Some(s) = self.free.stage.as_ref() {
+            s.trim();
+        }
+    }
+}
+
+// ------------------------------------------------------------ trying it out
+
+/// `--beside`: the real bar next to Windows' own taskbar, for checking the
+/// styles. Windows' taskbar isn't touched, no strip of the screen or tray
+/// icon is taken, no key is registered and the notch isn't told anything.
+/// Only with a data folder of its own (NOOKLY_DATA_DIR). With it:
+/// `--sample <dir>` the made-up apps and the faces from a docs render in
+/// that folder, `--plain` drawn without the compositor, `--open <what>` a pop-up open (app0, group, tray...), `--secs <n>` ends by itself.
+pub fn beside_args(args: &[String]) -> bool {
+    if std::env::var("NOOKLY_DATA_DIR").map_or(true, |d| d.trim().is_empty()) {
+        return false;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    crate::BESIDE.store(true, Relaxed);
+    comp::PLAIN.store(args.iter().any(|a| a == "--plain"), Relaxed);
+    if let Some(d) = arg(args, "--sample") {
+        crate::SAMPLE.store(true, Relaxed);
+        let _ = FACES.set(d.into());
+    }
+    true
+}
+
+static FACES: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static OPEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Pop-ups opened by the flag stay open, wherever the mouse is.
+pub fn held() -> bool {
+    OPEN.get().is_some()
+}
+
+fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+pub fn beside_start(args: &[String]) {
+    if !crate::beside() {
+        return;
+    }
+    if let Some(s) = arg(args, "--secs").and_then(|s| s.parse::<u64>().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(s));
+            crate::post_bar(WM_CLOSE);
+        });
+    }
+    if let Some(o) = arg(args, "--open") {
+        let _ = OPEN.set(o.to_string());
+        unsafe {
+            SetTimer(None, 0, 1200, Some(open_one));
+        }
+    }
+}
+
+/// The pop-up asked for, over its tile. (`swap`: from one to another and
+/// back all the time, to measure it moving.)
+unsafe extern "system" fn open_one(_: HWND, _: u32, id: usize, _: u32) {
+    let what = OPEN.get().map_or("", String::as_str);
+    if what != "swap" && what != "hide" {
+        unsafe {
+            let _ = KillTimer(None, id);
+        }
+    }
+    crate::with_bar(|b| {
+        let x = |b: &Bar, id: u32| b.hits.iter().find(|h| h.id == id).map_or(b.w / 2.0, |h| h.rect.cx());
+        let p = match what {
+            w if w.starts_with("app") => {
+                let k = w[3..].parse::<usize>().unwrap_or(0);
+                Pop::App(k, x(b, items::APP + k as u32))
+            }
+            "more" => Pop::Overflow(x(b, items::OVERFLOW)),
+            "group" | "sub" => Pop::Group(0, x(b, items::GROUP)),
+            "tray" => Pop::Tray(x(b, items::TRAY)),
+            "menu" => {
+                let at = x(b, items::APP);
+                return crate::menu::open(b, Some(items::APP), at);
+            }
+            "widget" => {
+                let Some(k) = b.placed.iter().position(|p| p.id == "weather") else { return };
+                Pop::Widget(k, x(b, items::WIDGET + k as u32))
+            }
+            "swap" => {
+                let k = if matches!(b.popup, Some(Pop::App(0, _))) { 4 } else { 0 };
+                Pop::App(k, x(b, items::APP + k as u32))
+            }
+            "hide" => {
+                b.fullscreen = !b.fullscreen;
+                b.dirty = true;
+                return;
+            }
+            _ => return,
+        };
+        b.set_pop(Some(p));
+        if what == "sub" {
+            if let Some(a) = (0..4).filter_map(|k| items::grid_app(b, items::POP_MEMBER + k)).find(|a| !a.windows.is_empty()) {
+                let c = b.pop_content().map_or(0.0, |r| r.cx());
+                b.open_sub(a, c);
+            }
+        }
+    });
+}
+
+/// The bar's apps when trying it out.
+pub fn try_out(b: &mut Bar) {
+    if crate::sample() {
+        crate::render::demo_apps(b);
+    } else {
+        let st = b.settings.clone();
+        b.apps.scan(&st);
+    }
+}
+
+/// The faces the docs render drew, for the made-up bar.
+pub fn sample_faces(b: &mut Bar) {
+    if let Some(dir) = FACES.get() {
+        let theme = b.theme();
+        b.faces.list = crate::render::faces(dir, &format!("{}{}", theme.key, if theme.glass && b.glass_light { "_light" } else { "" }));
+        b.faces.forget_bitmaps();
+        b.feed = std::fs::read_to_string(dir.join("bar_feed.txt")).map(|s| nookly_core::feed::decode(&s)).unwrap_or_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Fit;
+    use items::{Item, Plan};
+
+    fn plan(strip: bool) -> (Plan, Vec<Zone>) {
+        // Start, Search | apps | a widget | the clock, the bell; 6 inside.
+        let slots = vec![(Item::Start, 6.0, 38.0), (Item::Search, 48.0, 38.0), (Item::Apps, 106.0, 200.0), (Item::Widget(0), 326.0, 100.0), (Item::Clock, 446.0, 66.0), (Item::Notifs, 516.0, 38.0)];
+        let zones = vec![Zone::Left, Zone::Left, Zone::Mid, Zone::Mid, Zone::Right, Zone::Right];
+        let in_strip = zones.iter().map(|z| *z == Zone::Mid).collect();
+        (Plan { slots, fit: Fit { shown: 4, overflow: false }, width: 560.0, strip: strip.then_some((106.0, 320.0, 700.0)), in_strip, isles: Vec::new() }, zones)
+    }
+
+    fn shape(style: Style) -> Shape {
+        Shape { style, height: 48.0, radius: 24.0, gap: 8.0, opacity: 1.0, top: false }
+    }
+
+    #[test]
+    fn islands_hold_things_of_a_kind() {
+        let (mut p, z) = plan(false);
+        arrange(&mut p, &z, 6.0, shape(Style::Islands), 1000.0, 1.0, false, true);
+        assert_eq!(p.isles.len(), 4);
+        // Centred, apart by the gap, and each thing inside its island.
+        assert_eq!((p.isles[0].1, p.isles[3].1 + p.isles[3].2), (220.0, 780.0));
+        assert!(p.isles.windows(2).all(|w| (w[1].1 - (w[0].1 + w[0].2) - ISLE_GAP).abs() < 0.01), "{:?}", p.isles);
+        for (s, i) in p.slots.iter().zip([0, 0, 1, 2, 3, 3]) {
+            assert!(s.1 >= p.isles[i].1 && s.1 + s.2 <= p.isles[i].1 + p.isles[i].2);
+        }
+    }
+
+    #[test]
+    fn what_scrolls_is_one_island() {
+        let (mut p, z) = plan(true);
+        arrange(&mut p, &z, 6.0, shape(Style::Islands), 1000.0, 1.25, true, true);
+        assert_eq!(p.isles.len(), 3);
+        let s = p.strip.unwrap();
+        assert!(p.isles[1].1 <= s.0 && p.isles[1].1 + p.isles[1].2 >= s.0 + s.1);
+        // On whole pixels.
+        assert!(p.isles.iter().all(|i| ((i.1 * 1.25).round() - i.1 * 1.25).abs() < 0.01 && ((i.2 * 1.25).round() - i.2 * 1.25).abs() < 0.01));
+    }
+
+    #[test]
+    fn classic_has_the_right_end_on_the_right() {
+        let (mut p, z) = plan(false);
+        arrange(&mut p, &z, 8.0, shape(Style::Classic), 1200.0, 1.0, false, true);
+        assert_eq!(p.isles, [(0, 0.0, 1200.0)]);
+        let bell = p.slots[5];
+        assert!((1200.0 - (bell.1 + bell.2)).abs() < 24.0, "{bell:?}");
+        // The rest in the middle of the screen.
+        assert!((p.slots[0].1 + p.slots[3].1 + p.slots[3].2 - 1200.0).abs() < 4.0);
+        // No room for that: beside it, never under it.
+        let (mut p, z) = plan(false);
+        arrange(&mut p, &z, 8.0, shape(Style::Bare), 640.0, 1.0, false, true);
+        assert!(p.slots[3].1 + p.slots[3].2 < p.slots[4].1 && p.slots[0].1 >= 0.0);
+    }
+
+    #[test]
+    fn halo_goes_around_not_over() {
+        let mut px = vec![0u8; 9 * 9 * 4];
+        px[(4 * 9 + 4) * 4..(4 * 9 + 4) * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
+        halo(&mut px, 9, 9, 1, hex(0x000000));
+        assert_eq!(&px[(4 * 9 + 4) * 4..(4 * 9 + 4) * 4 + 4], [255, 255, 255, 255]);
+        assert!(px[(4 * 9 + 5) * 4 + 3] > 0 && px[(4 * 9 + 5) * 4] == 0);
+        assert_eq!(px[3], 0);
+    }
+}

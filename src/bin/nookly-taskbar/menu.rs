@@ -17,7 +17,6 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::*;
 
 use crate::{Bar, Pop, apps, items, jump};
 
@@ -346,7 +345,7 @@ pub fn show_desktop() {
 /// The settings are the notch's: it does it.
 fn command(what: usize) {
     unsafe {
-        if let Ok(notch) = FindWindowW(w!("NooklyNotch"), PCWSTR::null()) {
+        if let Some(notch) = crate::notch_window() {
             let msg = RegisterWindowMessageW(COMMAND_MSG);
             // Its Settings window may come to the front.
             let mut pid = 0u32;
@@ -399,7 +398,7 @@ fn hotkey(hwnd: HWND, (id, vk): (i32, VIRTUAL_KEY), on: bool) {
 /// Take the arrows and Enter (while the mouse is on the menu or the bar: away
 /// from them they're for what you're typing in).
 pub fn take_keys(hwnd: HWND, on: bool) {
-    if crate::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::DEMO.load(std::sync::atomic::Ordering::Relaxed) || crate::beside() {
         return;
     }
     for k in KEYS {
@@ -409,7 +408,7 @@ pub fn take_keys(hwnd: HWND, on: bool) {
 
 /// Listen (or stop listening) for what closes the menu.
 pub fn listen(hwnd: HWND, on: bool) {
-    if crate::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::DEMO.load(std::sync::atomic::Ordering::Relaxed) || crate::beside() {
         return;
     }
     unsafe {

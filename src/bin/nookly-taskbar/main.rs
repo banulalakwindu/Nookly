@@ -14,6 +14,8 @@
 //!   menu.rs    right-click menus (bubbles too)
 //!   jump.rs    an app's recent files and tasks, for its menu
 //!   band.rs    progress and badges apps report
+//!   comp.rs    shapes Windows' compositor draws (the styles but Notch)
+//!   free.rs    the bar in those styles: islands, floating, classic, bare
 //!   drop.rs    files dragged onto the bar
 //!   peek.rs    showing a window while you rest on it in a pop-up
 //!   unread.rs  the number on the bell
@@ -22,7 +24,9 @@
 mod apps;
 mod band;
 mod bubble;
+mod comp;
 mod drop;
+mod free;
 mod items;
 mod jump;
 mod layout;
@@ -61,10 +65,43 @@ fn demo() -> bool {
     DEMO.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Trying it out (`--beside`, see `free.rs`): the real bar beside Windows'
+/// own taskbar, which it leaves alone; so is all else of Windows' and the
+/// notch's.
+pub static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// And with the made-up apps of the website's pictures.
+pub static SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn beside() -> bool {
+    BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn sample() -> bool {
+    SAMPLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The notch's window, to talk to (nobody when only trying the bar out).
+pub fn notch_window() -> Option<HWND> {
+    if beside() {
+        return None;
+    }
+    unsafe { FindWindowW(w!("NooklyNotch"), PCWSTR::null()).ok() }
+}
+
 /// Window class; the notch finds the bar by it.
 pub const CLASS: PCWSTR = w!("NooklyTaskbar");
 /// The bars on the other screens (the notch deals with the main one).
 pub const MORE_CLASS: PCWSTR = w!("NooklyTaskbarMore");
+
+/// The class for a bar's window (its own when only trying it out: the notch
+/// closes a taskbar it didn't start).
+fn class_of(main: bool) -> PCWSTR {
+    match (beside(), main) {
+        (true, _) => w!("NooklyTaskbarBeside"),
+        (false, true) => CLASS,
+        (false, false) => MORE_CLASS,
+    }
+}
 /// Bar height (DIPs at 100%), corner radius.
 pub const BAR_H: f32 = 48.0;
 const RAD: f32 = 16.0;
@@ -331,7 +368,15 @@ impl Faces {
         Some((b, f.dip_w))
     }
 
+    /// Another drawing surface: their bitmaps are made again on it.
+    pub fn forget_bitmaps(&mut self) {
+        self.bitmaps.clear();
+    }
+
     pub fn reload(&mut self) -> bool {
+        if sample() {
+            return false;
+        }
         // Only faces whose version changed bring their pixels.
         let known: Vec<(String, u32)> = self.list.iter().map(|f| (f.id.clone(), self.versions.get(&f.id).copied().unwrap_or(0))).collect();
         let Some(got) = nookly_core::surfaces::read_since(&|id, v| known.iter().any(|(k, kv)| k == id && *kv == v)) else { return false };
@@ -363,7 +408,7 @@ impl Faces {
 /// draws for Liquid Glass light or dark behind the bar).
 fn want_faces(glass_light: bool, scale: f32) {
     unsafe {
-        if let Ok(notch) = FindWindowW(w!("NooklyNotch"), PCWSTR::null()) {
+        if let Some(notch) = notch_window() {
             let msg = RegisterWindowMessageW(nookly_core::surfaces::WANT_MSG);
             let _ = PostMessageW(Some(notch), msg, WPARAM(glass_light as usize), LPARAM((scale * 1000.0).round() as isize));
         }
@@ -489,6 +534,10 @@ pub struct Bar {
     hover_hit: Option<u32>,
     hover_since: Instant,
     pub pop_leave: Option<Instant>,
+    /// Its style and shape (Settings > Taskbar > Style).
+    pub shape: nookly_core::barcfg::Shape,
+    /// What the styles but Notch are drawn with (see free.rs).
+    free: free::Free,
 }
 
 impl Bar {
@@ -537,7 +586,14 @@ impl Bar {
         time::SECONDS.store(false, std::sync::atomic::Ordering::Relaxed);
         self.order = if self.is_main() { items::order(&self.settings) } else { items::other_order(&self.settings) };
         self.placed = nookly_core::barcfg::placed(&self.settings);
+        self.shape = nookly_core::barcfg::shape(&self.settings);
+        self.sync_drawing();
+        free::sample_faces(self);
         if !self.is_main() || demo() {
+            return;
+        }
+        if beside() {
+            free::try_out(self);
             return;
         }
         self.apps.scan(&self.settings);
@@ -563,13 +619,13 @@ impl Bar {
         screens().into_iter().find(|s| !self.is_main() && s.1 == self.device).map_or_else(|| unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }, |s| s.0)
     }
 
-    /// Where its screen's usable area ends.
-    fn work_bottom(&self) -> i32 {
+    /// Its screen's usable area.
+    fn work_area(&self) -> RECT {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe {
             let _ = GetMonitorInfoW(self.monitor(), &mut mi);
         }
-        mi.rcWork.bottom
+        mi.rcWork
     }
 
     /// Size and place the window over its screen's bottom edge, and
@@ -582,6 +638,11 @@ impl Bar {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(hmon, &mut mi);
             self.mon = mi.rcMonitor;
+            if beside() {
+                // (Windows' taskbar has its place on the edge.)
+                self.mon.top = mi.rcWork.top;
+                self.mon.bottom = mi.rcWork.bottom;
+            }
             let (mut dx, mut dy) = (96u32, 96u32);
             let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             let scale = dx as f32 / 96.0 * size_factor(&self.settings);
@@ -603,7 +664,7 @@ impl Bar {
     /// a window of their own, so this one never changes size for them.)
     fn size_window(&mut self) {
         let pw = self.mon.right - self.mon.left;
-        let ph = (BAR_H * self.scale).ceil() as i32;
+        let ph = self.strip_px();
         self.w = pw as f32 / self.scale;
         self.h = ph as f32 / self.scale;
         if let Some(g) = self.gfx.as_mut() {
@@ -613,8 +674,10 @@ impl Bar {
         }
         unsafe {
             let z = if self.fullscreen { HWND_NOTOPMOST } else { HWND_TOPMOST };
-            let _ = SetWindowPos(self.hwnd, Some(z), self.mon.left, self.mon.bottom - ph, pw, ph, SWP_NOACTIVATE);
+            let at = self.origin();
+            let _ = SetWindowPos(self.hwnd, Some(z), at.0, at.1, pw, ph, SWP_NOACTIVATE);
         }
+        self.place_stage();
     }
 
     pub fn toggle_pop(&mut self, p: Pop) {
@@ -740,6 +803,9 @@ impl Bar {
 
     /// The widest the bar can get (the screen, less its flares and a margin).
     pub fn max_bar_w(&self) -> f32 {
+        if self.is_free() {
+            return self.w - 2.0 * free::SIDE;
+        }
         self.w - 2.0 * (BAR_H / 4.0 + 8.0)
     }
 
@@ -771,6 +837,9 @@ impl Bar {
     /// never past the bar's ends (the bar stretches to hold it); wide
     /// enough to hold the windows bubble grown out of it.
     fn aim_pop(&mut self, p: Pop) {
+        if self.is_free() {
+            return self.aim_pop_free(p);
+        }
         let (w, h) = items::pop_size(self, p);
         // Whole pixels tall: its top is a crisp edge for a bubble on it.
         let h = (h * self.scale).round() / self.scale;
@@ -782,7 +851,7 @@ impl Bar {
         let bar_w = self.rest_w().max(w + 2.0 * HOLD).min(self.max_bar_w());
         let (x0, x1) = self.bar_span(bar_w);
         let cx = ax.clamp(x0 + HOLD + w / 2.0, (x1 - HOLD - w / 2.0).max(x0 + HOLD + w / 2.0));
-        let g = bubble::Goal { cx, w, h, base: self.content().y, from_w: items::TILE };
+        let g = bubble::Goal { cx, w, h, base: self.content().y, from_w: items::TILE, float: None };
         self.make_pop();
         if let Some(b) = self.pop_b.as_mut() {
             if b.goal != Some(g) {
@@ -797,7 +866,7 @@ impl Bar {
             let t = Instant::now();
             // (Kept half a minute from now, also if it never opens.)
             self.pop_since = t;
-            self.pop_b = bubble::Bubble::new();
+            self.pop_b = bubble::Bubble::new(self.is_free());
             if let Some(b) = &self.pop_b {
                 drop::register(b.hwnd);
             }
@@ -813,13 +882,13 @@ impl Bar {
         let (w, h) = items::windows_size(self, &app);
         let w = w.min(self.max_bar_w() - 4.0 * HOLD);
         if self.sub_b.is_none() {
-            self.sub_b = bubble::Bubble::new();
+            self.sub_b = bubble::Bubble::new(self.is_free());
             if let Some(b) = &self.sub_b {
                 drop::register(b.hwnd);
             }
         }
         if let Some(b) = self.sub_b.as_mut() {
-            b.open(bubble::Goal { cx: cell_x, w, h, base: 0.0, from_w: 60.0 });
+            b.open(bubble::Goal { cx: cell_x, w, h, base: 0.0, from_w: 60.0, float: None });
         }
         self.sub_app = Some((app, cell_x));
         self.sub_leave = None;
@@ -834,6 +903,9 @@ impl Bar {
     fn aim_sub(&mut self) {
         let Some(main) = self.pop_b.as_ref().and_then(|b| b.goal) else { return };
         let Some(cell_x) = self.sub_app.as_ref().map(|s| s.1) else { return };
+        if self.is_free() {
+            return self.aim_sub_free(main, cell_x);
+        }
         if let Some(b) = self.sub_b.as_mut() {
             if let Some(mut g) = b.goal {
                 let (x0, x1) = (main.cx - main.w / 2.0, main.cx + main.w / 2.0);
@@ -847,6 +919,7 @@ impl Bar {
     }
 
     fn close_sub(&mut self) {
+        self.dirty |= self.is_free();
         if let Some(b) = self.sub_b.as_mut() {
             b.close();
             b.clear_thumbs();
@@ -857,11 +930,14 @@ impl Bar {
     }
 
     fn appbar_data(&self) -> APPBARDATA {
-        APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, uCallbackMessage: WM_APPBAR, uEdge: ABE_BOTTOM, ..Default::default() }
+        APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, uCallbackMessage: WM_APPBAR, uEdge: if self.shape.top { ABE_TOP } else { ABE_BOTTOM }, ..Default::default() }
     }
 
     /// Fixed mode reserves the bar's strip of the screen; auto-hide doesn't.
     fn sync_appbar(&mut self) {
+        if beside() {
+            return;
+        }
         let want = !self.autohide();
         unsafe {
             let mut d = self.appbar_data();
@@ -876,17 +952,22 @@ impl Bar {
                 return;
             }
             if self.appbar {
-                let hpx = (BAR_H * self.scale).round() as i32;
-                d.rc = RECT { left: self.mon.left, top: self.mon.bottom - hpx, right: self.mon.right, bottom: self.mon.bottom };
+                let hpx = self.reserve_px();
+                let top = if self.shape.top { self.mon.top } else { self.mon.bottom - hpx };
+                d.rc = RECT { left: self.mon.left, top, right: self.mon.right, bottom: top + hpx };
                 let r = tray::step_aside(|| SHAppBarMessage(ABM_QUERYPOS, &mut d));
                 dbg_log(&format!("appbar query: {r} {:?} (set {:?})", d.rc, self.appbar_rc));
-                d.rc.top = d.rc.bottom - hpx;
+                if self.shape.top {
+                    d.rc.bottom = d.rc.top + hpx;
+                } else {
+                    d.rc.top = d.rc.bottom - hpx;
+                }
                 // Setting it again makes Windows tell every app bar (us
                 // included) and re-lay windows out: only when it changed.
                 if d.rc != self.appbar_rc {
                     self.appbar_rc = d.rc;
                     let r = tray::step_aside(|| SHAppBarMessage(ABM_SETPOS, &mut d));
-                    dbg_log(&format!("appbar set: {r} {:?}, area {}", d.rc, self.work_bottom()));
+                    dbg_log(&format!("appbar set: {r} {:?}, area {:?}", d.rc, self.work_area()));
                 }
             }
         }
@@ -899,7 +980,8 @@ impl Bar {
             return;
         }
         self.strip_at = Instant::now();
-        if self.work_bottom() <= self.appbar_rc.top {
+        let (area, rc) = (self.work_area(), self.appbar_rc);
+        if if self.shape.top { area.top >= rc.bottom } else { area.bottom <= rc.top } {
             self.strip_tries = 0;
         } else if self.strip_tries < 5 {
             self.strip_tries += 1;
@@ -921,6 +1003,9 @@ impl Bar {
 
     /// Is a full-screen app (game, video, slideshow) in front on our screen?
     fn check_fullscreen(&mut self) {
+        if beside() {
+            return;
+        }
         let was = self.fullscreen;
         self.fullscreen = unsafe {
             let fg = GetForegroundWindow();
@@ -951,13 +1036,13 @@ impl Bar {
                 let z = if self.fullscreen { HWND_NOTOPMOST } else { HWND_TOPMOST };
                 let _ = SetWindowPos(self.hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
+            self.place_stage();
         }
     }
 
     /// Lay out the bar for this frame.
     fn make_plan(&mut self) {
-        let ear = BAR_H / 4.0;
-        let max_w = self.w - 2.0 * (ear + 8.0);
+        let max_w = self.max_bar_w();
         let mut g = self.gfx.take().expect("gfx");
         let p = items::plan(self, &mut g, max_w);
         self.gfx = Some(g);
@@ -972,13 +1057,12 @@ impl Bar {
 
     /// How far out the bar is (0 hidden in the edge .. 1 out).
     pub fn shown(&self) -> f32 {
-        (self.depth.pos / BAR_H).clamp(0.0, 1.0)
+        (self.depth.pos / self.shape.height).clamp(0.0, 1.0)
     }
 
     /// The width the content asks for.
     pub fn content_w(&self) -> f32 {
-        let ear = BAR_H / 4.0;
-        self.plan.as_ref().map_or(120.0, |p| p.width).min(self.w - 2.0 * (ear + 8.0))
+        self.plan.as_ref().map_or(120.0, |p| p.width).min(self.max_bar_w())
     }
 
     /// Advance the springs and hover timers. Returns true while anything
@@ -1035,6 +1119,9 @@ impl Bar {
         if let Some(p) = self.popup {
             self.aim_pop(p);
             self.aim_sub();
+        }
+        if self.is_free() {
+            return self.step_free(dt, out);
         }
         let (want_w, want_d) = if out { (self.bar_target_w(), BAR_H) } else { (full * 0.55, 0.0) };
         let reduce = self.reduce_motion();
@@ -1106,10 +1193,13 @@ impl Bar {
             self.key_begin();
         }
         // (Typing in a widget's view: it stays, wherever the mouse is.)
-        let held = self.tray_hold.is_some() || self.keys.is_some() || self.typing();
+        let held = self.tray_hold.is_some() || self.keys.is_some() || self.typing() || free::held();
         let in_menu = matches!(self.popup, Some(Pop::Menu(_)));
         if in_menu {
             self.set_menu_keys(self.inside || in_pop);
+        }
+        if free::held() {
+            return false;
         }
         if self.hover_opens() && !in_menu && !held && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
             let target = match id {
@@ -1243,6 +1333,9 @@ impl Bar {
 
     /// The body (without flares) in window DIPs.
     pub fn body(&self) -> Rect {
+        if self.is_free() {
+            return self.free_body();
+        }
         // Liquid squash and stretch: growing fast one way, it gives a
         // little the other way (at most 6%), as the notch does.
         let k = |v: f32| if self.reduce_motion() { 0.0 } else { (v * 0.00004).clamp(-0.06, 0.06) };
@@ -1257,7 +1350,7 @@ impl Bar {
     /// it): its body on the screen, or nothing while it's slid away.
     fn tell_shape(&self, body: Rect) {
         let mut win = RECT::default();
-        let seen = self.depth.pos >= BAR_H * 0.5 && unsafe { GetWindowRect(self.hwnd, &mut win) }.is_ok();
+        let seen = self.shown() >= 0.5 && body.w > 0.0 && unsafe { GetWindowRect(self.hwnd, &mut win) }.is_ok();
         let r = seen.then(|| RECT {
             left: win.left + (body.x * self.scale).round() as i32,
             top: win.top + (body.y * self.scale).round() as i32,
@@ -1270,6 +1363,9 @@ impl Bar {
     /// Where the content sits: the full-size bar, centred on the body (so
     /// it stays still while the shape wobbles around it).
     pub fn content(&self) -> Rect {
+        if self.is_free() {
+            return Rect::new(0.0, self.bar_y(), self.w, self.shape.height);
+        }
         let body = self.body();
         let w = self.content_w();
         let x = if self.align_left() { body.x } else { body.cx() - w / 2.0 };
@@ -1287,13 +1383,12 @@ impl Bar {
             return;
         }
         let now = Instant::now();
-        let hpx = (BAR_H * self.scale).round() as i32;
-        let strip = RECT { left: self.mon.left, top: self.mon.bottom - hpx, right: self.mon.right, bottom: self.mon.bottom };
+        let strip = self.strip();
         let generation = self.g().generation;
         let mut grab = self.backdrop.is_none() || self.backdrop_gen != generation || now >= self.next_grab;
         if now >= self.next_probe {
             self.next_probe = now + std::time::Duration::from_millis(500);
-            let above = RECT { top: strip.top - 6, bottom: strip.top - 2, ..strip };
+            let above = self.past(strip);
             let p = glass::probe(&[above]);
             if p != self.probe {
                 self.probe = p;
@@ -1330,6 +1425,9 @@ impl Bar {
     /// new picture means a new frame.
     fn tick_glass(&mut self) {
         let theme = self.theme();
+        if self.live() {
+            return self.look_behind(&theme);
+        }
         self.update_glass(&theme);
     }
 
@@ -1338,6 +1436,9 @@ impl Bar {
         self.drawn_away = (self.depth.pos < 0.5).then_some(self.fullscreen);
         self.drawn_minute = time::Now::get().min;
         let theme = self.theme();
+        if self.is_free() {
+            return self.render_free(theme);
+        }
         let mut g = self.gfx.take().expect("gfx");
         g.theme = theme;
         g.begin(self.scale);
@@ -1401,6 +1502,9 @@ impl Bar {
     /// its shape, then its content fading in as it grows. Its hits join the
     /// bar's, in the bar's coordinates.
     fn render_bubble(&mut self, sub: bool, theme: Theme, t: f64) {
+        if self.live() {
+            return self.render_bubble_live(sub, theme, t);
+        }
         let taken = if sub { self.sub_b.take() } else { self.pop_b.take() };
         let Some(mut b) = taken else { return };
         if !b.active() || self.depth.pos < 0.5 {
@@ -1414,7 +1518,7 @@ impl Bar {
             }
             return;
         }
-        let bar_origin = (self.mon.left, self.mon.bottom - (BAR_H * self.scale).ceil() as i32);
+        let bar_origin = self.origin();
         let (sx, sy) = b.place(self.scale, bar_origin);
         // Liquid Glass: what's behind it (taken once it's shown in place).
         if theme.glass && b.visible && b.backdrop.as_ref().is_none_or(|x| x.2 != b.gfx.generation) {
@@ -1473,7 +1577,8 @@ impl Bar {
         b.gfx.end_and_present(b.hwnd, sx, sy);
         // Live previews only once it's grown (DWM draws them unclipped).
         if alpha > 0.9 && !demo() {
-            self.sync_thumbs(&mut b, alpha);
+            let slots = std::mem::take(&mut self.thumb_slots);
+            self.sync_thumbs(&mut b, &slots, alpha);
         } else {
             self.thumb_slots.clear();
             b.clear_thumbs();
@@ -1500,9 +1605,8 @@ impl Bar {
 
     /// Live previews: DWM draws each window's picture into its slot in the
     /// bubble (kept to the window's shape, fading in with it).
-    fn sync_thumbs(&mut self, win: &mut bubble::Bubble, alpha: f32) {
+    fn sync_thumbs(&self, win: &mut bubble::Bubble, slots: &[(HWND, Rect)], alpha: f32) {
         use windows::Win32::Graphics::Dwm::*;
-        let slots = std::mem::take(&mut self.thumb_slots);
         win.thumbs.retain(|(h, t)| {
             let keep = slots.iter().any(|(s, _)| s == h);
             if !keep {
@@ -1512,7 +1616,7 @@ impl Bar {
             }
             keep
         });
-        for (h, r) in &slots {
+        for (h, r) in slots {
             crumb(format!("preview of window {:?}", h.0));
             let t = match win.thumbs.iter().find(|(s, _)| s == h) {
                 Some((_, t)) => *t,
@@ -1558,8 +1662,8 @@ impl Bar {
 
     /// A point of the bar (DIPs) on the screen (pixels).
     pub fn to_screen(&self, x: f32, y: f32) -> (i32, i32) {
-        let ph = self.gfx.as_ref().map_or((BAR_H * self.scale).ceil() as i32, |g| g.ph);
-        (self.mon.left + (x * self.scale) as i32, self.mon.bottom - ph + (y * self.scale) as i32)
+        let at = self.origin();
+        (at.0 + (x * self.scale) as i32, at.1 + (y * self.scale) as i32)
     }
 
     /// Where the open pop-up's content is (bar coordinates).
@@ -1579,7 +1683,7 @@ impl Bar {
         }
         let (lx, ly) = (((x - r.x) * 4.0) as i16 as u16 as isize, ((y - r.y) * 4.0) as i16 as u16 as isize);
         unsafe {
-            if let Ok(notch) = FindWindowW(w!("NooklyNotch"), PCWSTR::null()) {
+            if let Some(notch) = notch_window() {
                 let msg = RegisterWindowMessageW(nookly_core::surfaces::INPUT_MSG);
                 // A click may be into a text field: the notch takes the keys.
                 if what == nookly_core::surfaces::INPUT_UP {
@@ -1594,7 +1698,7 @@ impl Bar {
     }
 
     fn on_pop_move(&mut self, hwnd: HWND, x: f32, y: f32) {
-        self.dirty = true;
+        self.dirty |= !self.live() || self.sees_move((x, y));
         self.mouse = (x, y);
         if !self.forward(nookly_core::surfaces::INPUT_MOVE, x, y, 0) {
             self.forward(nookly_core::surfaces::INPUT_LEAVE, x, y, 0);
@@ -1664,11 +1768,14 @@ impl Bar {
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<u32> {
+        // Between a floating bar and the screen's edge: what's beside it (the
+        // edge is easy to reach, and hard to hit exactly).
+        let y = if self.is_free() && (0.0..self.h).contains(&y) { self.bar_y() + self.shape.height / 2.0 } else { y };
         self.hits.iter().rev().find(|h| h.rect.contains(x, y)).map(|h| h.id)
     }
 
     fn on_move(&mut self, x: f32, y: f32) {
-        self.dirty = true;
+        self.dirty |= !self.live() || self.sees_move((x, y));
         self.mouse = (x, y);
         if !self.inside {
             self.inside = true;
@@ -1689,8 +1796,8 @@ impl Bar {
                 return;
             }
             if WindowFromPoint(p) == self.hwnd {
-                let ph = self.gfx.as_ref().map_or(0, |g| g.ph);
-                let (x, y) = ((p.x - self.mon.left) as f32 / self.scale, (p.y - (self.mon.bottom - ph)) as f32 / self.scale);
+                let at = self.origin();
+                let (x, y) = ((p.x - at.0) as f32 / self.scale, (p.y - at.1) as f32 / self.scale);
                 self.inside = false;
                 self.on_move(x, y);
             } else if self.inside {
@@ -1702,6 +1809,9 @@ impl Bar {
     }
 
     fn on_leave(&mut self) {
+        if free::held() {
+            return;
+        }
         self.dirty = true;
         // Still over us (the window just changed size)?
         unsafe {
@@ -2033,7 +2143,7 @@ impl Bar {
         let pop = self.popup.is_some() && !matches!(self.popup, Some(Pop::Menu(_)));
         let mut v: Vec<(u32, Rect)> = Vec::new();
         for h in &self.hits {
-            let ours = if pop { h.rect.y + h.rect.h / 2.0 < 0.0 } else { h.rect.y + h.rect.h / 2.0 >= 0.0 };
+            let ours = pop != (0.0..self.h).contains(&(h.rect.y + h.rect.h / 2.0));
             if ours && h.id != 0 && h.id != items::DESKTOP && h.id < menu::ID && !v.iter().any(|x| x.0 == h.id) {
                 v.push((h.id, h.rect));
             }
@@ -2189,8 +2299,8 @@ impl Bar {
             self.left_at = Some(Instant::now());
             return false;
         };
-        let top = self.mon.bottom - (BAR_H * self.scale).ceil() as i32;
-        let (x, y) = ((sx - self.mon.left) as f32 / self.scale, (sy - top) as f32 / self.scale);
+        let at = self.origin();
+        let (x, y) = ((sx - at.0) as f32 / self.scale, (sy - at.1) as f32 / self.scale);
         self.mouse = (x, y);
         self.inside = over;
         self.left_at = if over { None } else { Some(Instant::now()) };
@@ -2297,8 +2407,11 @@ impl Bar {
     fn idle_wait(&self) -> u32 {
         let now = time::Now::get();
         let mut ms = (60 - now.sec as u32) * 1000;
-        if self.gfx.as_ref().is_some_and(|g| g.theme.glass) && self.shown() > 0.5 {
+        if self.gfx.as_ref().is_some_and(|g| g.theme.glass) && self.shown() > 0.5 && !self.live() {
             ms = ms.min(500);
+        }
+        if let Some(left) = self.trim_in() {
+            ms = ms.min(left);
         }
         if self.tray_hold.is_some() {
             ms = ms.min(120);
@@ -2473,6 +2586,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     let me = bar_of(hwnd);
     if msg == tc && tc != 0 {
         // Explorer restarted: its taskbar is back. Hide it again, re-reserve.
+        if beside() {
+            return LRESULT(0);
+        }
         shell::hide_windows_taskbar();
         hook_explorer();
         on_bar(me, |b| {
@@ -2655,7 +2771,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_KEEP_HIDDEN => {
             // (Not while its hidden icons are clicked through it.)
-            if !theirs::clicking() {
+            if !theirs::clicking() && !beside() {
                 shell::keep_hidden();
             }
             LRESULT(0)
@@ -2676,7 +2792,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_ENDSESSION => {
             if wp.0 != 0 && me == Some(0) && !shell::starts_with_windows() {
                 each_bar(|b| b.remove_appbar());
-                shell::restore_windows_taskbar();
+                put_back();
             }
             LRESULT(0)
         }
@@ -2689,12 +2805,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
+/// Windows' own taskbar as it was (unless it was never touched).
+fn put_back() {
+    if !beside() {
+        shell::restore_windows_taskbar();
+    }
+}
+
 /// Leave cleanly: give the screen strip back and put the Windows taskbar back.
 fn quit() {
     crumb("quit: appbar");
     peek::stop();
     each_bar(|b| b.remove_appbar());
-    shell::restore_windows_taskbar();
+    put_back();
     unsafe {
         PostQuitMessage(0);
     }
@@ -2891,7 +3014,7 @@ fn tell_shown() {
     each_bar(|b| now = (now.0 || b.out_seen.0, now.1 | b.out_seen.1));
     if TOLD_OUT.replace(now) != now {
         unsafe {
-            if let Ok(notch) = FindWindowW(w!("NooklyNotch"), PCWSTR::null()) {
+            if let Some(notch) = notch_window() {
                 let msg = RegisterWindowMessageW(nookly_core::surfaces::SHOWN_MSG);
                 let _ = PostMessageW(Some(notch), msg, WPARAM(now.0 as usize), LPARAM(now.1 as isize));
             }
@@ -2906,7 +3029,7 @@ impl Bar {
             let hinst = GetModuleHandleW(None)?;
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                if device.is_empty() { CLASS } else { MORE_CLASS },
+                class_of(device.is_empty()),
                 w!("Nookly Taskbar"),
                 WS_POPUP,
                 0,
@@ -2991,9 +3114,16 @@ impl Bar {
                 hover_hit: None,
                 hover_since: now,
                 pop_leave: None,
+                shape: nookly_core::barcfg::shape(&Settings::load()),
+                free: free::Free::default(),
             })
         }
     }
+}
+
+/// For the windows that only show something.
+extern "system" fn plain_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
 /// The windows' classes.
@@ -3004,13 +3134,14 @@ fn register_classes() -> Result<()> {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
-            lpszClassName: CLASS,
+            lpszClassName: class_of(true),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
         RegisterClassExW(&wc);
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: bubble::CLASS, ..wc });
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: MORE_CLASS, ..wc });
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: class_of(false), ..wc });
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: comp::CLASS, lpfnWndProc: Some(plain_proc), ..wc });
         Ok(())
     }
 }
@@ -3022,27 +3153,35 @@ fn create() -> Result<()> {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
-            lpszClassName: CLASS,
+            lpszClassName: class_of(true),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
         RegisterClassExW(&wc);
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: bubble::CLASS, ..wc });
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: MORE_CLASS, ..wc });
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: class_of(false), ..wc });
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: comp::CLASS, lpfnWndProc: Some(plain_proc), ..wc });
         let mut bar = Bar::new("")?;
         let hwnd = bar.hwnd;
         BAR_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
         SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), std::sync::atomic::Ordering::Relaxed);
         let _ = RegisterShellHookWindow(hwnd);
         bar.load_settings();
-        shell::hide_windows_taskbar();
+        if !beside() {
+            shell::hide_windows_taskbar();
+        }
         bar.place();
         bar.check_fullscreen();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         BARS.with(|b| b.borrow_mut().push(bar));
         drop::register(hwnd);
         SCREENS_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
-        hook_explorer();
+        if sample() {
+            return Ok(());
+        }
+        if !beside() {
+            hook_explorer();
+        }
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_window), 0, 0, flags);
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_window), 0, 0, flags);
@@ -3070,7 +3209,7 @@ fn run_loop() {
             }
         }
         if SCREENS_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            if !theirs::clicking() {
+            if !theirs::clicking() && !beside() {
                 shell::keep_hidden();
             }
             sync_screens();
@@ -3119,9 +3258,11 @@ fn run_loop() {
                 b.dirty = false;
                 b.drawn_minute = time::Now::get().min;
             }
-            if m || b.dirty || (b.shown() > 0.5 && band::busy()) {
-                crumb("render");                b.render();
+            if b.dirty || (m && !b.live()) || (b.shown() > 0.5 && band::busy()) {
+                crumb("render");
+                b.render();
             }
+            b.follow();
             crumb("idle");
             moving |= m;
         });
@@ -3143,6 +3284,7 @@ fn run_loop() {
                     b.check_fullscreen();
                     b.check_strip();
                     b.free_pops();
+                    b.trim_drawing();
                     if b.inside || b.popup.is_some() || b.shell_open || b.down.is_some() {
                         b.verify_mouse();
                     }
@@ -3151,7 +3293,8 @@ fn run_loop() {
                     if b.autohide() && !b.inside {
                         let mut p = POINT::default();
                         let _ = GetCursorPos(&mut p);
-                        if p.y >= b.mon.bottom - 2 && p.y <= b.mon.bottom && p.x >= b.mon.left && p.x < b.mon.right {
+                        let edge = if b.shape.top { p.y >= b.mon.top && p.y < b.mon.top + 2 } else { p.y >= b.mon.bottom - 2 && p.y <= b.mon.bottom };
+                        if edge && p.x >= b.mon.left && p.x < b.mon.right {
                             b.left_at = Some(Instant::now());
                         }
                     }
@@ -3223,7 +3366,11 @@ fn main() {
             let _ = std::fs::write(args.get(i + 1).cloned().unwrap_or_else(|| "tray.txt".into()), out);
             return;
         }
-        let mutex = CreateMutexW(None, true, w!("Local\\Nookly.Taskbar"));
+        // `--beside`: try it out beside Windows' taskbar (free.rs).
+        if args.iter().any(|a| a == "--beside") && !free::beside_args(&args) {
+            return;
+        }
+        let mutex = CreateMutexW(None, true, if beside() { w!("Local\\Nookly.Taskbar.Beside") } else { w!("Local\\Nookly.Taskbar") });
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -3234,7 +3381,7 @@ fn main() {
         windows::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(on_crash));
         std::panic::set_hook(Box::new(|info| {
             peek::stop();
-            shell::restore_windows_taskbar();
+            put_back();
             // What went wrong, for the next fix (taskbar_crash.txt).
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
@@ -3250,7 +3397,7 @@ fn main() {
         // match it, after an update).
         nookly_core::store::write("taskbar_version.txt", env!("CARGO_PKG_VERSION"));
         if let Err(e) = create() {
-            shell::restore_windows_taskbar();
+            put_back();
             let msg = HSTRING::from(format!("Nookly Taskbar failed to start:\n{e}"));
             MessageBoxW(None, &msg, w!("Nookly"), MB_ICONERROR);
             return;
@@ -3259,11 +3406,12 @@ fn main() {
             b.faces.reload();
             want_faces(b.glass_light, b.scale);
         });
+        free::beside_start(&args);
         run_loop();
         crumb("exit: appbar");
         each_bar(|b| b.remove_appbar());
         crumb("exit: restore");
-        shell::restore_windows_taskbar();
+        put_back();
         crumb("exit: mutex");
         drop(mutex);
         // End here, everything put back: Windows' own unloading of the shell
