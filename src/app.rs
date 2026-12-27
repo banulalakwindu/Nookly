@@ -750,6 +750,7 @@ impl App {
             };
             app.place();
             sound::set(app.settings.sound);
+            crate::wallpaper::check(&app.settings);
             let seen = app.settings.extra.get("tour_version").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
             if app.settings.onboarded && seen < TOUR_VERSION && visible {
                 // Updated, and the tour has news: show it once more.
@@ -1334,7 +1335,7 @@ impl App {
                 Src::Value(w) => format!("{w:?}"),
                 Src::Empty => "empty".to_string(),
             };
-            keys.push((p.face(), format!("{k}|{scale}|{}|{}", theme.key, self.surf_light)));
+            keys.push((p.face(), format!("{k}|{scale}|{}|{:?}|{:?}|{}", theme.key, theme.bg, theme.text, self.surf_light)));
             jobs.push((p, src));
         }
         if keys == self.surf_keys && self.surf.is_some() {
@@ -1781,9 +1782,12 @@ impl App {
     fn edge(&self) -> Edge {
         if self.dock_x.is_some() {
             Edge::Bottom
-        } else if self.settings.edge == Edge::Bottom && self.bar_wanted() {
+        } else if self.settings.edge == Edge::Bottom && self.bar_wanted() && !crate::barcfg::shape(&self.settings).top {
             // The Nookly taskbar has the bottom edge.
             Edge::Top
+        } else if self.settings.edge == Edge::Top && self.bar_wanted() && crate::barcfg::shape(&self.settings).top {
+            // Or the top one.
+            Edge::Bottom
         } else {
             self.settings.edge
         }
@@ -4780,6 +4784,11 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_APP_WAKE => {
+                if crate::wallpaper::take(&mut self.settings) {
+                    self.settings.save();
+                    self.bar_notify();
+                    self.sw_render();
+                }
                 // They can come in a burst (the volume being dragged): a tick
                 // now, and one after it for all the rest.
                 let t = self.t();
@@ -4908,6 +4917,9 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                if msg == WM_SETTINGCHANGE && wp.0 as u32 == SPI_SETDESKWALLPAPER.0 {
+                    crate::wallpaper::check(&self.settings);
+                }
                 self.place();
                 self.request_frame();
                 None

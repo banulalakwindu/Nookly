@@ -33,6 +33,7 @@ mod share;
 mod taskbar;
 mod tray;
 mod uninstall;
+mod wallpaper;
 
 use windows::core::*;
 use windows::Win32::Foundation::*;

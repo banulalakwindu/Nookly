@@ -242,6 +242,13 @@ pub fn pick_theme(st: &crate::store::Settings, key: &str, glass_light: bool) -> 
             t.key = "custom_bar";
             t
         }
+        // From the wallpaper (the taskbar's; see wallpaper.rs).
+        "wallpaper" => {
+            let bg = st.extra.get("bar_wall").and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0x1E1F24);
+            let mut t = custom_theme(bg, 0xF5F5F7);
+            (t.key, t.name) = ("wallpaper", "Wallpaper");
+            t
+        }
         k => THEMES.iter().find(|t| t.key == k).copied().unwrap_or(THEMES[0]),
     }
 }
