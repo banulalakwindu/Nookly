@@ -17,6 +17,7 @@
 //!   comp.rs    shapes Windows' compositor draws (the styles but Notch)
 //!   free.rs    the bar in those styles: islands, floating, classic, bare
 //!   drop.rs    files dragged onto the bar
+//!   ptr.rs     where the mouse is
 //!   peek.rs    showing a window while you rest on it in a pop-up
 //!   unread.rs  the number on the bell
 //!   layout.rs  fitting the bar to the screen (pure, tested)
@@ -33,6 +34,7 @@ mod jump;
 mod layout;
 mod menu;
 mod peek;
+mod ptr;
 mod render;
 mod theirs;
 mod tray;
@@ -475,7 +477,8 @@ pub struct Bar {
     pub h: f32,
     pub hits: Vec<Hit>,
     pub mouse: (f32, f32),
-    inside: bool,
+    /// The mouse is on it.
+    over: ptr::Over,
     pub down: Option<u32>,
     /// Body width and how far it's shown (0 hidden .. 1 shown).
     /// Body width and depth (DIPs: 0 hidden in the edge .. BAR_H out), on
@@ -576,7 +579,7 @@ impl Bar {
             return true;
         }
         let asking = !self.apps.attention.is_empty() && self.attention_at.is_some_and(|t| t.elapsed().as_secs_f32() < ATTENTION_BEATS);
-        asking || self.keys.is_some() || self.tray_hold.is_some() || self.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
+        asking || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
     }
 
     fn load_settings(&mut self) {
@@ -751,7 +754,7 @@ impl Bar {
     pub fn set_pop(&mut self, p: Option<Pop>) {
         self.dirty = true;
         if p != self.popup {
-            dbg_log(&format!("pop {:?} -> {p:?}: inside {} in_pop {:?} mouse {:?} shown {:.2}", self.popup, self.inside, self.pop_b.as_ref().map(|b| b.inside), self.mouse, self.shown()));
+            dbg_log(&format!("pop {:?} -> {p:?}: inside {} in_pop {:?} mouse {:?} shown {:.2}", self.popup, self.over.inside, self.pop_b.as_ref().map(|b| b.over.inside), self.mouse, self.shown()));
         }
         if p != self.popup {
             self.pop_since = Instant::now();
@@ -1183,10 +1186,11 @@ impl Bar {
         if demo() {
             return false;
         }
-        let in_pop = self.pop_b.as_ref().is_some_and(|b| b.inside);
-        let in_sub = self.sub_b.as_ref().is_some_and(|b| b.inside);
-        let id = if self.inside || in_pop || in_sub { self.hit_at(self.mouse.0, self.mouse.1) } else { None };
+        let in_pop = self.pop_b.as_ref().is_some_and(|b| b.over.inside);
+        let in_sub = self.sub_b.as_ref().is_some_and(|b| b.over.inside);
+        let id = if self.over.inside || in_pop || in_sub { self.hit_at(self.mouse.0, self.mouse.1) } else { None };
         if id != self.hover_hit {
+            dbg_log(&format!("hover {:?} -> {id:?} at {:?}, inside {}", self.hover_hit, self.mouse, self.over.inside));
             self.hover_hit = id;
             self.hover_since = Instant::now();
         }
@@ -1202,7 +1206,7 @@ impl Bar {
         let held = self.tray_hold.is_some() || self.keys.is_some() || self.typing() || free::held();
         let in_menu = matches!(self.popup, Some(Pop::Menu(_)));
         if in_menu {
-            self.set_menu_keys(self.inside || in_pop);
+            self.set_menu_keys(self.over.inside || in_pop);
         }
         if free::held() {
             return false;
@@ -1243,7 +1247,7 @@ impl Bar {
         // grown out of it) nor its tile.
         if let Some(p) = self.popup {
             let near = |b: &Option<bubble::Bubble>| b.as_ref().is_some_and(|b| b.active() && b.shape().inset(-6.0).contains(self.mouse.0, self.mouse.1));
-            let on_pop = in_pop || in_sub || (self.inside && (near(&self.pop_b) || near(&self.sub_b)));
+            let on_pop = in_pop || in_sub || (self.over.inside && (near(&self.pop_b) || near(&self.sub_b)));
             let on_tile = match (p, id) {
                 (Pop::App(i, _), Some(h)) => h == items::APP + i as u32,
                 (Pop::Overflow(_), Some(h)) => h == items::OVERFLOW,
@@ -1251,7 +1255,7 @@ impl Bar {
                 (Pop::Widget(k, _), Some(h)) => h == items::WIDGET + k as u32,
                 (Pop::Tray(_), Some(h)) => h == items::TRAY,
                 // A menu: anywhere on the bar.
-                (Pop::Menu(_), _) => self.inside,
+                (Pop::Menu(_), _) => self.over.inside,
                 _ => false,
             };
             if on_pop || on_tile || held || self.drag.is_some() {
@@ -1710,27 +1714,30 @@ impl Bar {
             self.forward(nookly_core::surfaces::INPUT_LEAVE, x, y, 0);
         }
         for b in [self.pop_b.as_mut(), self.sub_b.as_mut()].into_iter().flatten() {
-            if b.hwnd == hwnd && !b.inside {
-                b.inside = true;
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: b.hwnd, dwHoverTime: 0 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut tme);
-                }
+            if b.hwnd == hwnd && b.over.moved() {
+                ptr::track(b.hwnd);
             }
         }
     }
 
     fn on_pop_leave(&mut self, hwnd: HWND) {
         self.dirty = true;
+        // Still on it (it was off it for a moment)?
+        if ptr::on(hwnd) {
+            for b in [self.pop_b.as_mut(), self.sub_b.as_mut()].into_iter().flatten().filter(|b| b.hwnd == hwnd) {
+                b.over.left(true);
+            }
+            return;
+        }
         self.forward(nookly_core::surfaces::INPUT_LEAVE, 0.0, 0.0, 0);
         let mut any = false;
         for b in [self.pop_b.as_mut(), self.sub_b.as_mut()].into_iter().flatten() {
             if b.hwnd == hwnd {
-                b.inside = false;
+                b.over.left(false);
             }
-            any |= b.inside;
+            any |= b.over.inside;
         }
-        if !self.inside && !any {
+        if !self.over.inside && !any {
             self.mouse = (-1e4, -1e4);
         }
     }
@@ -1783,34 +1790,11 @@ impl Bar {
     fn on_move(&mut self, x: f32, y: f32) {
         self.dirty |= !self.live() || self.sees_move((x, y));
         self.mouse = (x, y);
-        if !self.inside {
-            self.inside = true;
+        if !self.over.inside {
             self.left_at = None;
-            let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
-            unsafe {
-                let _ = TrackMouseEvent(&mut tme);
-            }
         }
-    }
-
-    /// Where the cursor really is: resizing the window (a pop-up opening
-    /// or closing) makes Windows say the mouse left even when it didn't.
-    fn sync_mouse(&mut self) {
-        unsafe {
-            let mut p = POINT::default();
-            if GetCursorPos(&mut p).is_err() {
-                return;
-            }
-            if WindowFromPoint(p) == self.hwnd {
-                let at = self.origin();
-                let (x, y) = ((p.x - at.0) as f32 / self.scale, (p.y - at.1) as f32 / self.scale);
-                self.inside = false;
-                self.on_move(x, y);
-            } else if self.inside {
-                self.inside = false;
-                self.mouse = (-1e4, -1e4);
-                self.left_at = Some(Instant::now());
-            }
+        if self.over.moved() {
+            ptr::track(self.hwnd);
         }
     }
 
@@ -1819,16 +1803,16 @@ impl Bar {
             return;
         }
         self.dirty = true;
-        // Still over us (the window just changed size)?
-        unsafe {
-            let mut p = POINT::default();
-            if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd {
-                self.sync_mouse();
-                return;
-            }
+        // Still on us: it went from one island to the next, and is there
+        // already (see ptr::Over).
+        if let Some(p) = ptr::at().filter(|_| ptr::on(self.hwnd)) {
+            let at = self.origin();
+            self.mouse = ((p.x - at.0) as f32 / self.scale, (p.y - at.1) as f32 / self.scale);
+            self.over.left(true);
+            return;
         }
-        self.inside = false;
-        if ![self.pop_b.as_ref(), self.sub_b.as_ref()].into_iter().flatten().any(|b| b.inside) {
+        self.over.left(false);
+        if ![self.pop_b.as_ref(), self.sub_b.as_ref()].into_iter().flatten().any(|b| b.over.inside) {
             self.mouse = (-1e4, -1e4);
         }
         self.left_at = Some(Instant::now());
@@ -1971,8 +1955,7 @@ impl Bar {
             return;
         }
         unsafe {
-            let mut p = POINT::default();
-            if GetCursorPos(&mut p).is_ok() {
+            if let Some(p) = ptr::at() {
                 let under = WindowFromPoint(p);
                 if under != self.hwnd && !self.is_pop(under) {
                     self.set_pop(None);
@@ -2300,7 +2283,7 @@ impl Bar {
         self.dirty = true;
         let Some((sx, sy)) = at else {
             self.file_over = None;
-            self.inside = false;
+            self.over.left(false);
             self.mouse = (-1e4, -1e4);
             self.left_at = Some(Instant::now());
             return false;
@@ -2308,7 +2291,7 @@ impl Bar {
         let at = self.origin();
         let (x, y) = ((sx - at.0) as f32 / self.scale, (sy - at.1) as f32 / self.scale);
         self.mouse = (x, y);
-        self.inside = over;
+        self.over.inside = over;
         self.left_at = if over { None } else { Some(Instant::now()) };
         let hit = self.hit_at(x, y);
         match (hit, self.file_over) {
@@ -2396,7 +2379,7 @@ impl Bar {
     fn at_rest(&self) -> bool {
         self.resting
             && !self.dirty
-            && !self.inside
+            && !self.over.inside
             && self.popup.is_none()
             && self.drag.is_none()
             && self.down.is_none()
@@ -2423,7 +2406,7 @@ impl Bar {
         if self.popup.is_none() && [&self.pop_b, &self.sub_b].into_iter().flatten().any(|b| !b.active() && !b.visible) {
             ms = ms.min(30_010u32.saturating_sub(self.pop_since.elapsed().as_millis() as u32));
         }
-        if self.inside || self.down.is_some() || self.shell_open {
+        if self.over.inside || self.down.is_some() || self.shell_open {
             ms = ms.min(1000);
         }
         if let Some(left) = self.trim_in() {
@@ -2442,8 +2425,7 @@ impl Bar {
         // Auto-hide: watch for the cursor at the screen's bottom edge.
         // (Only while it moves: once still, Windows says when it does again.)
         if self.autohide() && (self.left_at.is_some() || self.shown() < 0.5) {
-            let mut p = POINT::default();
-            let _ = unsafe { GetCursorPos(&mut p) };
+            let p = ptr::at().unwrap_or_default();
             if (p.x, p.y) != self.edge_ptr.0 {
                 self.edge_ptr = ((p.x, p.y), Instant::now());
             }
@@ -2493,10 +2475,7 @@ impl Bar {
     /// is Start (or Search) still in front?
     fn verify_mouse(&mut self) {
         unsafe {
-            let mut p = POINT::default();
-            if GetCursorPos(&mut p).is_err() {
-                return;
-            }
+            let Some(p) = ptr::at() else { return };
             // Dragging: the bar has the mouse, wherever it is.
             if self.drag.is_some() {
                 return;
@@ -2505,14 +2484,14 @@ impl Bar {
             let bubbles: Vec<HWND> = [self.pop_b.as_ref(), self.sub_b.as_ref()].into_iter().flatten().map(|b| b.hwnd).collect();
             if under != self.hwnd && !bubbles.contains(&under) {
                 let mut changed = false;
-                if self.inside {
-                    self.inside = false;
+                if self.over.inside {
+                    self.over.left(false);
                     self.left_at = Some(Instant::now());
                     changed = true;
                 }
                 for b in [self.pop_b.as_mut(), self.sub_b.as_mut()].into_iter().flatten() {
-                    if b.inside {
-                        b.inside = false;
+                    if b.over.inside {
+                        b.over.left(false);
                         changed = true;
                     }
                 }
@@ -3157,7 +3136,7 @@ impl Bar {
                 h: 100.0,
                 hits: Vec::new(),
                 mouse: (-1e4, -1e4),
-                inside: false,
+                over: ptr::Over::default(),
                 down: None,
                 width: Spring::default(),
                 depth: Spring::default(),
@@ -3291,6 +3270,8 @@ fn run_loop() {
                 DispatchMessageW(&msg);
             }
         }
+        #[cfg(feature = "selftest")]
+        ptr::walk::deliver();
         if SCREENS_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
             if !theirs::clicking() && !beside() {
                 shell::keep_hidden();
@@ -3378,14 +3359,13 @@ fn run_loop() {
                     b.check_strip();
                     b.free_pops();
                     b.trim_drawing();
-                    if b.inside || b.popup.is_some() || b.shell_open || b.down.is_some() {
+                    if b.over.inside || b.popup.is_some() || b.shell_open || b.down.is_some() {
                         b.verify_mouse();
                     }
                     // Auto-hide: notice the cursor at the screen's bottom
                     // edge even where no sliver catches it.
-                    if b.autohide() && !b.inside {
-                        let mut p = POINT::default();
-                        let _ = GetCursorPos(&mut p);
+                    if b.autohide() && !b.over.inside {
+                        let p = ptr::at().unwrap_or_default();
                         let edge = if b.shape.top { p.y >= b.mon.top && p.y < b.mon.top + 2 } else { p.y >= b.mon.bottom - 2 && p.y <= b.mon.bottom };
                         if edge && p.x >= b.mon.left && p.x < b.mon.right {
                             b.left_at = Some(Instant::now());

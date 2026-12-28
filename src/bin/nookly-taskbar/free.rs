@@ -536,6 +536,7 @@ impl Bar {
         };
         let now = Some((strip, parts));
         if now != self.free.caught {
+            crate::dbg_log(&format!("catches {:?} (out {out}, depth {:.1})", now.as_ref().map(|n| n.1.iter().map(|p| (p.0.x, p.0.w)).collect::<Vec<_>>()), self.depth.pos));
             if let Some((r, p)) = &now {
                 comp::catch_mouse(self.hwnd, *r, p);
             }
@@ -755,7 +756,7 @@ impl Bar {
 
     /// How long until painting's memory can go (ms), if there's any.
     pub fn trim_in(&self) -> Option<u32> {
-        let at = self.free.painted.filter(|_| self.live() && !self.inside && self.popup.is_none())?;
+        let at = self.free.painted.filter(|_| self.live() && !self.over.inside && self.popup.is_none())?;
         Some(TRIM_MS.saturating_sub(at.elapsed().as_millis()) as u32)
     }
 
@@ -818,6 +819,16 @@ pub fn beside_start(args: &[String]) {
             std::thread::sleep(Duration::from_secs(s));
             crate::post_bar(WM_CLOSE);
         });
+    }
+    // `--walk`: a pretend mouse (ptr.rs).
+    #[cfg(feature = "selftest")]
+    use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(feature = "selftest")]
+    if let Some(p) = arg(args, "--walk") {
+        if let Some(ms) = arg(args, "--late").and_then(|v| v.parse().ok()) {
+            crate::ptr::walk::LATE.store(ms, Relaxed);
+        }
+        crate::ptr::walk::start(p);
     }
     if let Some(o) = arg(args, "--open") {
         let _ = OPEN.set(o.to_string());

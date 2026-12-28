@@ -56,7 +56,7 @@ pub struct Bubble {
     pub origin: (f32, f32),
     pub visible: bool,
     /// The mouse is over this bubble's window.
-    pub inside: bool,
+    pub over: crate::ptr::Over,
     /// Live previews in it: (source window, DWM thumbnail).
     pub thumbs: Vec<(HWND, isize)>,
     w: Spring,
@@ -102,7 +102,7 @@ impl Bubble {
                 gfx,
                 origin: (0.0, 0.0),
                 visible: false,
-                inside: false,
+                over: Default::default(),
                 thumbs: Vec::new(),
                 w: Spring::default(),
                 h: Spring::default(),
@@ -177,7 +177,7 @@ impl Bubble {
 
     pub fn hide(&mut self) {
         self.clear_thumbs();
-        self.inside = false;
+        self.over = Default::default();
         self.backdrop = None;
         self.caught = None;
         self.slots.clear();
