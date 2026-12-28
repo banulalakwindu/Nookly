@@ -1037,6 +1037,15 @@ pub fn selftest() -> String {
                 out += &a.sw_snap("settings: taskbar, sections changed");
                 let asked = a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n + 1;
                 let reset = asked && a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n && !a.settings.extra.contains_key("bar_sections");
+                a.sw_render();
+                // By hand: Start (row 1) below Search, then the second
+                // section's start (row 3) up before both.
+                let name = |a: &App, k: usize| crate::barcfg::layout(&a.settings)[k].clone();
+                let start = name(a, 0);
+                let by_hand = a.sw_drag_row(1, 2) && name(a, 1) == start;
+                a.sw_render();
+                let breaks = a.sw_drag_row(3, 1) && name(a, 0).sec == 1 && sections(&a.settings).secs.len() == n;
+                out += &format!("{} Taskbar > Sections: rows and section starts drag with the mouse\n", if by_hand && breaks { "OK  " } else { "FAIL" });
                 let moved = moved && more && own && spread && reset;
                 crate::barcfg::set_shown(&mut a.settings, "clock", false);
                 let hid = !crate::barcfg::order(&a.settings).iter().any(|x| x.0 == "clock" && x.1);

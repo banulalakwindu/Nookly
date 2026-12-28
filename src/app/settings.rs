@@ -729,6 +729,20 @@ impl App {
         )
     }
 
+    /// Self-test: drag row `from` of the Sections list onto row `to` with the
+    /// mouse's own messages; what's drawn halfway, too.
+    pub(super) fn sw_drag_row(&mut self, from: usize, to: usize) -> bool {
+        let Some(sw) = &self.swin else { return false };
+        let (hwnd, k) = (sw.hwnd, sw.scale);
+        let Some(g) = sw.hits.iter().find(|h| h.id == S_BAR_GRIP + from as u32).map(|h| h.rect) else { return false };
+        let Some(t) = sw.list_slots.iter().position(|s| *s == to).map(|i| sw.list_cells[i]) else { return false };
+        let at = |y: f32| LPARAM((((g.cx() * k) as i32 & 0xFFFF) | (((y * k) as i32) << 16)) as isize);
+        for (m, y) in [(WM_LBUTTONDOWN, g.cy()), (WM_MOUSEMOVE, g.cy() + 8.0), (WM_MOUSEMOVE, t.cy()), (WM_LBUTTONUP, t.cy())] {
+            let _ = self.settings_msg(hwnd, m, WPARAM(0), at(y));
+        }
+        true
+    }
+
     /// Self-test: click control `id` on whichever section has it.
     pub(super) fn sw_click_id(&mut self, id: u32) -> bool {
         if self.swin.is_none() {
