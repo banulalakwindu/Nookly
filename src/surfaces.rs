@@ -69,6 +69,12 @@ pub const COMMAND_MSG: PCWSTR = w!("Nookly.BarCommand");
 pub const COMMAND_SETTINGS: usize = 1;
 /// Switch auto-hide.
 pub const COMMAND_AUTOHIDE: usize = 2;
+/// Open Settings on Taskbar > Sections.
+pub const COMMAND_SECTIONS: usize = 3;
+/// A new section from the thing at place lParam in barcfg::layout on.
+pub const COMMAND_BREAK: usize = 4;
+/// Section lParam joins the one before it.
+pub const COMMAND_JOIN: usize = 5;
 
 /// Notch -> taskbar: use it from the keyboard (its shortcut was pressed).
 pub const KEYS_MSG: PCWSTR = w!("Nookly.BarKeys");

@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use nookly_core::barcfg::{Shape, Style, Zone};
+use nookly_core::barcfg::Style;
 use nookly_core::gfx::*;
 use nookly_core::ui::{Hit, Ui};
 use nookly_core::glass;
@@ -62,54 +62,16 @@ pub struct Free {
     painted: Option<Instant>,
 }
 
-/// Put what `plan` laid out in a row where this style has it on the bar
-/// (`w` wide), and work out the shapes under it. `zones`: each thing's.
-/// Whole pixels (`k` to a DIP), so nothing is soft at rest.
-pub fn arrange(p: &mut items::Plan, zones: &[Zone], pad: f32, shape: Shape, w: f32, k: f32, left: bool, corner: bool) {
+/// The shapes under what `plan` laid out: an island for each section, one
+/// bar from `x0` on, or along the whole edge (`w` wide). Whole pixels (`k`
+/// to a DIP), so nothing is soft at rest.
+pub fn shapes(p: &items::Plan, x0: f32, around: f32, style: Style, w: f32, k: f32) -> Vec<(u32, f32, f32)> {
     let snap = |v: f32| (v * k).round() / k;
-    // The right end on the right (Classic and Bare), when it all fits.
-    let apart = matches!(shape.style, Style::Classic | Style::Bare) && p.strip.is_none();
-    let right = (0..p.slots.len()).find(|&i| apart && zones[i] == Zone::Right).unwrap_or(p.slots.len());
-    let main_w = if right == p.slots.len() { p.width } else if right == 0 { 0.0 } else { p.slots[right - 1].1 + p.slots[right - 1].2 + pad };
-    let edge = if shape.style == Style::Classic && corner { 8.0 } else { SIDE };
-    let right_x = if right < p.slots.len() { w - edge - (p.width - p.slots[right].1 + pad) } else { w };
-    let x0 = if left { SIDE } else { ((w - main_w) / 2.0).min(right_x - ISLE_GAP - main_w).max(SIDE.min((w - main_w) / 2.0)) };
-    let (x0, right_x) = (snap(x0), snap(right_x));
-    let by = if right < p.slots.len() { right_x + pad - p.slots[right].1 } else { 0.0 };
-    for (i, s) in p.slots.iter_mut().enumerate() {
-        s.1 += if i < right { x0 } else { by };
-    }
-    if let Some(s) = p.strip.as_mut() {
-        s.0 += x0;
-    }
-    p.isles = match shape.style {
+    match style {
         Style::Classic => vec![(0, 0.0, w)],
-        _ if !shape.split() => vec![(0, x0, snap(p.width))],
-        _ => {
-            // What scrolls together is one island.
-            let strip = p.strip;
-            let scrolls = |i: usize| strip.is_some() && p.in_strip.get(i).copied().unwrap_or(false);
-            let kind = |i: usize| if scrolls(i) { 4 } else { items::kind(p.slots[i].0, zones[i]) };
-            let mut v: Vec<(u32, f32, f32)> = Vec::new();
-            for i in 0..p.slots.len() {
-                let (a, b) = match strip.filter(|_| scrolls(i)) {
-                    Some((x, view, _)) => (x, x + view),
-                    None => (p.slots[i].1, p.slots[i].1 + p.slots[i].2),
-                };
-                let (a, b) = (snap(a - pad), snap(b + pad));
-                let joins = i > 0 && kind(i) == kind(i - 1) && zones[i] == zones[i - 1];
-                match v.last_mut().filter(|_| joins) {
-                    Some(l) => l.2 = b - l.1,
-                    None => {
-                        // (The key: its kind, and which of that kind it is.)
-                        let n = v.iter().filter(|x| x.0 / 16 == kind(i)).count() as u32;
-                        v.push((kind(i) * 16 + n, a, b - a));
-                    }
-                }
-            }
-            v
-        }
-    };
+        Style::Islands | Style::Bare => p.secs.iter().map(|s| (s.id as u32, snap(s.x - around), snap(s.view + 2.0 * around))).collect(),
+        _ => vec![(0, snap(x0), snap(p.width))],
+    }
 }
 
 /// A shape of these styles drawn by this program (not the compositor).
@@ -310,7 +272,7 @@ impl Bar {
 
     /// Does the mouse moving here change anything that's drawn?
     pub fn sees_move(&self, to: (f32, f32)) -> bool {
-        self.drag.is_some() || self.plan.as_ref().is_some_and(|p| p.strip.is_some()) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
+        self.drag.is_some() || self.scrolls_at(to.0) != self.scrolls_at(self.mouse.0) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
     }
 
     pub fn step_free(&mut self, dt: f32, out: bool) -> bool {
@@ -910,57 +872,19 @@ pub fn sample_faces(b: &mut Bar) {
 mod tests {
     use super::*;
     use crate::layout::Fit;
-    use items::{Item, Plan};
-
-    fn plan(strip: bool) -> (Plan, Vec<Zone>) {
-        // Start, Search | apps | a widget | the clock, the bell; 6 inside.
-        let slots = vec![(Item::Start, 6.0, 38.0), (Item::Search, 48.0, 38.0), (Item::Apps, 106.0, 200.0), (Item::Widget(0), 326.0, 100.0), (Item::Clock, 446.0, 66.0), (Item::Notifs, 516.0, 38.0)];
-        let zones = vec![Zone::Left, Zone::Left, Zone::Mid, Zone::Mid, Zone::Right, Zone::Right];
-        let in_strip = zones.iter().map(|z| *z == Zone::Mid).collect();
-        (Plan { slots, fit: Fit { shown: 4, overflow: false }, width: 560.0, strip: strip.then_some((106.0, 320.0, 700.0)), in_strip, isles: Vec::new() }, zones)
-    }
-
-    fn shape(style: Style) -> Shape {
-        Shape { style, height: 48.0, radius: 24.0, gap: 8.0, opacity: 1.0, top: false }
-    }
+    use items::{Plan, Sec};
 
     #[test]
-    fn islands_hold_things_of_a_kind() {
-        let (mut p, z) = plan(false);
-        arrange(&mut p, &z, 6.0, shape(Style::Islands), 1000.0, 1.0, false, true);
-        assert_eq!(p.isles.len(), 4);
-        // Centred, apart by the gap, and each thing inside its island.
-        assert_eq!((p.isles[0].1, p.isles[3].1 + p.isles[3].2), (220.0, 780.0));
-        assert!(p.isles.windows(2).all(|w| (w[1].1 - (w[0].1 + w[0].2) - ISLE_GAP).abs() < 0.01), "{:?}", p.isles);
-        for (s, i) in p.slots.iter().zip([0, 0, 1, 2, 3, 3]) {
-            assert!(s.1 >= p.isles[i].1 && s.1 + s.2 <= p.isles[i].1 + p.isles[i].2);
-        }
-    }
-
-    #[test]
-    fn what_scrolls_is_one_island() {
-        let (mut p, z) = plan(true);
-        arrange(&mut p, &z, 6.0, shape(Style::Islands), 1000.0, 1.25, true, true);
-        assert_eq!(p.isles.len(), 3);
-        let s = p.strip.unwrap();
-        assert!(p.isles[1].1 <= s.0 && p.isles[1].1 + p.isles[1].2 >= s.0 + s.1);
-        // On whole pixels.
-        assert!(p.isles.iter().all(|i| ((i.1 * 1.25).round() - i.1 * 1.25).abs() < 0.01 && ((i.2 * 1.25).round() - i.2 * 1.25).abs() < 0.01));
-    }
-
-    #[test]
-    fn classic_has_the_right_end_on_the_right() {
-        let (mut p, z) = plan(false);
-        arrange(&mut p, &z, 8.0, shape(Style::Classic), 1200.0, 1.0, false, true);
-        assert_eq!(p.isles, [(0, 0.0, 1200.0)]);
-        let bell = p.slots[5];
-        assert!((1200.0 - (bell.1 + bell.2)).abs() < 24.0, "{bell:?}");
-        // The rest in the middle of the screen.
-        assert!((p.slots[0].1 + p.slots[3].1 + p.slots[3].2 - 1200.0).abs() < 4.0);
-        // No room for that: beside it, never under it.
-        let (mut p, z) = plan(false);
-        arrange(&mut p, &z, 8.0, shape(Style::Bare), 640.0, 1.0, false, true);
-        assert!(p.slots[3].1 + p.slots[3].2 < p.slots[4].1 && p.slots[0].1 >= 0.0);
+    fn a_shape_for_each_section_or_one() {
+        let secs = vec![Sec { id: 0, x: 106.3, view: 80.0, content: 80.0 }, Sec { id: 3, x: 206.3, view: 300.0, content: 700.0 }];
+        let p = Plan { slots: Vec::new(), of: Vec::new(), secs, fit: Fit { shown: 0, overflow: false }, width: 420.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
+        // On whole pixels, holding what the section shows, known by its place.
+        let v = shapes(&p, 100.0, 6.0, Style::Islands, 1000.0, 1.25);
+        assert_eq!(v.iter().map(|i| i.0).collect::<Vec<_>>(), [0, 3]);
+        assert!(v.iter().all(|i| ((i.1 * 1.25).round() - i.1 * 1.25).abs() < 0.01 && ((i.2 * 1.25).round() - i.2 * 1.25).abs() < 0.01));
+        assert!((v[1].1 - 200.3).abs() < 0.5 && (v[1].2 - 312.0).abs() < 0.5);
+        assert_eq!(shapes(&p, 100.0, 0.0, Style::Floating, 1000.0, 1.0), [(0, 100.0, 420.0)]);
+        assert_eq!(shapes(&p, 100.0, 0.0, Style::Classic, 1000.0, 1.0), [(0, 0.0, 1000.0)]);
     }
 
     #[test]

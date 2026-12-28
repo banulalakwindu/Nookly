@@ -2177,7 +2177,8 @@ impl App {
         }
         // Asked for every feature every second, and the layout rarely
         // changes: worked out once for each layout.
-        let layout = self.settings.extra.get("bar_layout").map_or("", String::as_str);
+        let kept = |k: &str| self.settings.extra.get(k).map(String::as_str);
+        let layout = kept("bar_sections").or(kept("bar_layout")).unwrap_or("");
         let mut c = self.bar_mods.borrow_mut();
         if c.0 != layout || layout.is_empty() || c.1.len() != self.modules.len() {
             let placed = crate::barcfg::placed(&self.settings);
@@ -5129,6 +5130,24 @@ impl App {
         if msg == unsafe { RegisterWindowMessageW(crate::surfaces::COMMAND_MSG) } {
             match wp.0 {
                 crate::surfaces::COMMAND_SETTINGS => self.open_settings_taskbar(),
+                crate::surfaces::COMMAND_SECTIONS => {
+                    self.open_settings_taskbar();
+                    if let Some(sw) = self.swin.as_mut() {
+                        sw.bar_section = settings::BAR_PARTS;
+                    }
+                    self.sw_render();
+                }
+                crate::surfaces::COMMAND_BREAK | crate::surfaces::COMMAND_JOIN => {
+                    let at = lp.0.max(0) as usize;
+                    if wp.0 == crate::surfaces::COMMAND_BREAK {
+                        crate::barcfg::add_break(&mut self.settings, at);
+                    } else {
+                        crate::barcfg::join_section(&mut self.settings, at);
+                    }
+                    self.settings.save();
+                    self.bar_notify();
+                    self.sw_render();
+                }
                 crate::surfaces::COMMAND_AUTOHIDE => {
                     let on = crate::barcfg::flag(&self.settings, "bar_autohide", false);
                     self.settings.extra.insert("bar_autohide".into(), if on { "0" } else { "1" }.into());

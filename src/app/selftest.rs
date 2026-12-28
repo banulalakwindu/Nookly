@@ -1014,20 +1014,33 @@ pub fn selftest() -> String {
             let none = a.addon_idle(BAR);
             out += &format!("{:<4} Taskbar tab: {} (the self-test never starts the taskbar)\n", if shows && flips && none { "OK" } else { "FAIL" }, if installed { "its switch and sections" } else { "Download button, the switch waits for the add-on" });
             if installed {
-                // Layout: moving and hiding items.
+                // Sections: things and breaks move, a section has its own width.
                 if let Some(sw) = a.swin.as_mut() {
-                    sw.bar_section = 1;
+                    sw.bar_section = BAR_PARTS;
                 }
                 a.sw_render();
-                use crate::barcfg::{Thing, Zone, layout};
-                let clock = crate::barcfg::ITEMS.iter().position(|x| x.0 == "clock").unwrap() as u32;
-                let at = |a: &App| layout(&a.settings).iter().position(|e| e.thing == Thing::Item("clock")).unwrap_or(0);
-                // Pinned left with its Left switch, then switched off.
-                let k = at(&a) as u32;
-                let moved = a.sw_click_id(S_LAY_ZONE + k * 3) && layout(&a.settings).iter().any(|e| e.thing == Thing::Item("clock") && e.zone == Zone::Left);
+                out += &a.sw_snap("settings: taskbar, sections");
+                use crate::barcfg::{Fit, sections};
+                let n = sections(&a.settings).secs.len();
+                // Search into the next section (row 2: a place later, twice
+                // is past the break), then one more section, narrower.
+                let moved = a.sw_click_id(S_LAY_ZONE + 2 * 3 + 1) && crate::barcfg::layout(&a.settings)[1].sec == 1;
                 a.sw_render();
-                let hid = a.sw_click_id(S_BAR_SHOW + clock) && !crate::barcfg::order(&a.settings).iter().any(|x| x.0 == "clock" && x.1);
-                for k in ["bar_layout", "bar_order", "bar_off", "bar_on"] {
+                let more = a.sw_click_id(S_SEC_ADD) && sections(&a.settings).secs.len() == n + 1;
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.list_scroll = 0.0;
+                }
+                a.sw_render();
+                let own = a.sw_click_id(S_SEC_AUTO) && a.sw_click_id(S_SEC_LESS) && a.sw_click_id(S_SEC_FIT + 1) && sections(&a.settings).secs[0] == crate::barcfg::Section { max: Some(280), fit: Fit::Shrink };
+                let spread = a.sw_click_id(S_SEC_ALIGN + 3) && crate::barcfg::align(&a.settings, crate::barcfg::Style::Notch) == crate::barcfg::Align::Spread;
+                a.sw_render();
+                out += &a.sw_snap("settings: taskbar, sections changed");
+                let asked = a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n + 1;
+                let reset = asked && a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n && !a.settings.extra.contains_key("bar_sections");
+                let moved = moved && more && own && spread && reset;
+                crate::barcfg::set_shown(&mut a.settings, "clock", false);
+                let hid = !crate::barcfg::order(&a.settings).iter().any(|x| x.0 == "clock" && x.1);
+                for k in ["bar_sections", "bar_layout", "bar_order", "bar_off", "bar_on"] {
                     a.settings.extra.remove(k);
                 }
                 if let Some(sw) = a.swin.as_mut() {
@@ -1057,7 +1070,7 @@ pub fn selftest() -> String {
                     sw.bar_section = 0;
                 }
                 out += &format!("{:<4} Taskbar > Style picks a style and shows its own options\n", if none && picked && thick && islands && classic && own && back { "OK" } else { "FAIL" });
-                out += &format!("{:<4} Taskbar > Layout moves and hides items\n", if moved && hid { "OK" } else { "FAIL" });
+                out += &format!("{:<4} Taskbar > Sections moves things and breaks, sizes a section, and resets\n", if moved && hid { "OK" } else { "FAIL" });
                 // Other screens: Start comes and goes there, not on the main one.
                 if let Some(sw) = a.swin.as_mut() {
                     sw.bar_section = BAR_OTHER;

@@ -43,6 +43,7 @@ mod unread;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use nookly_core::barcfg::{Align, MAX_SECTIONS};
 use nookly_core::gfx::*;
 use nookly_core::store::Settings;
 use nookly_core::ui::{Hit, Ui};
@@ -505,7 +506,8 @@ pub struct Bar {
     next_probe: Instant,
     next_grab: Instant,
     /// What the bar holds, in order (Settings > Taskbar > Layout).
-    pub order: Vec<(items::Item, nookly_core::barcfg::Zone)>,
+    pub order: Vec<(items::Item, usize)>,
+    pub sections: items::Sections,
     /// The widgets on the bar (barcfg::placed), read with the settings.
     pub placed: Vec<nookly_core::barcfg::Placed>,
     pub apps: apps::Apps,
@@ -513,15 +515,13 @@ pub struct Bar {
     /// Widget values from the notch (the feed).
     pub feed: Vec<nookly_core::feed::Item>,
     pub faces: Faces,
-    /// How far the apps-and-widgets strip is scrolled (DIPs), and where
-    /// it's heading (the wheel moves this; the strip glides after it).
-    pub scroll: f32,
-    scroll_to: f32,
+    /// How far each section is scrolled (DIPs; by its place), and where it's
+    /// heading (the wheel moves this; the section glides after it).
+    pub scroll: [f32; MAX_SECTIONS],
+    pub scroll_to: [f32; MAX_SECTIONS],
     /// Start, Search or the notification centre is open (the Windows key):
     /// an auto-hidden bar comes out with it, as Windows' own does.
     shell_open: bool,
-    /// The strip's window while it's drawn (things half out of it fade).
-    pub strip_clip: Option<Rect>,
     /// Something it shows changed: draw a frame (else, at rest, it draws
     /// nothing at all).
     pub dirty: bool,
@@ -555,9 +555,42 @@ impl Bar {
     pub fn autohide(&self) -> bool {
         nookly_core::barcfg::flag(&self.settings, "bar_autohide", false)
     }
-    pub fn align_left(&self) -> bool {
-        self.settings.extra.get("bar_align").is_some_and(|v| v == "left")
+    /// Where its sections go along the edge.
+    pub fn align(&self) -> Align {
+        nookly_core::barcfg::align(&self.settings, self.shape.style)
     }
+
+    /// The bar's left at width `w` (the notch style's: clear of the corners).
+    fn left_at_w(&self, w: f32) -> f32 {
+        let side = BAR_H / 4.0 + 6.0;
+        match self.align() {
+            Align::Left => side,
+            Align::Right => self.w - side - w,
+            _ => (self.w - w) / 2.0,
+        }
+    }
+
+    /// The thing at `x` on the bar, or the nearest one.
+    pub fn thing_at(&self, x: f32) -> Option<items::Item> {
+        let x = x - self.content().x;
+        let p = self.plan.as_ref()?;
+        let far = |a: f32, b: f32| (a - x).max(x - b).max(0.0);
+        let k = (0..p.secs.len()).min_by(|&a, &b| {
+            let d = |s: &items::Sec| far(s.x, s.x + s.view);
+            d(&p.secs[a]).total_cmp(&d(&p.secs[b]))
+        })?;
+        let s = p.secs[k];
+        let at = if s.room() > 0.0 { self.scroll[s.id] } else { 0.0 };
+        let near = p.slots.iter().zip(&p.of).filter(|(_, of)| **of == k).min_by(|(a, _), (b, _)| far(a.1 - at, a.1 + a.2 - at).total_cmp(&far(b.1 - at, b.1 + b.2 - at)));
+        near.map(|(s, _)| s.0)
+    }
+
+    /// The section under `x` that has more than it shows.
+    pub fn scrolls_at(&self, x: f32) -> Option<usize> {
+        let x = x - self.content().x;
+        self.plan.as_ref()?.secs.iter().find(|s| s.room() > 0.0 && s.holds(x)).map(|s| s.id)
+    }
+
     /// Pop-ups open on hover (else only on click).
     pub fn hover_opens(&self) -> bool {
         nookly_core::barcfg::flag(&self.settings, "bar_hover", true)
@@ -587,6 +620,7 @@ impl Bar {
         self.settings = Settings::load();
         time::H12.store(self.settings.clock12, std::sync::atomic::Ordering::Relaxed);
         time::SECONDS.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.sections = items::Sections::read(&self.settings);
         self.order = if self.is_main() { items::order(&self.settings) } else { items::other_order(&self.settings) };
         self.placed = nookly_core::barcfg::placed(&self.settings);
         self.shape = nookly_core::barcfg::shape(&self.settings);
@@ -833,7 +867,7 @@ impl Bar {
 
     /// The bar's left and right at width `w` (where it settles).
     fn bar_span(&self, w: f32) -> (f32, f32) {
-        let x0 = if self.align_left() { BAR_H / 4.0 + 6.0 } else { (self.w - w) / 2.0 };
+        let x0 = self.left_at_w(w);
         (x0, x0 + w)
     }
 
@@ -1076,14 +1110,9 @@ impl Bar {
 
     /// Advance the springs and hover timers. Returns true while anything
     /// still moves.
-    /// Where the strip is gliding to.
-    pub fn scroll_target(&self) -> f32 {
-        self.scroll_to
-    }
-
     fn step(&mut self) -> bool {
         let moving = self.step_inner();
-        moving || (self.scroll - self.scroll_to).abs() > 0.3
+        moving || self.scroll != self.scroll_to
     }
 
     fn step_inner(&mut self) -> bool {
@@ -1091,31 +1120,30 @@ impl Bar {
         let dt = (now - self.last_step).as_secs_f32().min(0.05);
         self.last_step = now;
         self.make_plan();
-        // The strip glides to where the wheel sent it.
-        let room = self.plan.as_ref().and_then(|p| p.strip).map_or(0.0, |(_, v, c)| (c - v).max(0.0));
-        self.scroll_to = self.scroll_to.clamp(0.0, room);
-        if (self.scroll - self.scroll_to).abs() > 0.3 {
-            self.scroll += (self.scroll_to - self.scroll) * (dt * 16.0).min(1.0);
-            self.dirty = true;
-        } else if self.scroll != self.scroll_to {
-            self.scroll = self.scroll_to;
-            self.dirty = true;
+        // Each section glides to where the wheel sent it.
+        let mut room = [0.0f32; MAX_SECTIONS];
+        for s in self.plan.as_ref().map_or(&[][..], |p| &p.secs) {
+            room[s.id] = s.room();
+        }
+        let still = self.reduce_motion();
+        for (k, room) in room.into_iter().enumerate() {
+            let (at, to) = (self.scroll[k], self.scroll_to[k].clamp(0.0, room));
+            self.scroll_to[k] = to;
+            if at != to {
+                self.scroll[k] = if still || (at - to).abs() <= 0.3 { to } else { at + (to - at) * (dt * 16.0).min(1.0) };
+                self.dirty = true;
+            }
         }
         let out = self.wanted();
         // Which widgets can be seen (a widget scrolled out of sight needn't move).
         let mut seen: u64 = 0;
         if let Some(p) = self.plan.as_ref() {
-            let view = p.strip.map(|(x0, v, _)| (x0, x0 + v));
-            for (k, &(it, x, w)) in p.slots.iter().enumerate() {
-                if let items::Item::Widget(pos) = it {
-                    let inside = p.in_strip.get(k).copied().unwrap_or(false);
-                    let shows = match view.filter(|_| inside) {
-                        Some((a, b)) => x - self.scroll + w > a && x - self.scroll < b,
-                        None => true,
-                    };
-                    if shows && pos < 64 {
-                        seen |= 1 << pos;
-                    }
+            for (&(it, x, w), of) in p.slots.iter().zip(&p.of) {
+                let items::Item::Widget(pos) = it else { continue };
+                let s = &p.secs[*of];
+                let x = x - self.scroll[s.id];
+                if (s.room() <= 0.0 || (x + w > s.x && x < s.x + s.view)) && pos < 64 {
+                    seen |= 1 << pos;
                 }
             }
         }
@@ -1351,8 +1379,7 @@ impl Bar {
         let k = |v: f32| if self.reduce_motion() { 0.0 } else { (v * 0.00004).clamp(-0.06, 0.06) };
         let w = (self.width.pos * (1.0 - k(self.depth.vel))).max(0.0);
         let d = self.depth.pos * (1.0 - k(self.width.vel));
-        let ear = BAR_H / 4.0;
-        let x = if self.align_left() { ear + 6.0 } else { (self.w - w) / 2.0 };
+        let x = self.left_at_w(w);
         Rect::new(x, self.h - d, w, d)
     }
 
@@ -1378,7 +1405,11 @@ impl Bar {
         }
         let body = self.body();
         let w = self.content_w();
-        let x = if self.align_left() { body.x } else { body.cx() - w / 2.0 };
+        let x = match self.align() {
+            Align::Left => body.x,
+            Align::Right => body.r() - w,
+            _ => body.cx() - w / 2.0,
+        };
         Rect::new(x, self.h - BAR_H, w, BAR_H)
     }
 
@@ -2162,9 +2193,12 @@ impl Bar {
         if let Some(id) = items::key_step(&rects, self.key_on(), dx, dy) {
             self.key_to(id);
         }
-        // Past what's in sight of a full strip: it scrolls along.
-        if self.popup.is_none() && self.plan.as_ref().is_some_and(|p| p.strip.is_some()) {
-            self.scroll_to += dx as f32 * 48.0;
+        // Past what's in sight of a section with more: it scrolls along.
+        if self.popup.is_none() {
+            let on = self.key_on().and_then(|id| self.hits.iter().find(|h| h.id == id)).map(|h| h.rect.cx());
+            if let Some(k) = on.and_then(|x| self.scrolls_at(x)) {
+                self.scroll_to[k] += dx as f32 * 48.0;
+            }
         }
     }
 
@@ -2747,8 +2781,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
-        // The wheel over the bar scrolls the apps-and-widgets strip (when it
-        // doesn't fit), sideways wheels too.
+        // The wheel scrolls the section under the mouse (when it has more
+        // than it shows), sideways wheels too.
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let d = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
             let d = if msg == WM_MOUSEHWHEEL { -d } else { d };
@@ -2758,8 +2792,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             on_bar(me, |b| {
-                if b.plan.as_ref().is_some_and(|p| p.strip.is_some()) {
-                    b.scroll_to -= d * 64.0;
+                if let Some(k) = b.scrolls_at(b.mouse.0).filter(|_| (0.0..b.h).contains(&b.mouse.1)) {
+                    b.scroll_to[k] -= d * 64.0;
                     b.dirty = true;
                 }
             });
@@ -3155,15 +3189,15 @@ impl Bar {
                 next_probe: now,
                 next_grab: now,
                 order: Vec::new(),
+                sections: Default::default(),
                 placed: Vec::new(),
                 apps: apps::Apps::new(),
                 icons: Icons::default(),
                 feed: nookly_core::feed::read().unwrap_or_default(),
                 faces: Faces::default(),
-                scroll: 0.0,
-                scroll_to: 0.0,
+                scroll: [0.0; MAX_SECTIONS],
+                scroll_to: [0.0; MAX_SECTIONS],
                 shell_open: false,
-                strip_clip: None,
                 dirty: true,
                 drawn_minute: 99,
                 plan_fit: layout::Fit { shown: 0, overflow: false },

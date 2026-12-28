@@ -79,7 +79,6 @@ pub(super) const S_BAR_REMOVE: u32 = 711;
 pub(super) const S_BAR_AUTOHIDE: u32 = 712;
 pub(super) const S_BAR_HOVER: u32 = 713;
 pub(super) const S_BAR_FOLLOW: u32 = 714;
-pub(super) const S_BAR_ALIGN: u32 = 715; // + 0 centre, 1 left
 pub(super) const S_BAR_SCREENS: u32 = 718;
 pub(super) const S_BAR_SIZE: u32 = 720; // + 0 smaller, 1 normal, 2 larger
 pub(super) const S_BAR_UP: u32 = 730; // + index into barcfg::ITEMS
@@ -99,9 +98,7 @@ pub(super) const S_BAR_WID_SIZE: u32 = 4000;
 pub(super) const S_BAR_WID_ADD: u32 = 4300;
 /// + index into barcfg::GROUPS (the Add widgets page's filter).
 pub(super) const S_BAR_WID_GROUP: u32 = 4400;
-/// + position: pin it left, right or not at all (each click moves on).
-pub(super) const S_BAR_WID_PIN: u32 = 4600;
-/// The grips to drag by: + place in Settings > Taskbar > Layout's list, and
+/// The grips to drag by: + row in Settings > Taskbar > Sections' list, and
 /// + place in Widgets' list.
 pub(super) const S_BAR_GRIP: u32 = 4700;
 pub(super) const S_WID_GRIP: u32 = 4800;
@@ -115,11 +112,26 @@ const BAR_MAX_TOP: usize = 60;
 pub(super) const S_BAR_OTHER: u32 = 5400;
 pub(super) const BAR_OTHER: u8 = 5;
 pub(super) const BAR_STYLE: u8 = 6;
+pub(super) const BAR_PARTS: u8 = 1;
+/// Settings > Taskbar > Sections: + where the style puts them, the line
+/// between them, one more, back to how it comes; and for a section (+ its
+/// place) narrower, wider, automatic, what more than fits does (x 2 + 0
+/// scroll, 1 shrink), and taking its break away.
+pub(super) const S_SEC_ALIGN: u32 = 5600;
+pub(super) const S_SEC_LINE: u32 = 5610;
+pub(super) const S_SEC_ADD: u32 = 5611;
+pub(super) const S_SEC_RESET: u32 = 5612;
+pub(super) const S_SEC_LESS: u32 = 5620;
+pub(super) const S_SEC_MORE: u32 = 5630;
+pub(super) const S_SEC_AUTO: u32 = 5640;
+pub(super) const S_SEC_FIT: u32 = 5650;
+pub(super) const S_SEC_JOIN: u32 = 5670;
+const RESET_NOTE: &str = "Click Reset again to put the sections back as they come (your widgets stay)";
 /// The order the sections are listed in (Style right after General).
 const BAR_LISTED: [u8; 7] = [0, BAR_STYLE, 1, 2, 3, 4, BAR_OTHER];
 pub(super) const BAR_SECTIONS: [(&str, &str, &str); 7] = [
     ("\u{E771}", "General", "How the taskbar shows and behaves"),
-    ("\u{E8FD}", "Layout", "Everything on the taskbar, in order: pin it at an end or let it scroll in the middle"),
+    ("\u{E8FD}", "Sections", "Everything on the taskbar, in order, in sections of your own"),
     ("\u{ECAA}", "Apps", "Hovering an app, how many show, and collections"),
     ("\u{E790}", "Theme", "The same as the notch, or a theme of the taskbar's own"),
     ("\u{E710}", "Add widgets", "Every widget there is: click one to put it on the taskbar, again to take it off"),
@@ -146,8 +158,7 @@ pub(super) const S_BAR_CUSTOM: u32 = 3900;
 pub(super) const S_BAR_CBG: u32 = 3910; // + index into CUSTOM_BG
 pub(super) const S_BAR_CTEXT: u32 = 3920; // + index into CUSTOM_TEXT
 pub(super) const S_BAR_CFIX: u32 = 3930;
-/// Settings > Taskbar > Layout: + place in the layout x 3 + zone (left,
-/// middle, right).
+/// Settings > Taskbar > Sections: + row x 3 + 0 a place earlier, 1 later.
 pub(super) const S_LAY_ZONE: u32 = 5000;
 pub(super) const S_SECONDS: u32 = 210;
 pub(super) const S_CUSTOM: u32 = 230;
@@ -239,17 +250,17 @@ pub struct SettingsWin {
     /// drawn (to find where it's dropped).
     order_drag: Option<usize>,
     order_cells: Vec<Rect>,
-    /// Settings > Taskbar > Layout or Widgets: the row being dragged by its
+    /// Settings > Taskbar > Sections or Widgets: the row being dragged by its
     /// grip (which list, its place), and where each row was drawn.
     list_drag: Option<(u32, usize)>,
     list_cells: Vec<Rect>,
-    /// What each of those rows is: (place to drop at, zone, a real row).
-    list_slots: Vec<(usize, crate::barcfg::Zone, bool)>,
-    /// A note under the Layout list (pinning refused) and when it was said.
+    /// Which row each of those is (barcfg::rows).
+    list_slots: Vec<usize>,
+    /// A note under the Sections list and when it was said.
     bar_note: Option<(&'static str, f64)>,
     /// Settings > Taskbar > Widgets: how far its list is scrolled, and how
     /// far it can go.
-    list_scroll: f32,
+    pub(super) list_scroll: f32,
     list_max: f32,
     /// Settings > Alerts: 0 sounds & notifications, 1 how each alert shows.
     pub alert_view: u8,
@@ -912,19 +923,12 @@ impl App {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
-                    // Dropped on the row nearest the mouse (into its zone).
+                    // Dropped on the row nearest the mouse: it takes its place.
                     let near = sw.list_cells.iter().enumerate().min_by(|a, b| (a.1.cy() - xy.1).abs().partial_cmp(&(b.1.cy() - xy.1).abs()).unwrap_or(std::cmp::Ordering::Equal)).map(|(k, _)| k);
-                    if let Some(&(at, zone, row)) = near.and_then(|j| sw.list_slots.get(j)) {
-                        let to = if row || at <= from { at } else { at - 1 };
-                        let was = crate::barcfg::layout(&self.settings).get(from).map(|e| e.zone);
-                        let no_room = zone != crate::barcfg::Zone::Mid && was == Some(crate::barcfg::Zone::Mid) && crate::barcfg::pinned_width(&self.settings, from, zone) > crate::barcfg::pin_room(bar_room(&self.settings));
-                        if no_room {
-                            sw.bar_note = Some(("No room to pin it there: unpin something, or make a widget smaller, first", crate::time::unix_now()));
-                        } else if base == S_BAR_GRIP && (to != from || was != Some(zone)) {
-                            crate::barcfg::move_entry(&mut self.settings, from, to, zone);
-                            self.settings.save();
-                            self.bar_notify();
-                        }
+                    if let Some(to) = near.and_then(|j| sw.list_slots.get(j).copied()).filter(|to| base == S_BAR_GRIP && *to != from) {
+                        crate::barcfg::move_row(&mut self.settings, from, to);
+                        self.settings.save();
+                        self.bar_notify();
                     }
                     self.sw_render();
                     return Some(LRESULT(0));
@@ -1126,7 +1130,7 @@ impl App {
         let mut list_scroll = sw.list_scroll;
         let mut list_max = 0.0f32;
         let mut list_cells: Vec<Rect> = Vec::new();
-        let mut list_slots: Vec<(usize, crate::barcfg::Zone, bool)> = Vec::new();
+        let mut list_slots: Vec<usize> = Vec::new();
         let bar_note = sw.bar_note.filter(|n| crate::time::unix_now() - n.1 < 5.0).map(|n| n.0);
         let mut order_cells = Vec::new();
         let mut tight: Tight = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed).then(Vec::new);
@@ -1853,32 +1857,43 @@ impl App {
                 let b = crate::gfx::contrast(hex(bg), hex(0x111111));
                 self.settings.extra.insert("bar_custom_text".into(), if w >= b { "FFFFFF" } else { "111111" }.into());
             }
-            i if (S_BAR_ALIGN..S_BAR_ALIGN + 2).contains(&i) => {
-                self.settings.extra.insert("bar_align".into(), if i == S_BAR_ALIGN { "center" } else { "left" }.into());
+            i if (S_SEC_ALIGN..S_SEC_ALIGN + 5).contains(&i) => crate::barcfg::set_align(&mut self.settings, crate::barcfg::Align::ALL[(i - S_SEC_ALIGN) as usize]),
+            S_SEC_LINE => {
+                let on = crate::barcfg::flag(&self.settings, "bar_divider", false);
+                self.settings.extra.insert("bar_divider".into(), if on { "0" } else { "1" }.into());
             }
+            S_SEC_ADD => {
+                let n = crate::barcfg::layout(&self.settings).len();
+                let more = crate::barcfg::add_break(&mut self.settings, n);
+                if let Some(sw) = self.swin.as_mut() {
+                    // (In sight: it's the last.)
+                    sw.list_scroll = 1e6;
+                    sw.bar_note = (!more).then(|| ("That's as many sections as there can be", crate::time::unix_now()));
+                }
+            }
+            S_SEC_RESET => {
+                let now = crate::time::unix_now();
+                let sure = self.swin.as_ref().and_then(|sw| sw.bar_note).is_some_and(|n| n.0 == RESET_NOTE && now - n.1 < 5.0);
+                if sure {
+                    crate::barcfg::reset_sections(&mut self.settings);
+                }
+                if let Some(sw) = self.swin.as_mut() {
+                    sw.bar_note = (!sure).then_some((RESET_NOTE, now));
+                }
+            }
+            i if (S_SEC_LESS..S_SEC_LESS + 8).contains(&i) => crate::barcfg::step_width(&mut self.settings, (i - S_SEC_LESS) as usize, -1),
+            i if (S_SEC_MORE..S_SEC_MORE + 8).contains(&i) => crate::barcfg::step_width(&mut self.settings, (i - S_SEC_MORE) as usize, 1),
+            i if (S_SEC_AUTO..S_SEC_AUTO + 8).contains(&i) => crate::barcfg::step_width(&mut self.settings, (i - S_SEC_AUTO) as usize, 0),
+            i if (S_SEC_FIT..S_SEC_FIT + 16).contains(&i) => {
+                use crate::barcfg::Fit;
+                let k = i - S_SEC_FIT;
+                crate::barcfg::set_fit(&mut self.settings, (k / 2) as usize, if k % 2 == 0 { Fit::Scroll } else { Fit::Shrink });
+            }
+            i if (S_SEC_JOIN..S_SEC_JOIN + 8).contains(&i) => crate::barcfg::join_section(&mut self.settings, (i - S_SEC_JOIN) as usize),
             i if (S_BAR_WID_SHOW..S_BAR_WID_SHOW + 50).contains(&i) => crate::barcfg::remove_widget(&mut self.settings, (i - S_BAR_WID_SHOW) as usize),
             i if (S_LAY_ZONE..S_LAY_ZONE + 3 * 64).contains(&i) => {
-                let (k, z) = (((i - S_LAY_ZONE) / 3) as usize, crate::barcfg::Zone::ALL[((i - S_LAY_ZONE) % 3) as usize]);
-                let was = crate::barcfg::layout(&self.settings).get(k).map(|e| e.zone);
-                if z != crate::barcfg::Zone::Mid && was == Some(crate::barcfg::Zone::Mid) && crate::barcfg::pinned_width(&self.settings, k, z) > crate::barcfg::pin_room(bar_room(&self.settings)) {
-                    if let Some(sw) = self.swin.as_mut() {
-                        sw.bar_note = Some(("No room to pin it: unpin something, or make a widget smaller, first", crate::time::unix_now()));
-                    }
-                } else {
-                    crate::barcfg::set_zone(&mut self.settings, k, z);
-                }
-            }
-            i if (S_BAR_WID_PIN..S_BAR_WID_PIN + 50).contains(&i) => {
-                use crate::barcfg::Pin;
-                let pos = (i - S_BAR_WID_PIN) as usize;
-                if let Some(p) = crate::barcfg::placed(&self.settings).get(pos) {
-                    let next = match p.pin {
-                        Pin::No => Pin::Left,
-                        Pin::Left => Pin::Right,
-                        Pin::Right => Pin::No,
-                    };
-                    crate::barcfg::pin_widget(&mut self.settings, pos, next);
-                }
+                let (k, later) = (((i - S_LAY_ZONE) / 3) as usize, (i - S_LAY_ZONE) % 3 == 1);
+                crate::barcfg::move_row(&mut self.settings, k, if later { k + 1 } else { k.saturating_sub(1).max(1) });
             }
             i if (S_BAR_WID_SIZE..S_BAR_WID_SIZE + 256).contains(&i) => {
                 let k = i - S_BAR_WID_SIZE;
@@ -2314,7 +2329,7 @@ fn taskbar_picture(ui: &mut Ui, ill: Rect) {
 
 /// Settings > Taskbar > Style: a style's card, a little screen with the
 /// taskbar on it as your options and theme make it.
-fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Shape, th: &crate::gfx::Theme, left: bool, sel: bool, id: u32) {
+fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Shape, th: &crate::gfx::Theme, align: crate::barcfg::Align, sel: bool, id: u32) {
     use crate::barcfg::Style;
     let accent = col::ACCENT;
     let bg = if sel { accent.with_a(0.18) } else if ui.hovered(cell) { col::BTN_HOVER } else { col::BTN };
@@ -2344,14 +2359,18 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
         _ => 1.0,
     };
     let total: f32 = parts.iter().map(|p| p.0).sum::<f32>() + space * 2.0;
-    let from = if left { screen.x + 4.0 } else { screen.cx() - total / 2.0 };
+    // (Where they go, as the taskbar works it out.)
+    let span = screen.w - 8.0;
+    let at = crate::barcfg::place(align, &parts.map(|p| p.0), space, span, true);
+    let wide = align.wide();
+    let from = screen.x + 4.0 + if wide { 0.0 } else { at[0] };
     let fill = if th.glass { hex(0xFFFFFF).with_a(0.24) } else { th.bg.with_a(s.opacity) };
     let rad = (s.radius * k).min(h / 2.0);
     let shape = |ui: &mut Ui, r: Rect, rad: f32| {
         ui.fill_rr_raw(r, rad, fill);
         ui.stroke_rr_raw(r, rad, hex(0xFFFFFF).with_a(if th.glass { 0.5 } else { 0.16 }), 0.8);
     };
-    let whole = Rect::new(from, y, total, h);
+    let whole = Rect::new(from, y, if wide { span } else { total }, h);
     match s.style {
         Style::Notch => {
             // (Its flat side is off the picture.)
@@ -2361,9 +2380,8 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
         Style::Classic => shape(ui, Rect::new(screen.x - 2.0, y + if s.top { -2.0 } else { 0.0 }, screen.w + 4.0, h + 2.0), 0.0),
         Style::Islands | Style::Bare => {}
     }
-    let mut x = from;
     for (p, (w, n)) in parts.into_iter().enumerate() {
-        let r = Rect::new(if p == 2 && matches!(s.style, Style::Classic | Style::Bare) { screen.r() - w - 3.0 } else { x }, y, w, h);
+        let r = Rect::new(screen.x + 4.0 + at[p], y, w, h);
         if s.style == Style::Islands {
             shape(ui, r, rad);
         }
@@ -2378,7 +2396,6 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
             };
             ui.fill_rr_raw(ic, 1.3, color);
         }
-        x += w + space;
     }
     ui.pop_clip();
     let name = s.style.name();
@@ -2575,7 +2592,7 @@ fn drag_ghost(ui: &mut Ui, cells: &[Rect], from: usize, accent: Color, row: impl
     row(ui, r);
 }
 
-fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, section: u8, on: bool, off: &[&'static str], group_sel: u8, drag: Option<(u32, usize)>, (cells, slots): (&mut Vec<Rect>, &mut Vec<(usize, crate::barcfg::Zone, bool)>), scroll: (&mut f32, &mut f32), note: Option<&str>) {
+fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, section: u8, on: bool, off: &[&'static str], group_sel: u8, drag: Option<(u32, usize)>, (cells, slots): (&mut Vec<Rect>, &mut Vec<usize>), scroll: (&mut f32, &mut f32), note: Option<&str>) {
     let accent = col::ACCENT;
     let mut c = body;
     let (_, title, sub) = BAR_SECTIONS[section as usize % BAR_SECTIONS.len()];
@@ -2593,12 +2610,8 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", "Slides away; touch its edge of the screen to bring it back", autohide, S_BAR_AUTOHIDE);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Open on hover", "Off: lists and pop-ups open only when you click", hover, S_BAR_HOVER);
             c.cut_top(6.0, 0.0);
-            let mut row = c.cut_top(30.0, 10.0);
-            let left = row.cut_left((row.w - 12.0) / 2.0, 12.0);
-            let align_left = st.extra.get("bar_align").is_some_and(|v| v == "left");
-            for (i, (cell, name)) in left.columns(2, 6.0).into_iter().zip(["Centre", "Left"]).enumerate() {
-                ui.chip(cell, name, S_BAR_ALIGN + i as u32, align_left == (i == 1), accent);
-            }
+            group(ui, &mut c, "Size");
+            let row = c.cut_top(30.0, 10.0);
             let size = match st.extra.get("bar_size").map(String::as_str) {
                 Some("s") => 0,
                 Some("l") => 2,
@@ -2637,7 +2650,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                 let s = crate::barcfg::Style::ALL[k];
                 let mut st = st.clone();
                 st.extra.insert("bar_style".into(), s.key().into());
-                style_card(ui, tight, cell, &crate::barcfg::shape(&st), &theme, st.extra.get("bar_align").is_some_and(|v| v == "left"), now.style == s, S_BAR_STYLE + k as u32);
+                style_card(ui, tight, cell, &crate::barcfg::shape(&st), &theme, crate::barcfg::align(&st, s), now.style == s, S_BAR_STYLE + k as u32);
             }
             if now.style == crate::barcfg::Style::Notch {
                 ui.text_wrap("Grown out of the edge of the screen, like the notch. The other styles have options here: corners, thickness, the gap from the edge and more.", c.cut_top(40.0, 0.0), 11.5, col::DIM, Weight::Regular, Align::Left);
@@ -2800,24 +2813,36 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             );
         }
         _ => {
-            use crate::barcfg::{Size, Thing, Zone, def};
-            let entries = crate::barcfg::layout(st);
-            let dragging = drag.filter(|d| d.0 == S_BAR_GRIP).map(|d| d.1);
-            let foot = c.cut_bottom(36.0, 8.0);
-            let view = c;
-            // Rows: a header per zone, its things (or a place to drop into).
-            let mut rows: Vec<(Option<usize>, Zone)> = Vec::new();
-            for z in Zone::ALL {
-                rows.push((None, z));
-                let n = entries.iter().filter(|e| e.zone == z).count();
-                for (k, _) in entries.iter().enumerate().filter(|(_, e)| e.zone == z) {
-                    rows.push((Some(k), z));
-                }
-                if n == 0 {
-                    rows.push((Some(usize::MAX), z));
-                }
+            use crate::barcfg::{Row, Thing};
+            let l = crate::barcfg::sections(st);
+            let entries = &l.items;
+            let style = crate::barcfg::shape(st).style;
+            let is = crate::barcfg::align(st, style);
+            let mut row = c.cut_top(28.0, 8.0);
+            let name = row.cut_left(118.0, 8.0);
+            let label = format!("{} sits", style.name());
+            ui.text(&label, name, 12.5, col::TEXT, Weight::Semi, Align::Left);
+            for (i, (cell, a)) in row.columns(5, 5.0).into_iter().zip(crate::barcfg::Align::ALL).enumerate() {
+                ui.chip(cell, a.name(), S_SEC_ALIGN + i as u32, a == is, accent);
+                fit(ui, tight, a.name(), 11.5, Weight::Semi, cell.w - 8.0);
             }
-            let row_h = |r: &(Option<usize>, Zone)| if r.0.is_none() { 26.0 } else { 38.0 };
+            let mut row = c.cut_top(28.0, 8.0);
+            ui.button(row.cut_right(78.0, 6.0), "Reset", S_SEC_RESET);
+            ui.button(row.cut_right(118.0, 12.0), "Add a section", S_SEC_ADD);
+            if style != crate::barcfg::Style::Islands {
+                let sw = row.cut_left(36.0, 10.0).centered(36.0, 20.0);
+                switch(ui, sw, crate::barcfg::divider(st), true);
+                ui.hit_tip(sw.inset(-4.0), S_SEC_LINE, "");
+                ui.text("A thin line between sections", row, 12.0, col::TEXT, Weight::Regular, Align::Left);
+            } else {
+                ui.text("Each section is an island", row, 12.0, col::DIM, Weight::Regular, Align::Left);
+            }
+            let dragging = drag.filter(|d| d.0 == S_BAR_GRIP).map(|d| d.1);
+            let foot = c.cut_bottom(30.0, 6.0);
+            let view = c;
+            // A row for each section, then its things.
+            let rows = crate::barcfg::rows(&l);
+            let row_h = |r: &Row| if matches!(r, Row::Section(_)) { 34.0 } else { 38.0 };
             let content: f32 = rows.iter().map(row_h).sum();
             *scroll.1 = (content - view.h).max(0.0);
             *scroll.0 = scroll.0.clamp(0.0, *scroll.1);
@@ -2826,44 +2851,33 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             let mut y = view.y - *scroll.0;
             let mut widget_pos = 0usize;
             let mut ghost: Option<(Rect, usize)> = None;
-            for (k, z) in rows.iter().copied() {
-                let h = row_h(&(k, z));
+            for (k, row) in rows.iter().copied().enumerate() {
+                let h = row_h(&row);
                 let r = Rect::new(view.x, y, view.w - 10.0, h - 4.0);
                 y += h;
-                match k {
-                    None => {
-                        let label = match z {
-                            Zone::Left => "Pinned left  \u{00B7}  stays put",
-                            Zone::Mid => "In the middle  \u{00B7}  scrolls with the wheel when it doesn't all fit",
-                            Zone::Right => "Pinned right  \u{00B7}  stays put",
-                        };
-                        ui.text(label, Rect::new(r.x + 4.0, r.y + 4.0, r.w, 18.0), 11.5, col::DIM, Weight::Semi, Align::Left);
+                // (The first section starts the bar: nothing goes before it.)
+                if k > 0 {
+                    cells.push(r);
+                    slots.push(k);
+                }
+                let wpos = match row {
+                    Row::Thing(i) if matches!(entries[i].thing, Thing::Widget(..)) => {
+                        widget_pos += 1;
+                        Some(widget_pos - 1)
                     }
-                    Some(usize::MAX) => {
-                        // An empty zone: somewhere to drop.
-                        let start = entries.iter().position(|e| Zone::ALL.iter().position(|x| *x == e.zone) > Zone::ALL.iter().position(|x| *x == z)).unwrap_or(entries.len());
-                        cells.push(r);
-                        slots.push((start, z, false));
-                        ui.stroke_rr(r.inset(0.5), 10.5, col::TEXT.with_a(0.12), 1.0);
-                        ui.text("Nothing here: drag something in, or use its Left / Right switch", r, 11.0, col::FAINT, Weight::Regular, Align::Center);
+                    _ => None,
+                };
+                if dragging == Some(k) {
+                    ui.stroke_rr(r.inset(0.5), 10.5, col::TEXT.with_a(0.18), 1.0);
+                    ghost = Some((r, k));
+                    continue;
+                }
+                match row {
+                    Row::Section(s) => {
+                        let empty = !entries.iter().any(|e| e.sec == s);
+                        section_row(ui, r, &l.secs[s], s, k, empty, accent);
                     }
-                    Some(k) => {
-                        let e = &entries[k];
-                        cells.push(r);
-                        slots.push((k, z, true));
-                        let wpos = if matches!(e.thing, Thing::Widget(..)) {
-                            widget_pos += 1;
-                            Some(widget_pos - 1)
-                        } else {
-                            None
-                        };
-                        if dragging == Some(k) {
-                            ui.stroke_rr(r.inset(0.5), 10.5, col::TEXT.with_a(0.18), 1.0);
-                            ghost = Some((r, k));
-                            continue;
-                        }
-                        layout_row(ui, r, e, k, wpos, dragging.is_none(), accent);
-                    }
+                    Row::Thing(i) => layout_row(ui, r, &entries[i], k, rows.len(), wpos, dragging.is_none(), accent),
                 }
             }
             ui.pop_clip();
@@ -2882,21 +2896,22 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             if let Some((src, k)) = ghost {
                 let cells_now = cells.clone();
                 let from = cells_now.iter().position(|c| c.y == src.y).unwrap_or(0);
-                let e = entries[k].clone();
+                let (icon, name) = match rows[k] {
+                    Row::Thing(i) => thing_label(&entries[i].thing),
+                    Row::Section(_) => ("\u{E8FD}", "Section"),
+                };
                 drag_ghost(ui, &cells_now, from, accent, |ui, r| {
                     ui.fill_rr(r, 11.0, col::TEXT.with_a(0.12));
                     ui.stroke_rr(r.inset(0.5), 10.5, accent.with_a(0.6), 1.0);
                     let mut row = r.inset_xy(6.0, 0.0);
                     grip(ui, row.cut_left(18.0, 6.0), 0, true);
-                    let (icon, name) = thing_label(&e.thing);
                     ui.icon(icon, row.cut_left(20.0, 10.0), 13.0, accent);
                     ui.text(name, row, 12.5, col::TEXT, Weight::Semi, Align::Left);
                 });
             }
-            let _ = (Size::S, def("clock"), tight);
             match note {
                 Some(n) => ui.text_wrap(n, foot, 11.5, col::RED, Weight::Semi, Align::Left),
-                None => ui.text_wrap("Drag by the grip to reorder, or into another part. Left / Middle / Right moves it at once. Sizes: S about one app wide up to W, the most detail.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
+                None => ui.text_wrap("Drag anything by its grip, a section's start too, or use the arrows. Wheel over a full section on the taskbar to scroll just that one.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
             }
         }
     }
@@ -2910,10 +2925,48 @@ fn thing_label(t: &crate::barcfg::Thing) -> (&'static str, &'static str) {
     }
 }
 
-/// One row of Settings > Taskbar > Layout: the grip, what it is, and its
-/// controls (sizes for a widget, the zone, on/off or take off).
-fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, wpos: Option<usize>, hoverable: bool, accent: Color) {
-    use crate::barcfg::{Size, Thing, Zone};
+/// A section's start in Settings > Taskbar > Sections: its widest width,
+/// what it does with more than fits, and taking its break away.
+fn section_row(ui: &mut Ui, r: Rect, s: &crate::barcfg::Section, sec: usize, row: usize, empty: bool, accent: Color) {
+    use crate::barcfg::Fit;
+    let id = sec as u32;
+    let mut c = r.inset_xy(6.0, 0.0);
+    let g = c.cut_left(18.0, 6.0);
+    if sec > 0 {
+        grip(ui, g, S_BAR_GRIP + row as u32, false);
+    }
+    let x = c.cut_right(26.0, 8.0).centered(26.0, 26.0);
+    if sec > 0 {
+        ui.icon_btn(x, "\u{E711}", S_SEC_JOIN + id, 10.0, col::DIM, Some(col::BTN), "");
+    }
+    let fits = c.cut_right(2.0 * 52.0 + 2.0, 12.0);
+    for (i, (cell, (f, name))) in fits.columns(2, 2.0).into_iter().zip([(Fit::Scroll, "Scroll"), (Fit::Shrink, "Shrink")]).enumerate() {
+        let cell = cell.centered(cell.w, 22.0);
+        small_chip(ui, cell, name, s.fit == f, S_SEC_FIT + id * 2 + i as u32, accent);
+    }
+    let more = c.cut_right(22.0, 2.0).centered(22.0, 22.0);
+    let val = c.cut_right(58.0, 2.0);
+    let less = c.cut_right(22.0, 6.0).centered(22.0, 22.0);
+    ui.icon_btn(less, "\u{E738}", S_SEC_LESS + id, 9.0, col::DIM, Some(col::BTN), "");
+    ui.icon_btn(more, glyph::ADD, S_SEC_MORE + id, 9.0, col::DIM, Some(col::BTN), "");
+    let width = s.max.map_or("Auto".to_string(), |w| w.to_string());
+    small_chip(ui, val.centered(val.w, 22.0), &width, s.max.is_some(), S_SEC_AUTO + id, accent);
+    ui.text("Widest", c.cut_right(44.0, 6.0), 10.5, col::FAINT, Weight::Regular, Align::Right);
+    let name = format!("Section {}{}", sec + 1, if empty { "  \u{00B7}  empty" } else { "" });
+    ui.text(&name, c, 12.0, col::DIM, Weight::Semi, Align::Left);
+}
+
+fn small_chip(ui: &mut Ui, r: Rect, label: &str, sel: bool, id: u32, accent: Color) {
+    let bg = if sel { accent.with_a(0.28) } else if ui.hovered(r) { col::BTN_HOVER } else { col::BTN };
+    ui.fill_rr(r, 7.0, bg);
+    ui.text(label, r, 10.0, if sel { col::TEXT } else { col::DIM }, Weight::Semi, Align::Center);
+    ui.hit_tip(r, id, "");
+}
+
+/// A thing's row there (`k` of `n`): the grip, what it is, and its controls
+/// (sizes for a widget, a place earlier or later, on/off or take off).
+fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, n: usize, wpos: Option<usize>, hoverable: bool, accent: Color) {
+    use crate::barcfg::{Size, Thing};
     let hov = hoverable && ui.hovered(r);
     ui.fill_rr(r, 11.0, col::TEXT.with_a(if hov { 0.075 } else { 0.045 }));
     let mut row = r.inset_xy(6.0, 0.0);
@@ -2938,18 +2991,15 @@ fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, wpos: Op
         }
         _ => {}
     }
-    // Where it sits.
-    let zones = row.cut_right(3.0 * 48.0 + 4.0, 10.0);
-    for (z, (cell, label)) in zones.columns(3, 2.0).into_iter().zip(["Left", "Middle", "Right"]).enumerate() {
-        let cell = cell.centered(cell.w, 22.0);
-        let zone = Zone::ALL[z];
-        let sel = e.zone == zone;
-        let locked = e.thing == Thing::Item("apps") && zone != Zone::Mid;
-        let bg = if sel { accent.with_a(0.28) } else if locked { col::TEXT.with_a(0.03) } else if ui.hovered(cell) { col::BTN_HOVER } else { col::BTN };
-        ui.fill_rr(cell, 7.0, bg);
-        ui.text(label, cell, 10.0, if sel { col::TEXT } else if locked { col::FAINT.with_a(0.5) } else { col::DIM }, Weight::Semi, Align::Center);
-        if !locked && !sel {
-            ui.hit_tip(cell, S_LAY_ZONE + k as u32 * 3 + z as u32, "");
+    // A place earlier or later (past a section's start: into the next one).
+    let moves = row.cut_right(2.0 * 24.0 + 2.0, 10.0);
+    for (i, (cell, icon)) in moves.columns(2, 2.0).into_iter().zip(["\u{E70E}", "\u{E70D}"]).enumerate() {
+        let can = if i == 0 { k > 1 } else { k + 1 < n };
+        let cell = cell.centered(24.0, 22.0);
+        if can {
+            ui.icon_btn(cell, icon, S_LAY_ZONE + k as u32 * 3 + i as u32, 9.0, col::DIM, Some(col::BTN), "");
+        } else {
+            ui.icon(icon, cell, 9.0, col::FAINT.with_a(0.4));
         }
     }
     // A widget's sizes.
@@ -2975,20 +3025,6 @@ fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, wpos: Op
     };
     ui.text(name, Rect::new(row.x, row.cy() - 15.0, row.w, 17.0), 12.5, if e.on { col::TEXT } else { col::DIM }, Weight::Semi, Align::Left);
     ui.text(&sub, Rect::new(row.x, row.cy() + 1.0, row.w, 14.0), 10.5, col::DIM, Weight::Regular, Align::Left);
-}
-
-/// How wide the taskbar can get (DIPs, as it draws them): the main
-/// screen at the bar's size, less its flares and a margin.
-pub(super) fn bar_room(st: &Settings) -> f32 {
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN};
-    let px = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96) as f32 / 96.0;
-    let size = match st.extra.get("bar_size").map(String::as_str) {
-        Some("s") => 0.88,
-        Some("l") => 1.12,
-        _ => 1.0,
-    };
-    px / (dpi * size) - 40.0
 }
 
 /// What each Settings control does (shown at the bottom of the window).
@@ -3038,7 +3074,22 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         i if (S_BAR_THEME..S_BAR_THEME + 10).contains(&i) => "Use this theme for the taskbar",
         S_BAR_CUSTOM => "The taskbar's own colours: pick a background and a text colour",
         S_BAR_CFIX => "Make the text readable on this background",
-        i if (S_BAR_ALIGN..S_BAR_ALIGN + 2).contains(&i) => "Where the taskbar sits along its edge",
+        i if (S_SEC_ALIGN..S_SEC_ALIGN + 5).contains(&i) => match i - S_SEC_ALIGN {
+            0 => "All sections at the left. Each style remembers its own",
+            1 => "All sections in the middle. Each style remembers its own",
+            2 => "All sections at the right. Each style remembers its own",
+            3 => "The first at the left edge, the last at the right, the rest spread between",
+            _ => "In the middle, with the last section at the right edge",
+        },
+        S_SEC_LINE => "Show where each section starts, or just leave a gap",
+        S_SEC_ADD => "An empty section at the end: drag things into it, or drag its start up",
+        S_SEC_RESET => "The sections it comes with, in their usual places (your widgets stay)",
+        i if (S_SEC_LESS..S_SEC_LESS + 8).contains(&i) => "Let this section get less wide",
+        i if (S_SEC_MORE..S_SEC_MORE + 8).contains(&i) => "Let this section get wider",
+        i if (S_SEC_AUTO..S_SEC_AUTO + 8).contains(&i) => "Auto: as wide as what's in it. Or a widest width of your own",
+        i if (S_SEC_FIT..S_SEC_FIT + 16).contains(&i) && (i - S_SEC_FIT) % 2 == 0 => "More than fits: scroll this section with the wheel",
+        i if (S_SEC_FIT..S_SEC_FIT + 16).contains(&i) => "More than fits: smaller widgets, and the last apps under one tile",
+        i if (S_SEC_JOIN..S_SEC_JOIN + 8).contains(&i) => "Join it with the section before (nothing leaves the taskbar)",
         i if (S_BAR_SIZE..S_BAR_SIZE + 3).contains(&i) => "Make the taskbar a little smaller or larger",
         i if (S_BAR_UP..S_BAR_UP + 7).contains(&i) => "Move it earlier in the taskbar",
         i if (S_BAR_DOWN..S_BAR_DOWN + 7).contains(&i) => "Move it later in the taskbar",
@@ -3047,13 +3098,11 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         i if (S_BAR_WID_UP..S_BAR_WID_UP + 50).contains(&i) => "Move it earlier on the taskbar",
         i if (S_BAR_WID_DOWN..S_BAR_WID_DOWN + 50).contains(&i) => "Move it later on the taskbar",
         i if (S_BAR_WID_SHOW..S_BAR_WID_SHOW + 50).contains(&i) => "Take it off the taskbar",
-        i if (S_BAR_GRIP..S_BAR_GRIP + 64).contains(&i) || (S_WID_GRIP..S_WID_GRIP + 64).contains(&i) => "Drag it up or down, or into another part",
+        i if (S_BAR_GRIP..S_BAR_GRIP + 64).contains(&i) || (S_WID_GRIP..S_WID_GRIP + 64).contains(&i) => "Drag it up or down, or into another section",
         i if (S_LAY_ZONE..S_LAY_ZONE + 3 * 64).contains(&i) => match (i - S_LAY_ZONE) % 3 {
-            0 => "Pin it at the left end: it stays put",
-            1 => "In the middle: it scrolls with the apps when they don't all fit",
-            _ => "Pin it at the right end: it stays put",
+            0 => "A place earlier (into the section before, from its start)",
+            _ => "A place later (into the next section, from its end)",
         },
-        i if (S_BAR_WID_PIN..S_BAR_WID_PIN + 50).contains(&i) => "Pin it left or right of the apps: it stays put when they scroll",
         i if (S_BAR_WID_SIZE..S_BAR_WID_SIZE + 256).contains(&i) => "Show it at this size (S Small, M Medium, L Large, W Wide)",
         i if (S_BAR_WID_ADD..S_BAR_WID_ADD + 100).contains(&i) => "Put it on the taskbar, or take it off (pick its size in Widgets)",
         i if (S_BAR_WID_GROUP..S_BAR_WID_GROUP + 4).contains(&i) => "Show this kind of widget",

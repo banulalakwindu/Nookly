@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 use crate::apps;
 use crate::layout::{self, Fit};
-use nookly_core::barcfg::{Thing, Zone};
+use nookly_core::barcfg::{self, Entry, Section, Size, Thing};
 use crate::{Bar, Pop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,37 +101,55 @@ const CARD_W: f32 = 220.0;
 const CARD_H: f32 = 156.0;
 const CARD_GAP: f32 = 8.0;
 
-/// What the bar shows, in order, each with its zone (Settings > Taskbar >
-/// Layout): the items switched on and every widget.
-pub fn order(st: &Settings) -> Vec<(Item, Zone)> {
+/// What the bar shows, in order, each with its section (Settings > Taskbar >
+/// Sections): the items switched on and every widget.
+pub fn order(st: &Settings) -> Vec<(Item, usize)> {
+    entries(st).into_iter().filter(|(_, e)| e.on).map(|(it, e)| (it, e.sec)).collect()
+}
+
+/// Everything in the layout, as what it is on the bar.
+pub fn entries(st: &Settings) -> Vec<(Item, Entry)> {
     let mut w = 0;
-    nookly_core::barcfg::layout(st)
+    barcfg::layout(st)
         .into_iter()
-        .filter_map(|e| match e.thing {
-            Thing::Item(k) => Item::from_key(k).filter(|_| e.on).map(|it| (it, e.zone)),
-            Thing::Widget(..) => {
-                w += 1;
-                Some((Item::Widget(w - 1), e.zone))
-            }
+        .filter_map(|e| {
+            let it = match e.thing {
+                Thing::Item(k) => Item::from_key(k)?,
+                Thing::Widget(..) => {
+                    w += 1;
+                    Item::Widget(w - 1)
+                }
+            };
+            Some((it, e))
         })
         .collect()
 }
 
 /// What a bar on another screen shows (Settings > Taskbar > Other screens),
 /// in the same order.
-pub fn other_order(st: &Settings) -> Vec<(Item, Zone)> {
-    use nookly_core::barcfg::{layout, other_shows};
-    let mut w = 0;
-    layout(st)
-        .into_iter()
-        .filter_map(|e| match e.thing {
-            Thing::Item(k) => Item::from_key(k).filter(|_| other_shows(st, k)).map(|it| (it, e.zone)),
-            Thing::Widget(id, _) => {
-                w += 1;
-                other_shows(st, &format!("@{id}")).then_some((Item::Widget(w - 1), e.zone))
-            }
-        })
-        .collect()
+pub fn other_order(st: &Settings) -> Vec<(Item, usize)> {
+    let shows = |e: &Entry| match &e.thing {
+        Thing::Item(k) => barcfg::other_shows(st, k),
+        Thing::Widget(id, _) => barcfg::other_shows(st, &format!("@{id}")),
+    };
+    entries(st).into_iter().filter(|(_, e)| shows(e)).map(|(it, e)| (it, e.sec)).collect()
+}
+
+/// The sections as the bar uses them.
+#[derive(Clone, Default)]
+pub struct Sections {
+    pub list: Vec<Section>,
+    /// The last one with anything in it (the right end, as Windows has it).
+    pub end: usize,
+    pub line: bool,
+}
+
+impl Sections {
+    pub fn read(st: &Settings) -> Sections {
+        let l = barcfg::sections(st);
+        let end = l.items.iter().filter(|e| e.on).map(|e| e.sec).max().unwrap_or(0);
+        Sections { list: l.secs, end, line: barcfg::divider(st) }
+    }
 }
 
 /// Settings > Taskbar > Apps > most apps to show (0 = as many as fit).
@@ -145,35 +163,54 @@ pub fn previews(st: &Settings) -> bool {
     st.extra.get("bar_hover_view").is_none_or(|v| v != "list")
 }
 
-/// Where everything goes: each item's x (from the body's left) and width,
-/// how the apps fit, and the body width. The middle zone scrolls between
-/// the pinned ends when it doesn't fit.
+/// A section as it's laid out: where what it shows starts, how much of it
+/// shows, and how wide all it holds is (more than that: it scrolls).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sec {
+    /// Its place in the settings.
+    pub id: usize,
+    pub x: f32,
+    pub view: f32,
+    pub content: f32,
+}
+
+impl Sec {
+    /// How far it can scroll.
+    pub fn room(&self) -> f32 {
+        if self.content > self.view + 0.5 { self.content - self.view } else { 0.0 }
+    }
+    pub fn holds(&self, x: f32) -> bool {
+        x >= self.x && x < self.x + self.view
+    }
+}
+
+/// Where everything goes: each thing's x (from the content's left, before
+/// any scrolling) and width, its section, how the apps fit, and the width of
+/// it all.
 pub struct Plan {
     pub slots: Vec<(Item, f32, f32)>,
+    /// Each one's place in `secs`.
+    pub of: Vec<usize>,
+    pub secs: Vec<Sec>,
     pub fit: Fit,
     pub width: f32,
-    /// The scrolling strip: (x, width shown, width of all it holds), and
-    /// which slots are in it.
-    pub strip: Option<(f32, f32, f32)>,
-    pub in_strip: Vec<bool>,
+    /// Widgets shown smaller, for their section to fit.
+    pub small: Vec<(usize, Size)>,
+    /// The lines at the breaks (their x).
+    pub lines: Vec<f32>,
     /// The shapes it all sits on in the styles but Notch (free.rs): a key
     /// that stays the same as they move, x and width.
     pub isles: Vec<(u32, f32, f32)>,
 }
 
 const WIDGET_GAP: f32 = 3.0;
-
-/// Things of a kind share an island: Start and Search, the apps, the
-/// widgets, the right end.
-pub fn kind(it: Item, zone: Zone) -> u32 {
-    match it {
-        _ if zone == Zone::Right => 3,
-        Item::Start | Item::Search => 0,
-        Item::Apps => 1,
-        Item::Widget(_) => 2,
-        _ => 3,
-    }
-}
+/// Between two sections of a bar in one piece, and with a line there.
+const BREAK: f32 = GAP + SPACE;
+const BREAK_LINE: f32 = 17.0;
+/// The section with the apps keeps this much (four apps and a bit), the
+/// others this much, before they all get narrower.
+const APPS_FLOOR: f32 = 4.0 * (TILE + TILE_GAP) + 2.0 * TILE;
+const FLOOR: f32 = 2.0 * TILE;
 
 /// The space between two neighbours: widgets sit close (one row of
 /// cards), the small buttons and the right end's items close too (like
@@ -222,99 +259,142 @@ fn groups_w(n: usize, has_apps: bool) -> f32 {
     }
 }
 
-/// Lay the bar out in at most `max_w` DIPs: the left end, the middle, the
-/// right end, as Settings > Taskbar > Layout puts them. The ends stay; the
-/// middle scrolls when it doesn't fit. The ends may take what leaves the
-/// middle room for a few apps: past that (a smaller screen), what's
-/// pinned nearest the middle joins it.
+/// Smaller widgets (the widest first) until these things are at most `to`
+/// wide together; the apps aside. What the notch hasn't drawn that small
+/// stays.
+fn shrink(bar: &Bar, things: &mut [(Item, f32)], to: f32, small: &mut Vec<(usize, Size)>) {
+    let sum = |v: &[(Item, f32)]| v.iter().map(|x| x.1).sum::<f32>();
+    let next = |it: Item, w: f32| -> Option<(usize, Size, f32)> {
+        let Item::Widget(pos) = it else { return None };
+        let p = bar.placed.get(pos)?;
+        barcfg::smaller(&p.id, p.size).into_iter().find_map(|size| {
+            let f = bar.faces.get(&barcfg::Placed { id: p.id.clone(), size }.face())?;
+            (f.dip_w < w - 0.5).then_some((pos, size, f.dip_w))
+        })
+    };
+    while sum(things) > to + 0.5 {
+        let Some((i, (pos, size, w))) = things.iter().enumerate().filter_map(|(i, t)| Some((i, next(t.0, t.1)?))).max_by(|a, b| things[a.0].1.total_cmp(&things[b.0].1)) else { return };
+        things[i].1 = w;
+        small.retain(|s| s.0 != pos);
+        small.push((pos, size));
+    }
+}
+
+/// Lay the bar out in at most `max_w` DIPs: its sections, as Settings >
+/// Taskbar > Sections has them, each at most as wide as it may be. When they
+/// don't all fit they share the room (layout::share), and what's more than a
+/// section shows scrolls in it, or gets smaller first.
 pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let n_groups = bar.apps.groups.len();
-    let mut shown: Vec<(Item, Zone, f32)> = bar
-        .order
-        .clone()
-        .into_iter()
-        .map(|(it, z)| (it, z, item_w(bar, g, it)))
-        .filter(|(it, _, w)| *w > 0.0 || (*it == Item::Apps && (!bar.apps.list.is_empty() || n_groups > 0)))
-        .collect();
-    let has_apps = shown.iter().any(|x| x.0 == Item::Apps);
-    let pinned = |v: &[(Item, Zone, f32)]| v.iter().filter(|x| x.1 != Zone::Mid).map(|x| x.2 + GAP + 4.0).sum::<f32>();
-    let room = nookly_core::barcfg::pin_room(max_w);
-    while pinned(&shown) > room {
-        // The pinned thing nearest the middle joins it.
-        let right = shown.iter().position(|x| x.1 == Zone::Right);
-        let left = shown.iter().rposition(|x| x.1 == Zone::Left);
-        match (left, right) {
-            (_, Some(r)) if !left.is_some_and(|l| shown[l].2 > shown[r].2) => shown[r].1 = Zone::Mid,
-            (Some(l), _) => shown[l].1 = Zone::Mid,
-            _ => break,
-        }
-    }
-    let shape = bar.shape;
-    let split = |a: &(Item, Zone, f32), b: &(Item, Zone, f32)| shape.split() && (a.1 != b.1 || kind(a.0, a.1) != kind(b.0, b.1));
-    let pad = shape.pad(PAD);
-    let first = shown.iter().position(|x| x.1 == Zone::Mid);
-    let last = shown.iter().rposition(|x| x.1 == Zone::Mid);
-    let gap = |i: usize| -> f32 {
-        let (a, b) = (&shown[i - 1], &shown[i]);
-        if split(a, b) {
-            return 2.0 * pad + crate::free::ISLE_GAP;
-        }
-        // Between an end and the middle: at least a little air (not added
-        // to the apps' own: that left a wide hole).
-        let g = gap_between(a.0, b.0);
-        if a.1 != b.1 { g.max(GAP + SPACE) } else { g }
-    };
-    // Everything but the apps.
-    let others: f32 = shown.iter().filter(|x| x.0 != Item::Apps).map(|x| x.2).sum::<f32>() + pad * 2.0 + (1..shown.len()).map(gap).sum::<f32>();
-    let gw = groups_w(n_groups, !bar.apps.list.is_empty());
-    let max = max_apps(&bar.settings);
     let n = bar.apps.list.len();
-    let fit = if !has_apps {
-        Fit { shown: 0, overflow: false }
-    } else if max > 0 {
-        // The number you set, whatever the room (the middle scrolls).
-        layout::fit_apps(n, max, 1e6, TILE, TILE_GAP)
-    } else {
-        // As many as fit beside the rest, never fewer than a few.
-        layout::fit_apps(n, 0, (max_w - others - gw).max(4.0 * (TILE + TILE_GAP)), TILE, TILE_GAP)
+    let gw = groups_w(n_groups, n > 0);
+    let max = max_apps(&bar.settings);
+    let shape = bar.shape;
+    let split = shape.split();
+    let pad = shape.pad(PAD);
+    // What there is to show, by section (one with nothing isn't there).
+    let mut parts: Vec<(usize, Vec<(Item, f32)>)> = Vec::new();
+    for (it, sec) in bar.order.clone() {
+        let w = item_w(bar, g, it);
+        if w <= 0.0 && !(it == Item::Apps && (n > 0 || n_groups > 0)) {
+            continue;
+        }
+        match parts.last_mut().filter(|p| p.0 == sec) {
+            Some(p) => p.1.push((it, w)),
+            None => parts.push((sec, vec![(it, w)])),
+        }
+    }
+    let of = |sec: usize| bar.sections.list.get(sec).copied().unwrap_or_default();
+    let gaps = |v: &[(Item, f32)]| v.windows(2).map(|p| gap_between(p[0].0, p[1].0)).sum::<f32>();
+    let has_apps = |v: &[(Item, f32)]| v.iter().any(|x| x.0 == Item::Apps);
+    // All but the apps' tiles.
+    let rest = |v: &[(Item, f32)]| v.iter().map(|x| x.1).sum::<f32>() + gaps(v) + if has_apps(v) { gw } else { 0.0 };
+    let tiles = |f: Fit| layout::apps_width(f, TILE, TILE_GAP);
+    let all = layout::fit_apps(n, max, 1e6, TILE, TILE_GAP);
+    // What each would like, and what they get.
+    let apps_in = parts.iter().position(|p| has_apps(&p.1));
+    let want: Vec<f32> = parts
+        .iter()
+        .map(|(sec, v)| {
+            let w = rest(v) + if has_apps(v) { tiles(all) } else { 0.0 };
+            of(*sec).max.map_or(w, |m| w.min(m as f32))
+        })
+        .collect();
+    let floor: Vec<f32> = (0..parts.len()).map(|i| if Some(i) == apps_in { APPS_FLOOR } else { FLOOR }).collect();
+    // Around a section: an island's ends, or the bar's own.
+    let (around, ends) = if split { (pad, 0.0) } else { (0.0, pad) };
+    let gap = match (split, bar.sections.line) {
+        (true, _) => crate::free::ISLE_GAP,
+        (false, true) => BREAK_LINE,
+        (false, false) => BREAK,
     };
-    let apps_w = layout::apps_width(fit, TILE, TILE_GAP) + groups_w(n_groups, fit.shown + fit.overflow as usize > 0);
-    let mut x = pad;
-    let mut slots = Vec::new();
-    let (mut x0, mut x1) = (0.0, 0.0);
-    for i in 0..shown.len() {
-        let (it, _, w) = shown[i];
-        let w = if it == Item::Apps { apps_w } else { w };
-        if i > 0 {
-            x += gap(i);
+    let k = parts.len();
+    let taken = 2.0 * ends + 2.0 * around * k as f32 + gap * k.saturating_sub(1) as f32;
+    let got = layout::share(&want, &floor, apps_in, max_w - taken);
+    let mut fit = Fit { shown: 0, overflow: false };
+    let mut small = Vec::new();
+    let mut p = Plan { slots: Vec::new(), of: Vec::new(), secs: Vec::new(), fit, width: 0.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
+    for (i, (sec, v)) in parts.iter_mut().enumerate() {
+        let s = of(*sec);
+        let shrinks = s.fit == barcfg::Fit::Shrink;
+        let apps = has_apps(v);
+        if shrinks {
+            let keep = if apps { gw + tiles(all).min(4.0 * (TILE + TILE_GAP)) } else { 0.0 };
+            let to = got[i] - gaps(v) - keep;
+            shrink(bar, v, to, &mut small);
         }
-        if Some(i) == first {
-            x0 = x;
+        let mut apps_w = 0.0;
+        if apps {
+            // As many as fit beside the rest, never fewer than a few; or
+            // the number you set, or all there are in a width you set (they
+            // scroll).
+            let few = if shrinks { 2.0 } else { 4.0 } * (TILE + TILE_GAP);
+            fit = if !shrinks && (max > 0 || s.max.is_some()) { all } else { layout::fit_apps(n, max, (got[i] - rest(v) + 0.5).max(few), TILE, TILE_GAP) };
+            apps_w = tiles(fit) + groups_w(n_groups, fit.shown + fit.overflow as usize > 0);
         }
-        slots.push((it, x, w));
-        x += w;
-        if Some(i) == last {
-            x1 = x;
-        }
-    }
-    let in_strip: Vec<bool> = (0..slots.len()).map(|i| first.is_some_and(|f| i >= f) && last.is_some_and(|l| i <= l)).collect();
-    let mut width = x + pad;
-    let mut strip = None;
-    if width > max_w + 0.5 && first.is_some() {
-        let content = x1 - x0;
-        let view = (content - (width - max_w)).max(2.0 * TILE);
-        for (i, s) in slots.iter_mut().enumerate() {
-            if last.is_some_and(|l| i > l) {
-                s.1 -= content - view;
+        let mut x = 0.0;
+        for (j, &(it, w)) in v.iter().enumerate() {
+            if j > 0 {
+                x += gap_between(v[j - 1].0, it);
             }
+            let w = if it == Item::Apps { apps_w } else { w };
+            p.slots.push((it, x, w));
+            p.of.push(i);
+            x += w;
         }
-        width -= content - view;
-        strip = Some((x0, view, content));
+        p.secs.push(Sec { id: *sec, x: 0.0, view: if x > got[i] + 0.5 { got[i] } else { x }, content: x });
     }
-    let mut p = Plan { slots, fit, width: width.max(120.0), strip, in_strip, isles: Vec::new() };
-    if bar.is_free() {
-        let zones: Vec<Zone> = shown.iter().map(|x| x.1).collect();
-        crate::free::arrange(&mut p, &zones, pad, shape, bar.w, bar.scale, bar.align_left(), !bar.autohide());
+    p.fit = fit;
+    p.small = small;
+    // Where they go.
+    let align = bar.align();
+    let widths: Vec<f32> = p.secs.iter().map(|s| s.view + 2.0 * around).collect();
+    let total = widths.iter().sum::<f32>() + gap * k.saturating_sub(1) as f32;
+    let wide = align.wide() && k > 1;
+    let span = if wide || split { max_w - 2.0 * ends } else { total };
+    let at = layout::place(align, &widths, gap, span, p.secs.last().is_some_and(|s| s.id == bar.sections.end));
+    p.width = if wide { max_w } else { (total + 2.0 * ends).max(120.0) };
+    let free = bar.is_free();
+    // (In several shapes they're placed on the screen, else in the bar.)
+    let x0 = match align {
+        _ if !free => 0.0,
+        _ if split || wide => crate::free::SIDE,
+        barcfg::Align::Left => crate::free::SIDE,
+        barcfg::Align::Right => bar.w - crate::free::SIDE - p.width,
+        _ => (bar.w - p.width) / 2.0,
+    };
+    let snap = |v: f32| if free { (v * bar.scale).round() / bar.scale } else { v };
+    for (s, a) in p.secs.iter_mut().zip(at) {
+        s.x = snap(x0 + ends + a + around);
+    }
+    for (s, of) in p.slots.iter_mut().zip(&p.of) {
+        s.1 += p.secs[*of].x;
+    }
+    if bar.sections.line {
+        p.lines = p.secs.windows(2).map(|w| snap((w[0].x + w[0].view + w[1].x) / 2.0)).collect();
+    }
+    if free {
+        p.isles = crate::free::shapes(&p, x0, around, shape.style, bar.w, bar.scale);
     }
     p
 }
@@ -375,86 +455,88 @@ pub fn app_icon(bar_icons: &mut crate::Icons, ui: &mut Ui, app: &apps::App, r: R
 pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
     let cy = body.y + body.h / 2.0;
     let down = bar.down;
-    // The strip (apps and widgets) scrolls inside its window when it
-    // doesn't fit: drawn moved by the scroll, clipped, and only what shows
-    // can be hovered or clicked.
-    let clip = plan.strip.map(|(x0, view, _)| Rect::new(body.x + x0 - 1.0, body.y, view + 2.0, body.h));
-    bar.strip_clip = None;
-    let mut hits_from = None;
-    for (k, &(it, x, w)) in plan.slots.iter().enumerate() {
-        let inside = plan.in_strip.get(k).copied().unwrap_or(false);
-        if inside && hits_from.is_none() {
-            hits_from = Some(ui.hits.len());
-            if let Some((c, (_, view, content))) = clip.zip(plan.strip) {
-                // Fade out at an edge only where more is hidden past it.
-                let room = (content - view).max(0.0);
-                let left = if bar.scroll > 0.5 { 26.0 } else { 0.0 };
-                let right = if bar.scroll < room - 0.5 { 26.0 } else { 0.0 };
-                ui.push_fade(c, left, right);
-                bar.strip_clip = Some(c);
-            }
-        }
-        if !inside && hits_from.is_some() && k > 0 && plan.in_strip.get(k - 1).copied().unwrap_or(false) {
-            end_strip(ui, clip, hits_from.unwrap_or(0));
-            bar.strip_clip = None;
-        }
-        let x = if inside && clip.is_some() { x - bar.scroll } else { x };
-        let r = Rect::new(body.x + x, cy - BTN / 2.0, w, BTN);
-        match it {
-            Item::Start => {
-                highlight(ui, r, START, down);
-                start_logo(ui, r, col::BLUE.lerp(col::CYAN, 0.35));
-                ui.hit(r, START);
-            }
-            Item::Search => {
-                highlight(ui, r, SEARCH, down);
-                ui.icon("\u{E721}", r, 16.0, col::TEXT);
-                ui.hit(r, SEARCH);
-            }
-            Item::Tray => {
-                highlight(ui, r, TRAY, down);
-                ui.icon("\u{E70E}", r, 12.0, col::DIM);
-                ui.hit(r, TRAY);
-            }
-            Item::Notifs => {
-                highlight(ui, r, NOTIFS, down);
-                ui.icon(glyph::BELL, r, 15.0, col::TEXT);
-                badge(ui, r.centered(TILE, TILE), crate::unread::count() as usize);
-                ui.hit(r, NOTIFS);
-            }
-            Item::Lang | Item::Quick | Item::Clock => {
-                let id = match it {
-                    Item::Lang => LANG,
-                    Item::Quick => QUICK,
-                    _ => CLOCK,
-                };
-                highlight(ui, r, id, down);
-                if let Some(f) = sys_face(it) {
-                    draw_face(bar, ui, f, r.x, cy, w);
-                }
-                ui.hit(r, id);
-            }
-            Item::Apps => draw_apps(bar, ui, Rect::new(body.x + x, cy - TILE / 2.0, w, TILE), plan.fit),
-            Item::Widget(pos) => draw_widget(bar, ui, pos, body.x + x, cy, w),
-        }
+    // A section scrolls inside its window when it doesn't fit: drawn moved
+    // by the scroll, clipped, and only what shows can be hovered or clicked.
+    for x in &plan.lines {
+        ui.fill_rr(Rect::new(body.x + x - 0.5, cy - 10.0, 1.0, 20.0), 0.5, col::TEXT.with_a(0.22));
     }
-    if plan.in_strip.last().copied().unwrap_or(false) {
-        if let Some(from) = hits_from {
-            end_strip(ui, clip, from);
+    for (i, sec) in plan.secs.iter().enumerate() {
+        let room = sec.room();
+        let at = if room > 0.0 { bar.scroll[sec.id] } else { 0.0 };
+        let clip = (room > 0.0).then(|| Rect::new(body.x + sec.x - 1.0, body.y, sec.view + 2.0, body.h));
+        let from = ui.hits.len();
+        if let Some(c) = clip {
+            // Fade out at an edge only where more is hidden past it.
+            let hint = 26.0f32.min(sec.view / 3.0);
+            ui.push_fade(c, if at > 0.5 { hint } else { 0.0 }, if at < room - 0.5 { hint } else { 0.0 });
         }
-    }
-    bar.strip_clip = None;
-    // Where the strip is scrolled to: a thin line under it, only while the
-    // mouse is over the strip (or it's still gliding).
-    if let Some((x0, view, content)) = plan.strip.filter(|&(x0, view, _)| ui.hovered(Rect::new(body.x + x0, body.y, view, body.h)) || (bar.scroll - bar.scroll_target()).abs() > 0.3) {
-        let room = (content - view).max(1.0);
-        let thumb = (view * view / content).max(24.0);
-        let tx = body.x + x0 + (bar.scroll / room).clamp(0.0, 1.0) * (view - thumb);
-        ui.fill_rr(Rect::new(body.x + x0, body.b() - 3.5, view, 2.0), 1.0, col::TEXT.with_a(0.08));
-        ui.fill_rr(Rect::new(tx, body.b() - 3.5, thumb, 2.0), 1.0, col::TEXT.with_a(0.35));
+        for (_, &(it, x, w)) in plan.of.iter().zip(&plan.slots).filter(|(of, _)| **of == i) {
+            draw_item(bar, ui, body, plan, it, x - at, w, down);
+        }
+        if clip.is_none() {
+            continue;
+        }
+        end_strip(ui, clip, from);
+        // More that way: a small arrow on the faded end.
+        for (more, x, icon) in [(at > 0.5, sec.x, "\u{E76B}"), (at < room - 0.5, sec.x + sec.view - 8.0, "\u{E76C}")] {
+            if more {
+                ui.icon(icon, Rect::new(body.x + x, cy - 8.0, 8.0, 16.0), 8.0, col::TEXT.with_a(0.7));
+            }
+        }
+        // Where it's scrolled to: a thin line under it, only while the mouse
+        // is on it (or it's still gliding).
+        if ui.hovered(Rect::new(body.x + sec.x, body.y, sec.view, body.h)) || (at - bar.scroll_to[sec.id]).abs() > 0.3 {
+            let thumb = (sec.view * sec.view / sec.content).max(24.0f32.min(sec.view));
+            let tx = body.x + sec.x + (at / room).clamp(0.0, 1.0) * (sec.view - thumb);
+            ui.fill_rr(Rect::new(body.x + sec.x, body.b() - 3.5, sec.view, 2.0), 1.0, col::TEXT.with_a(0.08));
+            ui.fill_rr(Rect::new(tx, body.b() - 3.5, thumb, 2.0), 1.0, col::TEXT.with_a(0.35));
+        }
     }
     draw_dragged(bar, ui);
     draw_focus(bar, ui);
+}
+
+/// One thing on the bar, its left at `x`.
+fn draw_item(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan, it: Item, x: f32, w: f32, down: Option<u32>) {
+    let cy = body.y + body.h / 2.0;
+    let r = Rect::new(body.x + x, cy - BTN / 2.0, w, BTN);
+    match it {
+        Item::Start => {
+            highlight(ui, r, START, down);
+            start_logo(ui, r, col::BLUE.lerp(col::CYAN, 0.35));
+            ui.hit(r, START);
+        }
+        Item::Search => {
+            highlight(ui, r, SEARCH, down);
+            ui.icon("\u{E721}", r, 16.0, col::TEXT);
+            ui.hit(r, SEARCH);
+        }
+        Item::Tray => {
+            highlight(ui, r, TRAY, down);
+            ui.icon("\u{E70E}", r, 12.0, col::DIM);
+            ui.hit(r, TRAY);
+        }
+        Item::Notifs => {
+            highlight(ui, r, NOTIFS, down);
+            ui.icon(glyph::BELL, r, 15.0, col::TEXT);
+            badge(ui, r.centered(TILE, TILE), crate::unread::count() as usize);
+            ui.hit(r, NOTIFS);
+        }
+        Item::Lang | Item::Quick | Item::Clock => {
+            let id = match it {
+                Item::Lang => LANG,
+                Item::Quick => QUICK,
+                _ => CLOCK,
+            };
+            highlight(ui, r, id, down);
+            if let Some(f) = sys_face(it) {
+                draw_face(bar, ui, f, r.x, cy, w);
+            }
+            ui.hit(r, id);
+        }
+        Item::Apps => draw_apps(bar, ui, Rect::new(body.x + x, cy - TILE / 2.0, w, TILE), plan.fit),
+        Item::Widget(pos) => draw_widget(bar, ui, pos, plan.small.iter().find(|s| s.0 == pos).map(|s| s.1), body.x + x, cy, w),
+    }
 }
 
 /// Used from the keyboard: a ring around the thing it's on.
@@ -559,9 +641,10 @@ fn end_strip(ui: &mut Ui, clip: Option<Rect>, from: usize) {
     }
 }
 
-/// A widget: the picture the notch drew, at its size.
-fn draw_widget(bar: &mut Bar, ui: &mut Ui, pos: usize, x: f32, cy: f32, w: f32) {
-    let Some(p) = bar.placed.get(pos).cloned() else { return };
+/// A widget: the picture the notch drew, at its size (or a smaller one).
+fn draw_widget(bar: &mut Bar, ui: &mut Ui, pos: usize, small: Option<Size>, x: f32, cy: f32, w: f32) {
+    let Some(mut p) = bar.placed.get(pos).cloned() else { return };
+    p.size = small.unwrap_or(p.size);
     let r = Rect::new(x, cy - nookly_core::surfaces::FACE_H / 2.0, w, nookly_core::surfaces::FACE_H);
     let id = WIDGET + pos as u32;
     // The card is in the picture: the hover only lifts it a little.

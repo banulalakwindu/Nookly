@@ -23,27 +23,18 @@ pub const ITEMS: [(&str, &str, &str); 8] = [
 /// widget): (item, face id, width in DIPs).
 pub const SYS: [(&str, &str, f32); 3] = [("lang", "sys_lang", 34.0), ("quick", "sys_quick", 68.0), ("clock", "sys_clock", 66.0)];
 
-/// An item's width on the bar (DIPs; the apps' depends on how many).
-pub fn item_width(key: &str) -> f32 {
-    match key {
-        "start" | "search" | "notifs" => 38.0,
-        "tray" => 28.0,
-        "apps" => 0.0,
-        k => SYS.iter().find(|s| s.0 == k).map_or(0.0, |s| s.2),
-    }
-}
-
-/// Where something sits on the bar: pinned at the left end, in the middle
-/// (which scrolls when it doesn't all fit), or pinned at the right end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Zone {
+/// The three places things had before there were sections (`bar_layout`,
+/// still read, and written until a section is changed): pinned at the left
+/// end, in the middle, pinned at the right end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Zone {
     Left,
     Mid,
     Right,
 }
 
 impl Zone {
-    pub const ALL: [Zone; 3] = [Zone::Left, Zone::Mid, Zone::Right];
+    const ALL: [Zone; 3] = [Zone::Left, Zone::Mid, Zone::Right];
     fn key(self) -> &'static str {
         match self {
             Zone::Left => "l",
@@ -54,13 +45,31 @@ impl Zone {
     fn from_key(k: &str) -> Option<Zone> {
         Zone::ALL.into_iter().find(|z| z.key() == k)
     }
-    pub fn name(self) -> &'static str {
-        match self {
-            Zone::Left => "Pinned left",
-            Zone::Mid => "In the middle (scrolls)",
-            Zone::Right => "Pinned right",
-        }
-    }
+}
+
+/// The most sections there can be.
+pub const MAX_SECTIONS: usize = 8;
+/// A section's own widest width (DIPs): from, to, and a step.
+pub const SECTION_W: (u32, u32, u32) = (80, 2000, 40);
+/// Where a width of its own starts when it was automatic.
+const SECTION_START: u32 = 320;
+
+/// What a section does with more than its width holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Fit {
+    /// It scrolls with the wheel.
+    #[default]
+    Scroll,
+    /// Smaller widgets, and fewer apps side by side (the rest under "more").
+    Shrink,
+}
+
+/// A part of the bar: what's between two breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Section {
+    /// Its widest width (DIPs; None: as wide as what's in it).
+    pub max: Option<u32>,
+    pub fit: Fit,
 }
 
 /// One thing on the bar: an item (Start, Apps, the clock...) or a widget.
@@ -73,23 +82,42 @@ pub enum Thing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub thing: Thing,
-    pub zone: Zone,
+    /// The section it's in (its place in `sections`).
+    pub sec: usize,
     /// Items can be switched off (widgets are taken off instead).
     pub on: bool,
 }
 
 impl Entry {
-    /// Its width on the bar (DIPs).
-    pub fn width(&self) -> f32 {
+    fn key(&self) -> String {
         match &self.thing {
-            Thing::Item(k) => item_width(k),
-            Thing::Widget(_, size) => size.width(),
+            Thing::Item(k) => k.to_string(),
+            Thing::Widget(id, _) => format!("@{id}"),
+        }
+    }
+    /// In the settings: as before sections (with its place).
+    fn save_old(&self) -> String {
+        let z = Zone::ALL[self.sec.min(2)].key();
+        match &self.thing {
+            Thing::Item(k) => format!("{k}:{z}{}", if self.on { "" } else { ":off" }),
+            Thing::Widget(id, size) => format!("@{id}:{}:{z}", size.key()),
         }
     }
     fn save(&self) -> String {
         match &self.thing {
-            Thing::Item(k) => format!("{k}:{}{}", self.zone.key(), if self.on { "" } else { ":off" }),
-            Thing::Widget(id, size) => format!("@{id}:{}:{}", size.key(), self.zone.key()),
+            Thing::Item(k) => format!("{k}{}", if self.on { "" } else { ":off" }),
+            Thing::Widget(id, size) => format!("@{id}:{}", size.key()),
+        }
+    }
+    /// What it is for the islands before sections: Start and Search, the
+    /// apps, the widgets, the right end.
+    fn kind(&self) -> u8 {
+        match &self.thing {
+            _ if self.sec == 2 => 3,
+            Thing::Item("start" | "search") => 0,
+            Thing::Item("apps") => 1,
+            Thing::Widget(..) => 2,
+            _ => 3,
         }
     }
 }
@@ -107,60 +135,387 @@ fn home(key: &str) -> Zone {
 /// online, so it waits until you add it).
 const DEFAULT_WIDGETS: &str = "system:m";
 
-/// Everything on the bar, in order (`bar_layout`): the left end, the
-/// middle, the right end. Settings from before (`bar_order`, `bar_widgets`
-/// with its pins) are read and moved over.
-pub fn layout(st: &Settings) -> Vec<Entry> {
+/// The sections and everything in them, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub secs: Vec<Section>,
+    pub items: Vec<Entry>,
+}
+
+/// Are the sections yours (`bar_sections`)? Until one is changed they come
+/// from the places before them, and those go on being written.
+fn own_sections(st: &Settings) -> bool {
+    st.extra.contains_key("bar_sections")
+}
+
+fn read_widget(e: &str) -> Option<(Thing, Option<&str>)> {
+    let mut p = e.split(':');
+    let id = p.next()?;
+    let d = def(id)?;
+    let size = p.next().and_then(Size::from_key).filter(|s| d.sizes.contains(s)).unwrap_or(d.default);
+    Some((Thing::Widget(id.to_string(), size), p.next()))
+}
+
+/// Each thing once, and the apps always on.
+fn tidy(v: &mut Vec<Entry>) {
+    let mut seen: Vec<String> = Vec::new();
+    v.retain(|e| {
+        let k = e.key();
+        let new = !seen.contains(&k);
+        seen.push(k);
+        new
+    });
+    for e in v.iter_mut().filter(|e| e.thing == Thing::Item("apps")) {
+        e.on = true;
+    }
+}
+
+/// Items new since the layout was saved go to their home, in the sections
+/// `at` gives for it (the right end's before Notifications).
+fn add_new(v: &mut Vec<Entry>, at: impl Fn(&[Entry], Zone) -> usize) {
+    for (k, _, _) in ITEMS {
+        if v.iter().any(|e| e.thing == Thing::Item(k)) {
+            continue;
+        }
+        let bell = v.iter().position(|e| e.thing == Thing::Item("notifs")).filter(|_| home(k) == Zone::Right);
+        let sec = bell.map_or_else(|| at(v, home(k)), |i| v[i].sec);
+        let to = bell.unwrap_or_else(|| v.iter().rposition(|e| e.sec <= sec).map_or(0, |i| i + 1));
+        v.insert(to, Entry { thing: Thing::Item(k), sec, on: true });
+    }
+}
+
+/// The three places before sections (`bar_layout`; settings from before
+/// that, `bar_order` and `bar_widgets` with its pins, are moved over).
+fn places(st: &Settings) -> Vec<Entry> {
     let mut v: Vec<Entry> = match st.extra.get("bar_layout") {
         Some(raw) => raw
             .split(',')
             .filter_map(|e| {
                 if let Some(w) = e.strip_prefix('@') {
-                    let mut p = w.split(':');
-                    let id = p.next()?;
-                    let d = def(id)?;
-                    let size = p.next().and_then(Size::from_key).filter(|s| d.sizes.contains(s)).unwrap_or(d.default);
-                    let zone = p.next().and_then(Zone::from_key).unwrap_or(Zone::Mid);
-                    Some(Entry { thing: Thing::Widget(id.to_string(), size), zone, on: true })
+                    let (thing, zone) = read_widget(w)?;
+                    Some(Entry { thing, sec: zone.and_then(Zone::from_key).unwrap_or(Zone::Mid) as usize, on: true })
                 } else {
                     let mut p = e.split(':');
                     let k = p.next()?;
                     let key = ITEMS.iter().find(|i| i.0 == k)?.0;
                     let zone = p.next().and_then(Zone::from_key).unwrap_or(home(key));
                     let on = p.next() != Some("off");
-                    Some(Entry { thing: Thing::Item(key), zone, on })
+                    Some(Entry { thing: Thing::Item(key), sec: zone as usize, on })
                 }
             })
             .collect(),
         None => moved_over(st),
     };
-    // Each thing once; Apps always in the middle; items new since it was
-    // saved go to their home (the right end's before Notifications).
-    let mut seen: Vec<String> = Vec::new();
-    v.retain(|e| {
-        let k = match &e.thing {
-            Thing::Item(k) => k.to_string(),
-            Thing::Widget(id, _) => format!("@{id}"),
-        };
-        let new = !seen.contains(&k);
-        seen.push(k);
-        new
-    });
-    for e in v.iter_mut() {
-        if e.thing == Thing::Item("apps") {
-            e.zone = Zone::Mid;
-            e.on = true;
-        }
+    tidy(&mut v);
+    for e in v.iter_mut().filter(|e| e.thing == Thing::Item("apps")) {
+        e.sec = Zone::Mid as usize;
     }
-    for (k, _, _) in ITEMS {
-        if !v.iter().any(|e| e.thing == Thing::Item(k)) {
-            let at = v.iter().position(|e| e.thing == Thing::Item("notifs")).filter(|_| home(k) == Zone::Right).unwrap_or(v.len());
-            v.insert(at, Entry { thing: Thing::Item(k), zone: home(k), on: true });
-        }
-    }
-    // Kept in zone order (left, middle, right).
-    v.sort_by_key(|e| Zone::ALL.iter().position(|z| *z == e.zone));
+    add_new(&mut v, |_, z| z as usize);
+    v.sort_by_key(|e| e.sec);
     v
+}
+
+/// The places as sections: one each, or in the styles in several shapes one
+/// for each island they made (things of a kind).
+fn from_places(v: Vec<Entry>, split: bool) -> Layout {
+    if !split {
+        return Layout { secs: vec![Section::default(); 3], items: v };
+    }
+    let (mut n, mut last): (usize, Option<(usize, Option<u8>)>) = (0, None);
+    let items = v
+        .into_iter()
+        .map(|mut e| {
+            // (What's off makes no island: it stays with what's before it.)
+            let kind = e.on.then(|| e.kind());
+            let (zone, was) = last.unwrap_or((e.sec, kind));
+            let apart = zone != e.sec || kind.zip(was).is_some_and(|(a, b)| a != b);
+            if apart && n + 1 < MAX_SECTIONS {
+                n += 1;
+            }
+            last = Some((e.sec, if apart { kind } else { kind.or(was) }));
+            e.sec = n;
+            e
+        })
+        .collect();
+    Layout { secs: vec![Section::default(); n + 1], items }
+}
+
+/// `start,search|%w320,%shrink,apps,@system:m|tray,clock:off`: sections, each
+/// with what's its own (%) and its things. Anything unknown is left out.
+fn read_sections(raw: &str) -> Layout {
+    let mut l = Layout { secs: Vec::new(), items: Vec::new() };
+    for part in raw.split('|') {
+        if l.secs.len() < MAX_SECTIONS {
+            l.secs.push(Section::default());
+        }
+        let sec = l.secs.len() - 1;
+        for e in part.split(',') {
+            if let Some(o) = e.strip_prefix('%') {
+                if o == "shrink" {
+                    l.secs[sec].fit = Fit::Shrink;
+                } else if let Some(w) = o.strip_prefix('w').and_then(|w| w.parse::<u32>().ok()) {
+                    l.secs[sec].max = Some(w.clamp(SECTION_W.0, SECTION_W.1));
+                }
+            } else if let Some((thing, _)) = e.strip_prefix('@').and_then(read_widget) {
+                l.items.push(Entry { thing, sec, on: true });
+            } else {
+                let mut p = e.split(':');
+                if let Some(i) = p.next().and_then(|k| ITEMS.iter().find(|i| i.0 == k)) {
+                    l.items.push(Entry { thing: Thing::Item(i.0), sec, on: p.next() != Some("off") });
+                }
+            }
+        }
+    }
+    tidy(&mut l.items);
+    let end = l.secs.len() - 1;
+    add_new(&mut l.items, |v, z| match z {
+        Zone::Left => 0,
+        // (Beside the widgets, or in the middle.)
+        Zone::Mid => v.iter().find(|e| matches!(e.thing, Thing::Widget(..))).map_or(end.min(1), |e| e.sec),
+        Zone::Right => end,
+    });
+    l
+}
+
+/// The sections of the bar and what's in them.
+pub fn sections(st: &Settings) -> Layout {
+    match st.extra.get("bar_sections") {
+        Some(raw) => read_sections(raw),
+        None => from_places(places(st), shape(st).split()),
+    }
+}
+
+/// Everything on the bar, in order.
+pub fn layout(st: &Settings) -> Vec<Entry> {
+    sections(st).items
+}
+
+fn save_sections(st: &mut Settings, l: &Layout) {
+    let part = |k: usize, s: &Section| -> String {
+        let own = s.max.map(|w| format!("%w{w}")).into_iter().chain((s.fit == Fit::Shrink).then(|| "%shrink".to_string()));
+        own.chain(l.items.iter().filter(|e| e.sec == k).map(Entry::save)).collect::<Vec<_>>().join(",")
+    };
+    let v: Vec<String> = l.secs.iter().enumerate().map(|(k, s)| part(k, s)).collect();
+    st.extra.insert("bar_sections".into(), v.join("|"));
+}
+
+/// Change the things (not the sections): kept the way they're kept now.
+fn change(st: &mut Settings, f: impl FnOnce(&mut Vec<Entry>, bool)) {
+    if own_sections(st) {
+        let mut l = sections(st);
+        f(&mut l.items, true);
+        save_sections(st, &l);
+    } else {
+        let mut v = places(st);
+        f(&mut v, false);
+        let s: Vec<String> = v.iter().map(Entry::save_old).collect();
+        st.extra.insert("bar_layout".into(), s.join(","));
+    }
+}
+
+/// A row of the list in Settings: a section's start (the first one's can't
+/// be moved), or a thing (its place in `layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Section(usize),
+    Thing(usize),
+}
+
+pub fn rows(l: &Layout) -> Vec<Row> {
+    let mut v = Vec::new();
+    for s in 0..l.secs.len() {
+        v.push(Row::Section(s));
+        v.extend(l.items.iter().enumerate().filter(|(_, e)| e.sec == s).map(|(i, _)| Row::Thing(i)));
+    }
+    v
+}
+
+/// Put the rows in this order (the first is a section).
+fn save_rows(st: &mut Settings, l: &Layout, rows: &[Row]) {
+    let mut n = Layout { secs: Vec::new(), items: Vec::new() };
+    for r in rows {
+        match *r {
+            Row::Section(k) => n.secs.push(l.secs[k]),
+            Row::Thing(k) => n.items.push(Entry { sec: n.secs.len() - 1, ..l.items[k].clone() }),
+        }
+    }
+    save_sections(st, &n);
+}
+
+/// Move a row to place `to` (where it is afterwards): a thing, or a break
+/// (with it the section that starts there).
+pub fn move_row(st: &mut Settings, from: usize, to: usize) {
+    let l = sections(st);
+    let mut v = rows(&l);
+    if from == 0 || from >= v.len() || from == to {
+        return;
+    }
+    let r = v.remove(from);
+    v.insert(to.clamp(1, v.len()), r);
+    save_rows(st, &l, &v);
+}
+
+/// A new section: from the thing at place `at` on (past the last: an empty
+/// one at the end). False: there can't be more, or one starts there already.
+pub fn add_break(st: &mut Settings, at: usize) -> bool {
+    let mut l = sections(st);
+    let sec = l.items.get(at).map_or(l.secs.len(), |e| e.sec + 1);
+    let first = at < l.items.len() && (at == 0 || l.items[at - 1].sec != l.items[at].sec);
+    if l.secs.len() >= MAX_SECTIONS || first {
+        return false;
+    }
+    l.secs.insert(sec, Section::default());
+    for e in l.items.iter_mut().skip(at) {
+        e.sec += 1;
+    }
+    save_sections(st, &l);
+    // In one piece a break is only a gap: the line shows where it is.
+    if !shape(st).split() && !st.extra.contains_key("bar_divider") {
+        st.extra.insert("bar_divider".into(), "1".into());
+    }
+    true
+}
+
+/// Take a break away: what's after it joins the section before.
+pub fn join_section(st: &mut Settings, sec: usize) {
+    let mut l = sections(st);
+    if sec == 0 || sec >= l.secs.len() {
+        return;
+    }
+    l.secs.remove(sec);
+    for e in l.items.iter_mut().filter(|e| e.sec >= sec) {
+        e.sec -= 1;
+    }
+    save_sections(st, &l);
+}
+
+pub fn set_fit(st: &mut Settings, sec: usize, fit: Fit) {
+    let mut l = sections(st);
+    if let Some(s) = l.secs.get_mut(sec) {
+        s.fit = fit;
+        save_sections(st, &l);
+    }
+}
+
+/// A section's widest width: a step up or down, or (0) automatic and back.
+pub fn step_width(st: &mut Settings, sec: usize, by: i32) {
+    let mut l = sections(st);
+    if let Some(s) = l.secs.get_mut(sec) {
+        s.max = match (s.max, by) {
+            (None, _) => Some(SECTION_START),
+            (Some(_), 0) => None,
+            (Some(w), _) => Some((w as i32 + by * SECTION_W.2 as i32).clamp(SECTION_W.0 as i32, SECTION_W.1 as i32) as u32),
+        };
+        save_sections(st, &l);
+    }
+}
+
+/// Back to the sections it comes with. Your widgets stay, and what's off
+/// stays off.
+pub fn reset_sections(st: &mut Settings) {
+    let mut v: Vec<Entry> = ITEMS.iter().filter(|i| home(i.0) == Zone::Left || i.0 == "apps").map(|i| Entry { thing: Thing::Item(i.0), sec: home(i.0) as usize, on: true }).collect();
+    let was = layout(st);
+    v.extend(was.iter().filter(|e| matches!(e.thing, Thing::Widget(..))).map(|e| Entry { sec: Zone::Mid as usize, ..e.clone() }));
+    v.extend(ITEMS.iter().filter(|i| home(i.0) == Zone::Right).map(|i| Entry { thing: Thing::Item(i.0), sec: Zone::Right as usize, on: true }));
+    for e in v.iter_mut() {
+        e.on = was.iter().find(|w| w.thing == e.thing).is_none_or(|w| w.on);
+    }
+    st.extra.remove("bar_sections");
+    st.extra.remove("bar_divider");
+    st.extra.remove("bar_align");
+    for s in Style::ALL {
+        st.extra.remove(&format!("bar_align_{}", s.key()));
+    }
+    change(st, |x, _| *x = v);
+}
+
+/// Where a style puts its sections along the edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    /// The first at the left, the last at the right, the rest between.
+    Spread,
+    /// As Windows has it: in the middle, the last one at the right.
+    End,
+}
+
+impl Align {
+    pub const ALL: [Align; 5] = [Align::Left, Align::Center, Align::Right, Align::Spread, Align::End];
+    pub fn key(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+            Align::Spread => "spread",
+            Align::End => "end",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Align::Left => "Left",
+            Align::Center => "Centre",
+            Align::Right => "Right",
+            Align::Spread => "Spaced",
+            Align::End => "Like Windows",
+        }
+    }
+    /// From one end of the screen to the other.
+    pub fn wide(self) -> bool {
+        matches!(self, Align::Spread | Align::End)
+    }
+}
+
+/// Each style's own (`bar_align_<style>`); unless it's set, the one there
+/// was for all (`bar_align`), and what the style came with.
+pub fn align(st: &Settings, style: Style) -> Align {
+    let of = |k: &str| st.extra.get(k).and_then(|v| Align::ALL.into_iter().find(|a| a.key() == v));
+    of(&format!("bar_align_{}", style.key())).unwrap_or_else(|| match of("bar_align") {
+        Some(Align::Left) => Align::Left,
+        _ if matches!(style, Style::Classic | Style::Bare) => Align::End,
+        _ => Align::Center,
+    })
+}
+
+pub fn set_align(st: &mut Settings, a: Align) {
+    let k = format!("bar_align_{}", shape(st).style.key());
+    st.extra.insert(k, a.key().into());
+}
+
+/// Where the sections go in `span` (each one's left, from 0), at least `gap`
+/// apart. `end`: the last of them is the one Windows has at the right.
+pub fn place(align: Align, widths: &[f32], gap: f32, span: f32, end: bool) -> Vec<f32> {
+    let n = widths.len();
+    let total = widths.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
+    let free = (span - total).max(0.0);
+    let last = widths.last().copied().unwrap_or(0.0);
+    let (mut x, mut step) = (free / 2.0, gap);
+    match align {
+        Align::Left => x = 0.0,
+        Align::Right => x = free,
+        Align::Spread if n > 1 => (x, step) = (0.0, gap + free / (n - 1) as f32),
+        // (In the middle of the screen, as long as the last leaves room.)
+        Align::End if n > 1 && end => x = ((span - (total - last - gap)) / 2.0).clamp(0.0, free),
+        _ => {}
+    }
+    let mut v: Vec<f32> = widths
+        .iter()
+        .map(|w| {
+            let at = x;
+            x += w + step;
+            at
+        })
+        .collect();
+    if align == Align::End && n > 1 && end {
+        v[n - 1] = (span - last).max(v[n - 1]);
+    }
+    v
+}
+
+/// A thin line at each break (where the sections aren't islands).
+pub fn divider(st: &Settings) -> bool {
+    flag(st, "bar_divider", false) && shape(st).style != Style::Islands
 }
 
 /// The layout from the settings before it (the items' order with the
@@ -199,18 +554,13 @@ fn moved_over(st: &Settings) -> Vec<Entry> {
     for k in &saved {
         if k == "widgets" {
             for (id, size, zone) in &widgets {
-                v.push(Entry { thing: Thing::Widget(id.clone(), *size), zone: *zone, on: true });
+                v.push(Entry { thing: Thing::Widget(id.clone(), *size), sec: *zone as usize, on: true });
             }
         } else if let Some(i) = ITEMS.iter().find(|i| i.0 == k) {
-            v.push(Entry { thing: Thing::Item(i.0), zone: home(i.0), on: !off.contains(k) });
+            v.push(Entry { thing: Thing::Item(i.0), sec: home(i.0) as usize, on: !off.contains(k) });
         }
     }
     v
-}
-
-fn save_layout(st: &mut Settings, v: &[Entry]) {
-    let s: Vec<String> = v.iter().map(Entry::save).collect();
-    st.extra.insert("bar_layout".into(), s.join(","));
 }
 
 /// The items, in order, and whether each is on.
@@ -261,63 +611,11 @@ pub fn anywhere(st: &Settings, key: &str) -> bool {
 
 /// Switch an item on or off.
 pub fn set_shown(st: &mut Settings, key: &str, shown: bool) {
-    let mut v = layout(st);
-    if let Some(e) = v.iter_mut().find(|e| matches!(e.thing, Thing::Item(k) if k == key)) {
-        e.on = shown || key == "apps";
-        save_layout(st, &v);
-    }
-}
-
-/// Move the thing at place `from` (in `layout`) to place `to`, into the
-/// zone of what's there (`zone` for an empty zone's place).
-pub fn move_entry(st: &mut Settings, from: usize, to: usize, zone: Zone) {
-    let mut v = layout(st);
-    if from >= v.len() {
-        return;
-    }
-    let mut e = v.remove(from);
-    if e.thing != Thing::Item("apps") {
-        e.zone = zone;
-    }
-    let to = to.min(v.len());
-    v.insert(to, e);
-    save_layout(st, &v);
-}
-
-/// Put the thing at place `k` in another zone (at that zone's inner end:
-/// next to the middle).
-pub fn set_zone(st: &mut Settings, k: usize, zone: Zone) {
-    let mut v = layout(st);
-    if k >= v.len() || v[k].thing == Thing::Item("apps") || v[k].zone == zone {
-        return;
-    }
-    let mut e = v.remove(k);
-    e.zone = zone;
-    let at = match zone {
-        Zone::Left => v.iter().rposition(|x| x.zone == Zone::Left).map_or(0, |i| i + 1),
-        Zone::Mid => v.iter().rposition(|x| x.zone != Zone::Right).map_or(0, |i| i + 1),
-        Zone::Right => v.iter().position(|x| x.zone == Zone::Right).unwrap_or(v.len()),
-    };
-    v.insert(at, e);
-    save_layout(st, &v);
-}
-
-/// How wide the pinned ends would be (DIPs) with the thing at place `k`
-/// in `zone`.
-pub fn pinned_width(st: &Settings, k: usize, zone: Zone) -> f32 {
-    layout(st)
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| e.on && if *i == k { zone != Zone::Mid } else { e.zone != Zone::Mid })
-        // (The same gap the taskbar leaves between pinned things.)
-        .map(|(_, e)| e.width() + 8.0)
-        .sum()
-}
-
-/// The pinned ends may take this much of a bar `bar_w` DIPs wide, so the
-/// middle keeps room for a few apps.
-pub fn pin_room(bar_w: f32) -> f32 {
-    (bar_w - 4.0 * 42.0 - 80.0).max(0.0)
+    change(st, |v, _| {
+        if let Some(e) = v.iter_mut().find(|e| matches!(e.thing, Thing::Item(k) if k == key)) {
+            e.on = shown || key == "apps";
+        }
+    });
 }
 
 pub fn flag(st: &Settings, key: &str, default: bool) -> bool {
@@ -621,21 +919,11 @@ pub fn def(id: &str) -> Option<&'static Def> {
     CATALOG.iter().find(|d| d.id == id)
 }
 
-/// Where a widget sits (from its zone): in the middle with the apps (it
-/// scrolls with them when they don't fit), or pinned at an end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pin {
-    No,
-    Left,
-    Right,
-}
-
 /// A widget placed on the taskbar, at a size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub id: String,
     pub size: Size,
-    pub pin: Pin,
 }
 
 impl Placed {
@@ -654,68 +942,60 @@ pub fn placed(st: &Settings) -> Vec<Placed> {
     layout(st)
         .into_iter()
         .filter_map(|e| match e.thing {
-            Thing::Widget(id, size) => Some(Placed {
-                id,
-                size,
-                pin: match e.zone {
-                    Zone::Left => Pin::Left,
-                    Zone::Mid => Pin::No,
-                    Zone::Right => Pin::Right,
-                },
-            }),
+            Thing::Widget(id, size) => Some(Placed { id, size }),
             _ => None,
         })
         .collect()
 }
 
-/// The place in `layout` of the widget at place `pos` among the widgets.
-pub fn widget_entry(st: &Settings, pos: usize) -> Option<usize> {
-    layout(st).iter().enumerate().filter(|(_, e)| matches!(e.thing, Thing::Widget(..))).nth(pos).map(|(i, _)| i)
+/// The place in `v` of the widget at place `pos` among the widgets.
+fn widget_at(v: &[Entry], pos: usize) -> Option<usize> {
+    v.iter().enumerate().filter(|(_, e)| matches!(e.thing, Thing::Widget(..))).nth(pos).map(|(i, _)| i)
 }
 
-/// Put a widget on the taskbar (at the end of the middle, its usual size);
-/// each widget goes on once (its size says how much it shows).
+/// Put a widget on the taskbar (its usual size), after the other widgets
+/// beside the apps; each goes on once (its size says how much it shows).
 pub fn add_widget(st: &mut Settings, id: &str) {
     let Some(d) = def(id) else { return };
-    let mut v = layout(st);
-    if v.iter().any(|e| matches!(&e.thing, Thing::Widget(x, _) if x == id)) {
+    if placed(st).iter().any(|p| p.id == id) {
         return;
     }
-    let at = v.iter().rposition(|x| x.zone != Zone::Right).map_or(0, |i| i + 1);
-    v.insert(at, Entry { thing: Thing::Widget(id.to_string(), d.default), zone: Zone::Mid, on: true });
-    save_layout(st, &v);
+    let thing = Thing::Widget(id.to_string(), d.default);
+    change(st, |v, own| {
+        let apps = v.iter().position(|e| e.thing == Thing::Item("apps")).unwrap_or(0);
+        let end = v.last().map_or(0, |e| e.sec);
+        // (Never into the last section: that's the right end's.)
+        let beside = |e: &Entry| e.sec == v[apps].sec || (e.sec > v[apps].sec && e.sec < end && matches!(e.thing, Thing::Widget(..)));
+        let near = if own { v.iter().rposition(beside).unwrap_or(apps) } else { v.iter().rposition(|e| e.sec < 2).unwrap_or(apps) };
+        let sec = if own { v[near].sec } else { Zone::Mid as usize };
+        v.insert(near + 1, Entry { thing, sec, on: true });
+    });
 }
 
 /// Take the widget at `pos` off the taskbar.
 pub fn remove_widget(st: &mut Settings, pos: usize) {
-    if let Some(k) = widget_entry(st, pos) {
-        let mut v = layout(st);
-        v.remove(k);
-        save_layout(st, &v);
-    }
+    change(st, |v, _| {
+        if let Some(k) = widget_at(v, pos) {
+            v.remove(k);
+        }
+    });
 }
 
 /// Change the size of the widget at `pos`.
 pub fn resize_widget(st: &mut Settings, pos: usize, size: Size) {
-    let Some(k) = widget_entry(st, pos) else { return };
-    let mut v = layout(st);
-    if let Thing::Widget(id, s) = &mut v[k].thing {
-        if def(id).is_some_and(|d| d.sizes.contains(&size)) {
-            *s = size;
-            save_layout(st, &v);
+    change(st, |v, _| {
+        if let Some(Thing::Widget(id, s)) = widget_at(v, pos).map(|k| &mut v[k].thing) {
+            if def(id).is_some_and(|d| d.sizes.contains(&size)) {
+                *s = size;
+            }
         }
-    }
+    });
 }
 
-/// Pin the widget at `pos` left or right, or let it scroll.
-pub fn pin_widget(st: &mut Settings, pos: usize, pin: Pin) {
-    if let Some(k) = widget_entry(st, pos) {
-        set_zone(st, k, match pin {
-            Pin::Left => Zone::Left,
-            Pin::No => Zone::Mid,
-            Pin::Right => Zone::Right,
-        });
-    }
+/// The sizes of a widget smaller than this one, the nearest first.
+pub fn smaller(id: &str, size: Size) -> Vec<Size> {
+    let has = def(id).map_or(&[][..], |d| d.sizes);
+    has.iter().rev().copied().filter(|s| s.width() < size.width()).collect()
 }
 
 /// The faces the notch draws for the taskbar (each widget and size once),
@@ -726,10 +1006,17 @@ pub fn faces(st: &Settings) -> Vec<Placed> {
     }
     let on = |key: &str| anywhere(st, key);
     let mut v = placed(st);
+    // In a section that shrinks, the smaller ones too.
+    let l = sections(st);
+    for e in l.items.iter().filter(|e| l.secs[e.sec].fit == Fit::Shrink) {
+        if let Thing::Widget(id, size) = &e.thing {
+            v.extend(smaller(id, *size).into_iter().map(|size| Placed { id: id.clone(), size }));
+        }
+    }
     // The right end's language, Wi-Fi / sound / battery and clock.
     for (item, id, _) in SYS {
         if on(item) {
-            v.push(Placed { id: id.to_string(), size: Size::S, pin: Pin::No });
+            v.push(Placed { id: id.to_string(), size: Size::S });
         }
     }
     let mut seen = Vec::new();
@@ -764,7 +1051,18 @@ mod tests {
     }
 
     fn keys(s: &Settings) -> Vec<String> {
-        layout(s).iter().map(|e| e.save()).collect()
+        places(s).iter().map(|e| e.save_old()).collect()
+    }
+
+    /// The sections, as they'd be saved.
+    fn secs(s: &Settings) -> String {
+        let mut c = s.clone();
+        save_sections(&mut c, &sections(s));
+        c.extra["bar_sections"].clone()
+    }
+
+    fn set(s: &mut Settings, k: &str, v: &str) {
+        s.extra.insert(k.into(), v.into());
     }
 
     #[test]
@@ -804,35 +1102,105 @@ mod tests {
         s.extra.insert("bar_off".into(), "search".into());
         s.extra.insert("bar_widgets".into(), "clock:s,date:m:r,cpu:m:l".into());
         assert_eq!(keys(&s), ["start:l", "search:l:off", "@cpu:m:l", "apps:m", "@clock:s:m", "@date:m:r", "tray:r", "lang:r", "quick:r", "clock:r", "notifs:r"]);
-        assert_eq!(placed(&s)[2].pin, Pin::Right);
+        assert_eq!(secs(&s), "start,search:off,@cpu:m|apps,@clock:s|@date:m,tray,lang,quick,clock,notifs");
     }
 
     #[test]
-    fn zones_and_moves() {
+    fn places_become_sections() {
         let mut s = st();
+        assert_eq!(secs(&s), "start,search|apps,@system:m|tray,lang,quick,clock,notifs");
+        // Changing what's on it isn't changing the sections: still kept as before.
         add_widget(&mut s, "clock");
         add_widget(&mut s, "clock");
         assert_eq!(ids(&s), ["system:m", "clock:m"]);
-        // Pin the clock right: at the right end's inner side.
-        pin_widget(&mut s, 1, Pin::Right);
-        assert_eq!(keys(&s)[4], "@clock:m:r");
-        // Hidden icons into the middle: it scrolls now.
-        let k = layout(&s).iter().position(|e| e.thing == Thing::Item("tray")).unwrap();
-        set_zone(&mut s, k, Zone::Mid);
-        assert_eq!(layout(&s).iter().find(|e| e.thing == Thing::Item("tray")).unwrap().zone, Zone::Mid);
-        // Apps never leave the middle.
-        let a = layout(&s).iter().position(|e| e.thing == Thing::Item("apps")).unwrap();
-        set_zone(&mut s, a, Zone::Left);
-        assert_eq!(layout(&s)[a].zone, Zone::Mid);
-        // A drag to the front: into the left end.
-        let n = layout(&s).len();
-        move_entry(&mut s, n - 1, 0, Zone::Left);
-        assert_eq!(keys(&s)[0], "notifs:l");
-        resize_widget(&mut s, 0, Size::S);
-        remove_widget(&mut s, 1);
-        assert_eq!(ids(&s), ["system:m"]);
+        resize_widget(&mut s, 0, Size::L);
         set_shown(&mut s, "search", false);
-        assert!(!order(&s).iter().find(|x| x.0 == "search").unwrap().1);
+        assert!(!s.extra.contains_key("bar_sections"));
+        assert_eq!(secs(&s), "start,search:off|apps,@system:l,@clock:m|tray,lang,quick,clock,notifs");
+        // As islands each kind was its own, and what's off makes none.
+        set(&mut s, "bar_style", "islands");
+        set(&mut s, "bar_layout", "@weather:m:l,@media:l:l,start:m,search:m:off,apps:m,lang:r,@recycle:s:r,quick:r,notifs:r,tray:r,clock:r:off");
+        assert_eq!(secs(&s), "@weather:m,@media:l|start,search:off|apps|lang,@recycle:s,quick,notifs,tray,clock:off");
+        set(&mut s, "bar_layout", "search:l:off,start:l,tray:m:off,apps:m,notifs:r");
+        assert_eq!(secs(&s), "search:off,start|tray:off,apps|lang,quick,clock,notifs");
+    }
+
+    #[test]
+    fn rows_and_breaks_move() {
+        let mut s = st();
+        // Row 0 is the first section; the system widget is row 5.
+        assert_eq!(rows(&sections(&s))[3..6], [Row::Section(1), Row::Thing(2), Row::Thing(3)]);
+        move_row(&mut s, 5, 1);
+        assert_eq!(secs(&s), "@system:m,start,search|apps|tray,lang,quick,clock,notifs");
+        // The apps go anywhere too, and a break takes its section along.
+        step_width(&mut s, 1, 0);
+        set_fit(&mut s, 1, Fit::Shrink);
+        move_row(&mut s, 4, 2);
+        assert_eq!(secs(&s), "@system:m|%w320,%shrink,start,search,apps|tray,lang,quick,clock,notifs");
+        move_row(&mut s, 0, 3);
+        move_row(&mut s, 99, 3);
+        assert_eq!(sections(&s).secs.len(), 3);
+        // A break before the search; not twice at one place.
+        assert!(add_break(&mut s, 2) && !add_break(&mut s, 2) && !add_break(&mut s, 0));
+        assert_eq!(secs(&s), "@system:m|%w320,%shrink,start|search,apps|tray,lang,quick,clock,notifs");
+        assert_eq!(s.extra["bar_divider"], "1");
+        join_section(&mut s, 0);
+        join_section(&mut s, 1);
+        assert_eq!(secs(&s), "@system:m,start|search,apps|tray,lang,quick,clock,notifs");
+        // An empty one at the end, up to the most there can be.
+        let n = layout(&s).len();
+        while add_break(&mut s, n) {}
+        assert_eq!(sections(&s).secs.len(), MAX_SECTIONS);
+        assert_eq!(layout(&s).len(), n);
+        add_widget(&mut s, "clock");
+        assert_eq!(layout(&s)[4], Entry { thing: Thing::Widget("clock".into(), Size::M), sec: 1, on: true });
+        // What it comes with, but your widgets.
+        reset_sections(&mut s);
+        assert_eq!(secs(&s), "start,search|apps,@system:m,@clock:m|tray,lang,quick,clock,notifs");
+        assert!(!s.extra.contains_key("bar_divider") && !own_sections(&s));
+    }
+
+    #[test]
+    fn odd_sections_are_harmless() {
+        let mut s = st();
+        for raw in ["", "|", "||||||||||||||", "%w5,%what,nonsense,@nope:m|%wx", "apps,apps|start:off|apps:off", "|start|", "@system:q|@system:m"] {
+            set(&mut s, "bar_sections", raw);
+            let l = sections(&s);
+            assert!((1..=MAX_SECTIONS).contains(&l.secs.len()), "{raw}");
+            assert!(ITEMS.iter().all(|i| l.items.iter().filter(|e| e.thing == Thing::Item(i.0)).count() == 1), "{raw}");
+            assert!(l.items.iter().all(|e| e.sec < l.secs.len()) && l.items.windows(2).all(|w| w[0].sec <= w[1].sec), "{raw}");
+            assert!(l.items.iter().any(|e| e.thing == Thing::Item("apps") && e.on), "{raw}");
+            // Saved and read again it's the same.
+            let k = secs(&s);
+            set(&mut s, "bar_sections", &k);
+            assert_eq!(sections(&s), l, "{raw}");
+        }
+        set(&mut s, "bar_sections", "%w5,apps|%w99999,start");
+        assert_eq!(sections(&s).secs.iter().map(|x| x.max).collect::<Vec<_>>(), [Some(80), Some(2000)]);
+    }
+
+    #[test]
+    fn each_style_keeps_its_alignment() {
+        let mut s = st();
+        assert_eq!(Style::ALL.map(|x| align(&s, x)), [Align::Center, Align::Center, Align::Center, Align::End, Align::End]);
+        set(&mut s, "bar_align", "left");
+        set(&mut s, "bar_style", "islands");
+        set_align(&mut s, Align::Spread);
+        assert_eq!(Style::ALL.map(|x| align(&s, x)), [Align::Left, Align::Spread, Align::Left, Align::Left, Align::Left]);
+        // Islands are apart anyway.
+        set(&mut s, "bar_divider", "1");
+        assert!(!divider(&s));
+        set(&mut s, "bar_style", "bare");
+        assert!(divider(&s));
+    }
+
+    #[test]
+    fn a_section_that_shrinks_has_smaller_faces() {
+        let mut s = st();
+        set(&mut s, "taskbar_on", "1");
+        set(&mut s, "bar_sections", "apps,@cpu:l|@clock:l,@quote:w|%shrink,@weather:l,@system:m");
+        let f: Vec<String> = faces(&s).iter().map(|p| p.face()).filter(|f| !f.starts_with("sys_")).collect();
+        assert_eq!(f, ["cpu@l", "clock@l", "quote@w", "weather@l", "system@m", "weather@m", "weather@s"]);
     }
 
     #[test]

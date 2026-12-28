@@ -11,7 +11,7 @@
 
 use nookly_core::gfx::*;
 use nookly_core::shell;
-use nookly_core::surfaces::{COMMAND_AUTOHIDE, COMMAND_MSG, COMMAND_SETTINGS};
+use nookly_core::surfaces::{COMMAND_AUTOHIDE, COMMAND_BREAK, COMMAND_JOIN, COMMAND_MSG, COMMAND_SECTIONS, COMMAND_SETTINGS};
 use nookly_core::ui::Ui;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -39,6 +39,11 @@ pub enum Cmd {
     TaskManager,
     Desktop,
     AutoHide,
+    /// A new section from this place in the layout on.
+    Break(usize),
+    /// This section joins the one before it.
+    Join(usize),
+    Sections,
     /// One of the app's recent files or tasks.
     Jump(usize),
 }
@@ -157,16 +162,29 @@ impl Menu {
         Menu { app: None, group: Some(g), rows: vec![row("\u{E7A7}", "Undo collection", Cmd::Undo)], sel: None, jump: Vec::new() }
     }
 
-    fn for_bar(autohide: bool) -> Menu {
+    /// `here`: the breaks there can be at the thing it was opened on.
+    fn for_bar(autohide: bool, here: Breaks) -> Menu {
         let mut hide = row("\u{E70D}", "Auto-hide", Cmd::AutoHide);
         hide.on = Some(autohide);
-        let rows = vec![
+        let mut rows = Vec::new();
+        if let Some(k) = here.before {
+            rows.push(row("\u{E710}", "Start a section here", Cmd::Break(k)));
+        }
+        if let Some(k) = here.after {
+            rows.push(row("\u{E710}", "Start a section after this", Cmd::Break(k)));
+        }
+        if let Some(k) = here.join {
+            rows.push(row("\u{E711}", "Join with the section before", Cmd::Join(k)));
+        }
+        rows.push(row("\u{E8FD}", "Sections\u{2026}", Cmd::Sections));
+        rows.push(line());
+        rows.extend([
             row(glyph::SETTINGS, "Taskbar settings", Cmd::Settings),
             row("\u{E9D9}", "Task Manager", Cmd::TaskManager),
             row("\u{E7F4}", "Show desktop", Cmd::Desktop),
             line(),
             hide,
-        ];
+        ]);
         Menu { app: None, group: None, rows, sel: None, jump: Vec::new() }
     }
 
@@ -187,6 +205,28 @@ impl Menu {
             }
         }
         None
+    }
+}
+
+/// Where a break could go, or go away, at a thing on the bar.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Breaks {
+    before: Option<usize>,
+    after: Option<usize>,
+    join: Option<usize>,
+}
+
+/// At the thing at `x` on the bar (or the nearest one), in the layout `v`.
+fn breaks(v: &[(items::Item, usize)], it: items::Item, sections: usize) -> Breaks {
+    use nookly_core::barcfg::MAX_SECTIONS;
+    let Some(k) = v.iter().position(|e| e.0 == it) else { return Breaks::default() };
+    let sec = v[k].1;
+    let same = |j: usize| v.get(j).is_some_and(|e| e.1 == sec);
+    let more = sections < MAX_SECTIONS;
+    Breaks {
+        before: (more && k > 0 && same(k - 1)).then_some(k),
+        after: (more && same(k + 1)).then_some(k + 1),
+        join: (sec > 0 && (k == 0 || !same(k - 1))).then_some(sec),
     }
 }
 
@@ -222,7 +262,11 @@ pub fn open(bar: &mut Bar, id: Option<u32>, x: f32) {
         },
         // A row of the menu itself.
         Some(i) if (ID..ID + 100).contains(&i) => return,
-        _ => Menu::for_bar(bar.autohide()),
+        _ => {
+            let v: Vec<_> = items::entries(&bar.settings).into_iter().map(|(it, e)| (it, e.sec)).collect();
+            let here = bar.thing_at(x).map_or(Breaks::default(), |it| breaks(&v, it, bar.sections.list.len()));
+            Menu::for_bar(bar.autohide(), here)
+        }
     };
     // Over its tile, when it's a tile's.
     let tile = id.is_some_and(|i| i >= items::APP && !(items::WIDGET..items::WIDGET + 500).contains(&i));
@@ -330,8 +374,11 @@ fn pick(bar: &mut Bar, i: usize) {
                 jump::open(e);
             }
         }
-        (Cmd::Settings, _) => command(COMMAND_SETTINGS),
-        (Cmd::AutoHide, _) => command(COMMAND_AUTOHIDE),
+        (Cmd::Settings, _) => command(COMMAND_SETTINGS, 0),
+        (Cmd::Sections, _) => command(COMMAND_SECTIONS, 0),
+        (Cmd::Break(k), _) => command(COMMAND_BREAK, k),
+        (Cmd::Join(k), _) => command(COMMAND_JOIN, k),
+        (Cmd::AutoHide, _) => command(COMMAND_AUTOHIDE, 0),
         (Cmd::TaskManager, _) => apps::launch("taskmgr.exe"),
         (Cmd::Desktop, _) => show_desktop(),
         _ => {}
@@ -343,7 +390,7 @@ pub fn show_desktop() {
 }
 
 /// The settings are the notch's: it does it.
-fn command(what: usize) {
+fn command(what: usize, at: usize) {
     unsafe {
         if let Some(notch) = crate::notch_window() {
             let msg = RegisterWindowMessageW(COMMAND_MSG);
@@ -351,7 +398,7 @@ fn command(what: usize) {
             let mut pid = 0u32;
             GetWindowThreadProcessId(notch, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
-            let _ = PostMessageW(Some(notch), msg, WPARAM(what), LPARAM(0));
+            let _ = PostMessageW(Some(notch), msg, WPARAM(what), LPARAM(at as isize));
         }
     }
 }
@@ -438,20 +485,34 @@ mod tests {
 
     #[test]
     fn arrows_skip_lines_and_go_round() {
-        let mut m = Menu::for_bar(false);
+        // Sections | settings, Task Manager, desktop | auto-hide.
+        let mut m = Menu::for_bar(false, Breaks::default());
         assert_eq!(m.next(true), Some(0));
-        m.sel = Some(2);
-        assert_eq!(m.next(true), Some(4));
         m.sel = Some(4);
+        assert_eq!(m.next(true), Some(6));
+        m.sel = Some(6);
         assert_eq!(m.next(true), Some(0));
-        assert_eq!(m.next(false), Some(2));
-        m.sel = None;
         assert_eq!(m.next(false), Some(4));
+        m.sel = None;
+        assert_eq!(m.next(false), Some(6));
+    }
+
+    #[test]
+    fn breaks_where_they_make_sense() {
+        use items::Item;
+        let v = [(Item::Start, 0), (Item::Search, 0), (Item::Apps, 1), (Item::Clock, 3)];
+        let at = |it| breaks(&v, it, 4);
+        assert_eq!(at(Item::Start), Breaks { before: None, after: Some(1), join: None });
+        assert_eq!(at(Item::Search), Breaks { before: Some(1), after: None, join: None });
+        assert_eq!(at(Item::Apps), Breaks { before: None, after: None, join: Some(1) });
+        assert_eq!(at(Item::Clock), Breaks { before: None, after: None, join: Some(3) });
+        assert_eq!(at(Item::Tray), Breaks::default());
+        assert_eq!(breaks(&v, Item::Search, 8), Breaks::default());
     }
 
     #[test]
     fn height_counts_rows_and_lines() {
-        let m = Menu::for_bar(true);
-        assert_eq!(m.size().1, PAD * 2.0 + 4.0 * ROW + LINE);
+        let m = Menu::for_bar(true, Breaks { before: Some(1), after: None, join: None });
+        assert_eq!(m.size().1, PAD * 2.0 + 6.0 * ROW + 2.0 * LINE);
     }
 }
