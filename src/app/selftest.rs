@@ -1074,7 +1074,7 @@ pub fn selftest() -> String {
                     let none = bar_rows(&a.settings).2.is_empty();
                     a.sw_click_id(S_SEC_SPLIT);
                     if let Some(sw) = a.swin.as_mut() {
-                        sw.list_scroll = 0.0;
+                        sw.list_scroll = 160.0;
                     }
                     a.sw_render();
                     let own = |a: &App| sections(&a.settings).items.iter().find(|e| e.thing == crate::barcfg::Thing::App("files".into())).map(|e| e.sec);
@@ -1095,6 +1095,9 @@ pub fn selftest() -> String {
                     out += &format!("{} Taskbar > Sections: apps split between sections (off {none}, listed {listed}, moved {moved}, off again {off}, back {back})\n", if ok { "OK  " } else { "FAIL" });
                     a.settings = was;
                     a.settings.save();
+                    if let Some(sw) = a.swin.as_mut() {
+                        sw.list_scroll = 0.0;
+                    }
                     a.sw_render();
                 }
                 // Its name: typed, with Esc not kept, and moved by Alt+Down.
