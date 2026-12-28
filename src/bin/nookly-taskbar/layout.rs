@@ -114,19 +114,19 @@ mod tests {
     #[test]
     fn sections_line_up() {
         let w = [100.0, 200.0, 100.0];
-        assert_eq!(place(Align::Left, &w, 10.0, 1000.0, true), [0.0, 110.0, 320.0]);
-        assert_eq!(place(Align::Center, &w, 10.0, 1000.0, true), [290.0, 400.0, 610.0]);
-        assert_eq!(place(Align::Right, &w, 10.0, 1000.0, true), [580.0, 690.0, 900.0]);
-        assert_eq!(place(Align::Spread, &w, 10.0, 1000.0, true), [0.0, 400.0, 900.0]);
-        assert_eq!(place(Align::End, &w, 10.0, 1000.0, true), [345.0, 455.0, 900.0]);
+        assert_eq!(place(Align::Left, &w, 10.0, 1000.0, Some(0.0)), [0.0, 110.0, 320.0]);
+        assert_eq!(place(Align::Center, &w, 10.0, 1000.0, Some(0.0)), [290.0, 400.0, 610.0]);
+        assert_eq!(place(Align::Right, &w, 10.0, 1000.0, Some(0.0)), [580.0, 690.0, 900.0]);
+        assert_eq!(place(Align::Spread, &w, 10.0, 1000.0, Some(0.0)), [0.0, 400.0, 900.0]);
+        assert_eq!(place(Align::End, &w, 10.0, 1000.0, Some(0.0)), [345.0, 455.0, 900.0]);
         // Its right end isn't on this screen: the rest stays in the middle.
-        assert_eq!(place(Align::End, &w, 10.0, 1000.0, false), place(Align::Center, &w, 10.0, 1000.0, false));
+        assert_eq!(place(Align::End, &w, 10.0, 1000.0, None), place(Align::Center, &w, 10.0, 1000.0, None));
         // One alone, none, and no room to spare: never on top of each other.
         for a in Align::ALL {
-            assert!(place(a, &[], 10.0, 100.0, true).is_empty());
-            assert!((0.0..=60.0).contains(&place(a, &[40.0], 10.0, 100.0, true)[0]));
+            assert!(place(a, &[], 10.0, 100.0, Some(0.0)).is_empty());
+            assert!((0.0..=60.0).contains(&place(a, &[40.0], 10.0, 100.0, Some(0.0))[0]));
             for span in [300.0, 420.0, 430.0, 500.0, 700.0] {
-                let v = place(a, &w, 10.0, span, true);
+                let v = place(a, &w, 10.0, span, Some(0.0));
                 assert!((1..3).all(|i| v[i] >= v[i - 1] + w[i - 1] + 9.99) && v[0] >= 0.0, "{a:?} {span} {v:?}");
                 assert!(span < 420.0 || v[2] + w[2] <= span + 0.01, "{a:?} {span} {v:?}");
             }

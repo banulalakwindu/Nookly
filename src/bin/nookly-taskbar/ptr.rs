@@ -172,8 +172,43 @@ pub mod walk {
                 let ms = ms.trim_start_matches('~').parse().unwrap_or(500);
                 let Some((x, y)) = place(x, y) else { continue };
                 visit(x, y, ms, slow);
+                if let Some(what) = p.get(3) {
+                    press(x, y, what);
+                    std::thread::sleep(Duration::from_millis(ms));
+                    crate::dbg_log(&format!("walk: did {what}"));
+                }
             }
         });
+    }
+
+    /// `w-3`: the wheel, three notches down; `l`, `r`: a click. Only on a
+    /// window of our own.
+    fn press(x: i32, y: i32, what: &str) {
+        unsafe {
+            let h = WindowFromPoint(POINT { x, y });
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != std::process::id() {
+                return;
+            }
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            let at = LPARAM((((x - r.left) & 0xFFFF) | ((y - r.top) << 16)) as isize);
+            let post = |m: u32, w: usize| {
+                let _ = PostMessageW(Some(h), m, WPARAM(w), at);
+            };
+            match what {
+                "l" => {
+                    post(WM_LBUTTONDOWN, 0);
+                    post(WM_LBUTTONUP, 0);
+                }
+                "r" => post(WM_RBUTTONUP, 0),
+                w => {
+                    let n: i32 = w.trim_start_matches('w').parse().unwrap_or(0);
+                    post(WM_MOUSEWHEEL, (((n * 120) & 0xFFFF) as usize) << 16);
+                }
+            }
+        }
     }
 
     fn place(x: &str, y: i32) -> Option<(i32, i32)> {

@@ -2361,7 +2361,7 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
     let total: f32 = parts.iter().map(|p| p.0).sum::<f32>() + space * 2.0;
     // (Where they go, as the taskbar works it out.)
     let span = screen.w - 8.0;
-    let at = crate::barcfg::place(align, &parts.map(|p| p.0), space, span, true);
+    let at = crate::barcfg::place(align, &parts.map(|p| p.0), space, span, Some(space));
     let wide = align.wide();
     let from = screen.x + 4.0 + if wide { 0.0 } else { at[0] };
     let fill = if th.glass { hex(0xFFFFFF).with_a(0.24) } else { th.bg.with_a(s.opacity) };
@@ -2819,10 +2819,11 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             let style = crate::barcfg::shape(st).style;
             let is = crate::barcfg::align(st, style);
             let mut row = c.cut_top(28.0, 8.0);
-            let name = row.cut_left(118.0, 8.0);
+            let name = row.cut_left(96.0, 8.0);
             let label = format!("{} sits", style.name());
             ui.text(&label, name, 12.5, col::TEXT, Weight::Semi, Align::Left);
-            for (i, (cell, a)) in row.columns(5, 5.0).into_iter().zip(crate::barcfg::Align::ALL).enumerate() {
+            let last = row.cut_right(94.0, 5.0);
+            for (i, (cell, a)) in row.columns(4, 5.0).into_iter().chain([last]).zip(crate::barcfg::Align::ALL).enumerate() {
                 ui.chip(cell, a.name(), S_SEC_ALIGN + i as u32, a == is, accent);
                 fit(ui, tight, a.name(), 11.5, Weight::Semi, cell.w - 8.0);
             }

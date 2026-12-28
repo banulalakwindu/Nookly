@@ -372,7 +372,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let total = widths.iter().sum::<f32>() + gap * k.saturating_sub(1) as f32;
     let wide = align.wide() && k > 1;
     let span = if wide || split { max_w - 2.0 * ends } else { total };
-    let at = layout::place(align, &widths, gap, span, p.secs.last().is_some_and(|s| s.id == bar.sections.end));
+    let at = layout::place(align, &widths, gap, span, p.secs.last().filter(|s| s.id == bar.sections.end).map(|_| 2.0 * ends + crate::free::ISLE_GAP));
     p.width = if wide { max_w } else { (total + 2.0 * ends).max(120.0) };
     let free = bar.is_free();
     // (In several shapes they're placed on the screen, else in the bar.)

@@ -484,8 +484,9 @@ pub fn set_align(st: &mut Settings, a: Align) {
 }
 
 /// Where the sections go in `span` (each one's left, from 0), at least `gap`
-/// apart. `end`: the last of them is the one Windows has at the right.
-pub fn place(align: Align, widths: &[f32], gap: f32, span: f32, end: bool) -> Vec<f32> {
+/// apart. `end`: the last of them is the one Windows has at the right, with
+/// this much air before it while there's room.
+pub fn place(align: Align, widths: &[f32], gap: f32, span: f32, end: Option<f32>) -> Vec<f32> {
     let n = widths.len();
     let total = widths.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
     let free = (span - total).max(0.0);
@@ -496,7 +497,10 @@ pub fn place(align: Align, widths: &[f32], gap: f32, span: f32, end: bool) -> Ve
         Align::Right => x = free,
         Align::Spread if n > 1 => (x, step) = (0.0, gap + free / (n - 1) as f32),
         // (In the middle of the screen, as long as the last leaves room.)
-        Align::End if n > 1 && end => x = ((span - (total - last - gap)) / 2.0).clamp(0.0, free),
+        Align::End if n > 1 && end.is_some() => {
+            let most = (free - (end.unwrap_or(gap) - gap).max(0.0)).max(0.0);
+            x = ((span - (total - last - gap)) / 2.0).clamp(0.0, most);
+        }
         _ => {}
     }
     let mut v: Vec<f32> = widths
@@ -507,7 +511,7 @@ pub fn place(align: Align, widths: &[f32], gap: f32, span: f32, end: bool) -> Ve
             at
         })
         .collect();
-    if align == Align::End && n > 1 && end {
+    if align == Align::End && n > 1 && end.is_some() {
         v[n - 1] = (span - last).max(v[n - 1]);
     }
     v

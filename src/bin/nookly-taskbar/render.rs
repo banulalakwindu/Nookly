@@ -294,6 +294,9 @@ fn bar(dir: &Path, theme: &str, light: bool, other: bool, set: &[(&str, &str)]) 
         b.settings.extra.insert((*k).into(), (*v).into());
     }
     b.shape = nookly_core::barcfg::shape(&b.settings);
+    b.sections = items::Sections::read(&b.settings);
+    b.order = if other { items::other_order(&b.settings) } else { items::order(&b.settings) };
+    b.placed = nookly_core::barcfg::placed(&b.settings);
     b.sync_drawing();
     demo_apps(&mut b);
     b.faces.list = faces(dir, &format!("{}{}", b.theme().key, if light { "_light" } else { "" }));
