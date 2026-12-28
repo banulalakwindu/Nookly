@@ -14,7 +14,7 @@
 //!   menu.rs    right-click menus (bubbles too)
 //!   jump.rs    an app's recent files and tasks, for its menu
 //!   band.rs    progress and badges apps report
-//!   comp.rs    shapes Windows' compositor draws (the styles but Notch)
+//!   (comp.rs, the shapes Windows' compositor draws, is in the library)
 //!   free.rs    the bar in those styles: islands, floating, classic, bare
 //!   drop.rs    files dragged onto the bar
 //!   ptr.rs     where the mouse is
@@ -25,7 +25,6 @@
 mod apps;
 mod band;
 mod bubble;
-mod comp;
 mod drop;
 mod free;
 mod guard;
@@ -47,7 +46,7 @@ use nookly_core::barcfg::{Align, MAX_SECTIONS};
 use nookly_core::gfx::*;
 use nookly_core::store::Settings;
 use nookly_core::ui::{Hit, Ui};
-use nookly_core::{glass, pointer, shell, time};
+use nookly_core::{comp, glass, pointer, shell, time};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1PathGeometry};
 use windows::Win32::Graphics::Gdi::*;
@@ -3463,11 +3462,6 @@ impl Bar {
     }
 }
 
-/// For the windows that only show something.
-extern "system" fn plain_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
-}
-
 /// The windows' classes.
 fn register_classes() -> Result<()> {
     unsafe {
@@ -3483,7 +3477,8 @@ fn register_classes() -> Result<()> {
         RegisterClassExW(&wc);
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: bubble::CLASS, ..wc });
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: class_of(false), ..wc });
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: comp::CLASS, lpfnWndProc: Some(plain_proc), ..wc });
+        comp::register();
+        let _ = comp::LOG.set(dbg_log);
         Ok(())
     }
 }
@@ -3502,7 +3497,8 @@ fn create() -> Result<()> {
         RegisterClassExW(&wc);
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: bubble::CLASS, ..wc });
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: class_of(false), ..wc });
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: comp::CLASS, lpfnWndProc: Some(plain_proc), ..wc });
+        comp::register();
+        let _ = comp::LOG.set(dbg_log);
         let mut bar = Bar::new("")?;
         let hwnd = bar.hwnd;
         BAR_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);

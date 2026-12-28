@@ -827,7 +827,7 @@ pub fn selftest() -> String {
                 let tgt = a.target();
                 a.cur = tgt;
                 a.render(tgt, 0.0);
-                a.hits.iter().filter(|h| h.module == ONBOARD && (O_STYLE..O_STYLE + NotchStyle::ALL.len() as u32).contains(&h.id)).count()
+                a.hits.iter().filter(|h| h.module == ONBOARD && (O_STYLE..O_STYLE + NotchStyle::EDGE as u32).contains(&h.id)).count()
             };
             let ok = tiles == 5 && click(a, O_STYLE + 3) && a.settings.style == NotchStyle::Pill && crate::store::read("settings.txt").contains("style=pill");
             out += &format!("{:<4} step 1 offers the 5 styles and picking Pill applies it\n", if ok { "OK" } else { "FAIL" });
@@ -1676,6 +1676,7 @@ pub fn selftest() -> String {
             a.settings.save();
             out += &format!("{:<4} Settings > General: 12-hour clock switch applies at once and saves\n", if off && on { "OK" } else { "FAIL" });
         }
+        out += &a.free_checks();
         // Make room: over a maximized window the Full notch becomes a thin
         // click-through bar; resting on it opens the notch.
         {
@@ -2743,6 +2744,16 @@ fn write_raw(g: &Gfx, path: &std::path::Path, crop: Option<(i32, i32, i32, i32)>
 }
 
 fn shot(a: &mut App, dir: &std::path::Path, name: &str) {
+    let scale = a.scale;
+    if a.is_free() {
+        a.refresh_shown();
+        a.settle_free(scale);
+        write_raw(&a.gfx, &dir.join(format!("{name}.raw")), None);
+        // (As it was, for the styles on the edge.)
+        a.canvas = (CANVAS_W, CANVAS_H);
+        let _ = a.gfx.resize((CANVAS_W * scale) as i32, (CANVAS_H * scale) as i32);
+        return;
+    }
     let tgt = a.target();
     a.cur = tgt;
     // A few frames so smoothed things (lyric scroll) settle.
@@ -3290,6 +3301,24 @@ pub fn render_docs(dir: &std::path::Path) -> String {
         shot(a, dir, "edge_bottom_panel");
         a.expanded = false;
         a.settings.edge = Edge::Top;
+        a.anchor = CANVAS_W / 2.0;
+        // The styles away from the edge.
+        for (s, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Islands, "islands"), (NotchStyle::Bare, "bare")] {
+            for (e, en) in [(Edge::Top, "top"), (Edge::Bottom, "bottom"), (Edge::Left, "left"), (Edge::Right, "right")] {
+                a.settings.edge = e;
+                a.settings.style = s;
+                shot(a, dir, &format!("free_{n}_{en}"));
+                a.expanded = true;
+                shot(a, dir, &format!("free_{n}_{en}_open"));
+                a.expanded = false;
+            }
+        }
+        a.settings.edge = Edge::Top;
+        a.settings.style = base;
+        a.sync_free();
+        a.scale = scale;
+        a.canvas = (CANVAS_W, CANVAS_H);
+        let _ = a.gfx.resize((CANVAS_W * scale) as i32, (CANVAS_H * scale) as i32);
         a.anchor = CANVAS_W / 2.0;
         // The taskbar mascot on its own (no notch around it).
         for (k, m) in [("cat", Mascot::Cat), ("eyes", Mascot::Eyes)] {
@@ -4590,7 +4619,11 @@ fn widget_tests_2(a: &mut App) -> String {
 
 /// Sent by the measuring script (tools/idle) to a notch started with
 /// `--beside`: wParam 0 closes it, 1 opens it, 2 shows the next panel,
-/// 3 hides it as a full-screen app does, 4 shows it again.
+/// 3 hides it as a full-screen app does, 4 shows it again. And with a
+/// pretend mouse (lParam: x | y << 16 in its canvas): 10 moves it, 11 takes
+/// it away, 12 and 13 press and let go; 14 demo content, 15 an alert, 16 a
+/// dragged file comes or goes (lParam), 17 the drawing without Windows'
+/// compositor, 18 the edge (lParam).
 pub const WM_BESIDE: u32 = WM_APP + 77;
 
 /// `--beside`: the notch beside the one you use, for measuring it. Only
@@ -4605,8 +4638,39 @@ pub fn beside(args: &[String]) -> bool {
 }
 
 impl App {
-    pub(super) fn beside_step(&mut self, what: usize) {
+    pub(super) fn beside_step(&mut self, what: usize, at: isize) {
+        let (x, y) = ((at & 0xffff) as i16 as f32, ((at >> 16) & 0xffff) as i16 as f32);
         match what {
+            10 => {
+                PRETEND_MOUSE.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.on_mouse_move(x, y);
+            }
+            11 => self.on_mouse_leave(),
+            12 => self.on_down(x, y),
+            13 => self.on_up(x, y),
+            14 => {
+                for (t, id) in [
+                    ("System Monitor", crate::modules::monitor::A_DEMO),
+                    ("Widgets", crate::modules::widgets::A_DEMO),
+                    ("Pomodoro", crate::modules::pomodoro::A_DEMO),
+                    ("Timer", crate::modules::timer::A_DEMO_TIMER),
+                ] {
+                    if let Some(i) = find(self, t) {
+                        self.call(i, |m, c| m.action(id, (0.0, 0.0), c));
+                    }
+                }
+                self.tick();
+            }
+            15 => {
+                let i = find(self, "Timer").unwrap_or(0);
+                let mut t = Toast::new("demo", glyph::TIMER, col::ACCENT, "Timer", "Tea is ready");
+                t.module = i;
+                self.queue.push_back(t);
+            }
+            16 if at != 0 => self.drag_enter(),
+            16 => self.drag_leave(),
+            17 => super::free::PLAIN.store(at != 0, std::sync::atomic::Ordering::Relaxed),
+            18 => self.set_edge(Edge::ALL[at as usize % 4], false),
             0 => self.expanded = false,
             1 => self.open_from_hover(),
             2 => {

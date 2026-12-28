@@ -22,6 +22,7 @@ use crate::time::Now;
 use crate::ui::{Hit, Ui};
 use crate::{dragdrop, pointer, sound, tray, when};
 
+pub(crate) mod free;
 mod settings;
 /// The self-test and the docs renders (not in the released program).
 #[cfg(feature = "selftest")]
@@ -286,6 +287,10 @@ pub struct App {
     full_call: bool,
     queue: VecDeque<Toast>,
     toast: Option<(Toast, f64)>,
+    /// The window's size (DIPs).
+    canvas: (f32, f32),
+    /// The styles away from the edge (free.rs).
+    free: free::Free,
     cur: (f32, f32, f32),
     /// Spring velocity of `cur`.
     vel: (f32, f32, f32),
@@ -611,6 +616,9 @@ fn hands_off() -> bool {
     crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) || crate::shell::beside()
 }
 
+/// (Tests.) A pretend mouse is in use: the real one means nothing.
+pub static PRETEND_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Append a line to debug.log in the data folder when NOOKLY_DEBUG=1.
 pub fn dlog(msg: impl AsRef<str>) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -744,6 +752,8 @@ impl App {
                 scale: 1.0,
                 origin: (0, 0),
                 anchor: CANVAS_W / 2.0,
+                canvas: (CANVAS_W, CANVAS_H),
+                free: Default::default(),
                 rdrag: None,
                 dragging: false,
                 hidden: false,
@@ -876,8 +886,10 @@ impl App {
             let (mut dx, mut dy) = (96u32, 96u32);
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             self.scale = dx as f32 / 96.0 * ui_size(&self.settings);
-            let pw = (CANVAS_W * self.scale).ceil() as i32;
-            let ph = (CANVAS_H * self.scale).ceil() as i32;
+            let work = mi.rcWork;
+            self.canvas = self.canvas_for(((work.right - work.left) as f32 / self.scale, (work.bottom - work.top) as f32 / self.scale));
+            let pw = (self.canvas.0 * self.scale).ceil() as i32;
+            let ph = (self.canvas.1 * self.scale).ceil() as i32;
             let r = mi.rcWork;
             let pos = self.settings.pos.clamp(0.0, 1.0);
             let (x, y, anchor_px) = match self.edge() {
@@ -907,6 +919,7 @@ impl App {
                 SWP_NOACTIVATE,
             );
         }
+        self.place_stage();
     }
 
     // ------------------------------------------------------------- ctx glue
@@ -1062,7 +1075,8 @@ impl App {
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
         if self.hover && !testing && self.inner_drag.is_none() && self.rdrag.is_none() && !self.drag_files {
             let mut p = POINT::default();
-            if unsafe { GetCursorPos(&mut p) }.is_ok() && unsafe { WindowFromPoint(p) } != self.hwnd {
+            let pretend = cfg!(feature = "selftest") && PRETEND_MOUSE.load(std::sync::atomic::Ordering::Relaxed);
+            if !pretend && unsafe { GetCursorPos(&mut p) }.is_ok() && unsafe { WindowFromPoint(p) } != self.hwnd {
                 self.on_mouse_leave();
             }
         }
@@ -2154,7 +2168,8 @@ impl App {
             return NotchStyle::Hidden;
         }
         match self.settings.style {
-            NotchStyle::Full | NotchStyle::Slim | NotchStyle::Compact if self.yielding() => NotchStyle::Pill,
+            NotchStyle::Pill | NotchStyle::Hidden => self.settings.style,
+            _ if self.yielding() => NotchStyle::Pill,
             s => s,
         }
     }
@@ -2254,6 +2269,8 @@ impl App {
             }
         }
         let rows = self.effective_rows(&live);
+        let isles = self.has_isles();
+        let mut all: Vec<(String, ShownItem)> = Vec::new();
         let mut shown = {
             let layout = &self.settings.layout;
             let seen = &self.widget_seen;
@@ -2277,12 +2294,25 @@ impl App {
                     None => widgets.iter().find(|(w, _)| w.id == id).map(|(w, i)| ShownItem::W(w.clone(), *i)),
                 }
             };
-            pick_layout(&rows, &active).and_then(|(wide, l, r)| if wide { item(&l).map(Shown::Wide) } else { Some(Shown::Pair(item(&l), item(&r))) })
+            if isles {
+                for id in rows.iter().flat_map(|r| r.ids()) {
+                    if active(id) && !all.iter().any(|a| a.0 == *id) {
+                        all.extend(item(id).map(|it| (id.clone(), it)));
+                    }
+                }
+            }
+            pick_layout(&rows, &active).filter(|_| !isles).and_then(|(wide, l, r)| if wide { item(&l).map(Shown::Wide) } else { Some(Shown::Pair(item(&l), item(&r))) })
         };
         // A small alert takes the right side (or the whole notch).
         if let Some((w, until)) = &self.small_alert {
             if now < *until {
                 let a = ShownItem::W(w.clone(), usize::MAX);
+                if isles {
+                    all.push((String::new(), a));
+                    self.set_isles(all);
+                    self.notch_shown = None;
+                    return;
+                }
                 shown = Some(match shown {
                     None => Shown::Wide(a),
                     Some(Shown::Wide(it)) => Shown::Pair(Some(it), Some(a)),
@@ -2290,11 +2320,15 @@ impl App {
                 });
             }
         }
+        self.set_isles(all);
         self.notch_shown = shown;
     }
 
     /// The panel of what the closed notch shows first (clicking opens it).
     fn shown_owner(&self) -> Option<usize> {
+        if self.has_isles() {
+            return self.isle_owner().filter(|&m| m < self.modules.len() && self.modules[m].has_tab() && self.enabled(m));
+        }
         let it = match self.notch_shown.as_ref()? {
             Shown::Wide(it) => it,
             Shown::Pair(l, r) => l.as_ref().or(r.as_ref())?,
@@ -2315,7 +2349,7 @@ impl App {
         match &self.notch_shown {
             Some(Shown::Wide(it)) => vec![id(it)],
             Some(Shown::Pair(l, r)) => l.iter().chain(r.iter()).map(id).collect(),
-            None => Vec::new(),
+            None => self.isle_ids(),
         }
     }
 
@@ -2394,7 +2428,7 @@ impl App {
     /// how bright the backdrop is), and keep the notch out of screen
     /// captures while Liquid Glass needs to see behind itself.
     fn apply_theme(&mut self) {
-        let th = crate::gfx::pick_theme(&self.settings, &self.settings.theme, self.glass_light);
+        let th = crate::gfx::pick_theme(&self.settings, &self.free_theme(), self.glass_light);
         self.gfx.theme = th;
         // Never left excluded from capture (screen recorders refuse to run
         // then); Liquid Glass hides the notch only while grabbing its
@@ -2544,7 +2578,7 @@ impl App {
     /// again now, and once more when the window has finished animating.
     /// Nothing runs between such events.
     fn glass_changed(&mut self) {
-        if self.settings.theme != "glass" || self.hidden {
+        if self.free_theme() != "glass" && self.settings.style != NotchStyle::Bare || self.hidden {
             return;
         }
         self.glass_dirty = true;
@@ -2558,7 +2592,7 @@ impl App {
     /// notch showing.
     fn sync_glass_probe(&mut self) {
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
-        let want = self.settings.theme == "glass" && !self.unseen() && !testing;
+        let want = self.free_theme() == "glass" && !self.free_live() && !self.unseen() && !testing;
         if want == self.glass_probing {
             return;
         }
@@ -2581,7 +2615,7 @@ impl App {
     /// own shadow and dots, so looking at it needs no hiding of the notch.
     fn glass_probe_tick(&mut self) {
         let Some(n) = self.glass_shape else { return };
-        if self.hidden || self.settings.theme != "glass" {
+        if self.hidden || self.free_theme() != "glass" {
             return;
         }
         let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
@@ -2706,7 +2740,10 @@ impl App {
 
     /// The notch's place on screen (pixels), a little wider and deeper.
     fn notch_area(&self) -> RECT {
-        let r = self.edge_rect(340.0, 46.0);
+        let mut r = self.edge_rect(340.0, 46.0);
+        if let Some(b) = self.free_bounds().filter(|b| self.mode() == Mode::Collapsed && b.w.max(b.h) > 340.0) {
+            r = b;
+        }
         let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
         RECT { left: (ox + r.x * k) as i32, top: (oy + r.y * k) as i32, right: (ox + r.r() * k) as i32, bottom: (oy + r.b() * k) as i32 }
     }
@@ -2895,6 +2932,10 @@ impl App {
             unsafe {
                 let _ = ShowWindow(self.hwnd, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
+            if self.is_free() {
+                self.place_stage();
+                self.mascot_drawn = None;
+            }
             if !busy {
                 self.raise();
             }
@@ -2943,6 +2984,7 @@ impl App {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        self.raise_stage();
     }
 
     fn system_idle_secs() -> f64 {
@@ -3130,7 +3172,12 @@ impl App {
                 let side_mascot = matches!(self.mascot_side(), Some(0 | 2));
                 // Seconds on the clock: the narrow notches grow a little.
                 let sec = if self.settings.seconds { SECONDS_W } else { 0.0 };
-                match (self.look(), vertical) {
+                let look = match self.look() {
+                    NotchStyle::Islands => return (self.clock_len(), if vertical { 40.0 } else { 34.0 }, 0.0),
+                    NotchStyle::Floating | NotchStyle::Bare => NotchStyle::Full,
+                    s => s,
+                };
+                match (look, vertical) {
                     (NotchStyle::Full, false) if live && side_mascot => (364.0, 34.0, 13.0),
                     (NotchStyle::Full, false) if live => (300.0, 34.0, 13.0),
                     (NotchStyle::Full, false) => (200.0, 32.0, 12.0),
@@ -3155,7 +3202,7 @@ impl App {
                     (NotchStyle::Compact, true) if live => (72.0 + sec, 26.0, 10.0),
                     (NotchStyle::Compact, true) => (60.0, 26.0, 10.0),
                     // No black notch at all; the bar is drawn separately.
-                    (NotchStyle::Pill | NotchStyle::Hidden, _) => (if live { 120.0 } else { 84.0 }, 0.0, 0.0),
+                    (_, _) => (if live { 120.0 } else { 84.0 }, 0.0, 0.0),
                 }
             }
         }
@@ -3165,13 +3212,16 @@ impl App {
     /// edge, centred on `anchor` but kept inside the canvas.
     fn edge_rect(&self, along: f32, depth: f32) -> Rect {
         let edge = self.edge();
-        let span = if edge.vertical() { CANVAS_H } else { CANVAS_W };
+        if self.is_free() {
+            return self.free_rect(self.anchor, along, depth);
+        }
+        let span = if edge.vertical() { self.canvas.1 } else { self.canvas.0 };
         let c = self.anchor.clamp(along / 2.0, (span - along / 2.0).max(along / 2.0));
         match edge {
             Edge::Top => Rect::new(c - along / 2.0, 0.0, along, depth),
-            Edge::Bottom => Rect::new(c - along / 2.0, CANVAS_H - depth, along, depth),
+            Edge::Bottom => Rect::new(c - along / 2.0, self.canvas.1 - depth, along, depth),
             Edge::Left => Rect::new(0.0, c - along / 2.0, depth, along),
-            Edge::Right => Rect::new(CANVAS_W - depth, c - along / 2.0, depth, along),
+            Edge::Right => Rect::new(self.canvas.0 - depth, c - along / 2.0, depth, along),
         }
     }
 
@@ -3271,8 +3321,10 @@ impl App {
         }
         self.glass_was_open = open;
 
-        let target = self.target();
-        let dist = self.step_anim(target, dt);
+        self.sync_free();
+        let free = self.is_free();
+        let target = if free { self.cur } else { self.target() };
+        let dist = if free { self.step_free(dt) } else { self.step_anim(target, dt) };
 
         // A frame nothing asked for but the mascot: drawn only when it would
         // look different (it looks elsewhere, or blinks).
@@ -3282,7 +3334,9 @@ impl App {
             self.ptr = (p.x, p.y);
             self.ptr_at = t;
         }
-        let key = self.mascot_key(t);
+        // (Asleep for a while: in the new styles it lies still for good.)
+        let asleep = free && self.mood == Mood::Doze && t - self.mood_since > 20.0;
+        let key = self.mascot_key(t).map(|k| if asleep { [i32::MAX; 3] } else { k });
         let tick = std::mem::take(&mut self.tick_frame);
         let shows = if tick && key.is_some() { self.closed_key() } else { None };
         let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !self.glass_dirty && shows.is_some() && shows == self.closed_drawn));
@@ -3292,7 +3346,11 @@ impl App {
             same = self.closed_same < 10;
         }
         if !same {
-            self.render(target, dist);
+            if free {
+                self.render_free();
+            } else {
+                self.render(target, dist);
+            }
             self.mascot_drawn = key;
             self.closed_drawn = shows;
             self.closed_same = 0;
@@ -3348,8 +3406,10 @@ impl App {
                     None => Vec::new(),
                 }
                 .into_iter()
+                .cloned()
+                .chain(self.isle_items())
                 .filter_map(|it| match it {
-                    ShownItem::Live(i) => Some(*i),
+                    ShownItem::Live(i) => Some(i),
                     ShownItem::W(..) => None,
                 })
                 .chain(self.shown_owner())
@@ -3381,6 +3441,9 @@ impl App {
         if let Some(at) = self.leave_at {
             want(until(at, 100));
         }
+        for at in [self.look_again(t), self.melted_at()].into_iter().flatten() {
+            want(until(at, 2500));
+        }
         if self.hover {
             // A tooltip about to show (or fading in); else just now and then.
             match self.tip {
@@ -3402,7 +3465,11 @@ impl App {
             Some(Shown::Pair(l, r)) if l.iter().chain(r.iter()).any(live) => return None,
             _ => {}
         }
-        Some(format!("{} {:?} {:?} {:?}", Now::get().hhmm(), self.notch_shown, self.indicators(), (self.mood, self.mascot_side())))
+        let isles = self.isle_items();
+        if isles.iter().any(live) {
+            return None;
+        }
+        Some(format!("{} {:?} {isles:?} {:?} {:?}", Now::get().hhmm(), self.notch_shown, self.indicators(), (self.mood, self.mascot_side())))
     }
 
     /// The closed notch's mascot right now (see mascot::key), when it's all
@@ -3692,16 +3759,17 @@ impl App {
             Edge::Right => (r.x - gap - w, r.cy() - ht / 2.0),
         };
         // Flip to the other side if it would leave the canvas.
-        if y + ht > CANVAS_H {
+        if y + ht > self.canvas.1 {
             y = r.y - gap - ht;
         }
         if y < 0.0 {
             y = r.b() + gap;
         }
-        x = x.clamp(2.0, (CANVAS_W - w - 2.0).max(2.0));
-        y = y.clamp(2.0, (CANVAS_H - ht - 2.0).max(2.0));
+        x = x.clamp(2.0, (self.canvas.0 - w - 2.0).max(2.0));
+        y = y.clamp(2.0, (self.canvas.1 - ht - 2.0).max(2.0));
         let fade = ((t - since - DELAY) / 0.12).clamp(0.0, 1.0) as f32;
         let tr = Rect::new(x, y, w, ht);
+        self.free.tip = Some(tr);
         self.gfx.alpha = fade;
         self.gfx.fill_rr(tr, 7.0, hex(0x2A2A2E));
         self.gfx.stroke_rr(tr, 7.0, col::TEXT.with_a(0.14), 1.0);
@@ -3878,15 +3946,15 @@ impl App {
             let off = 10.0 + k as f32 * 12.0;
             let (mut x, mut y) = match edge {
                 Edge::Top => (notch.r() + off, 7.0),
-                Edge::Bottom => (notch.r() + off, CANVAS_H - 7.0),
+                Edge::Bottom => (notch.r() + off, self.canvas.1 - 7.0),
                 Edge::Left => (7.0, notch.b() + off),
-                Edge::Right => (CANVAS_W - 7.0, notch.b() + off),
+                Edge::Right => (self.canvas.0 - 7.0, notch.b() + off),
             };
             // Near the canvas end: put them on the other side instead.
-            if x > CANVAS_W - 8.0 {
+            if x > self.canvas.0 - 8.0 {
                 x = notch.x - 10.0 - (n - 1.0 - k as f32) * 12.0;
             }
-            if y > CANVAS_H - 8.0 && edge.vertical() {
+            if y > self.canvas.1 - 8.0 && edge.vertical() {
                 y = notch.y - 10.0 - (n - 1.0 - k as f32) * 12.0;
             }
             self.gfx.circle(x, y, 5.4, col::NOTCH.with_a(0.55));
@@ -4200,7 +4268,7 @@ impl App {
             }
             O_BACK => self.onboarding = Some(step.saturating_sub(1)),
             O_SKIP => self.finish_onboarding(),
-            i if (O_STYLE..O_STYLE + NotchStyle::ALL.len() as u32).contains(&i) => {
+            i if (O_STYLE..O_STYLE + NotchStyle::EDGE as u32).contains(&i) => {
                 self.settings.style = NotchStyle::ALL[(i - O_STYLE) as usize];
                 self.settings.save();
             }
@@ -4324,7 +4392,7 @@ impl App {
                 for (i, (cell, e)) in edges.columns(4, 8.0).into_iter().zip(Edge::ALL).enumerate() {
                     ui.chip(cell, e.label(), O_EDGE + i as u32, st.edge == e, accent);
                 }
-                for (i, (cell, s)) in body.columns(NotchStyle::ALL.len(), 10.0).into_iter().zip(NotchStyle::ALL).enumerate() {
+                for (i, (cell, s)) in body.columns(NotchStyle::EDGE, 10.0).into_iter().zip(NotchStyle::ALL).enumerate() {
                     style_tile(&mut ui, cell, s, st.style == s, O_STYLE + i as u32);
                 }
             }
@@ -4438,16 +4506,7 @@ impl App {
         if !pill || fade <= 0.0 {
             return;
         }
-        let first = match &self.notch_shown {
-            Some(Shown::Wide(it)) => Some(it.clone()),
-            Some(Shown::Pair(l, r)) => l.clone().or_else(|| r.clone()),
-            None => None,
-        };
-        let color = match first {
-            Some(ShownItem::Live(i)) => self.modules[i].live_color(),
-            Some(ShownItem::W(w, _)) => w.color,
-            None => col::TEXT.with_a(0.6),
-        };
+        let color = self.line_color();
         // A 5 px bar, 4 px away from the edge.
         let slot = self.edge_rect(along, 9.0);
         let bar = match self.edge() {
@@ -4461,6 +4520,20 @@ impl App {
         self.gfx.fill_rr(bar.inset(-1.0), 3.5, col::NOTCH.with_a(0.35));
         self.gfx.fill_rr(bar, 2.5, color);
         self.gfx.alpha = 1.0;
+    }
+
+    /// The thin bar's colour: what runs first.
+    fn line_color(&self) -> Color {
+        let first = match &self.notch_shown {
+            Some(Shown::Wide(it)) => Some(it.clone()),
+            Some(Shown::Pair(l, r)) => l.clone().or_else(|| r.clone()),
+            None => self.isle_items().into_iter().next(),
+        };
+        match first {
+            Some(ShownItem::Live(i)) => self.modules[i].live_color(),
+            Some(ShownItem::W(w, _)) => w.color,
+            None => col::TEXT.with_a(0.6),
+        }
     }
 
     fn draw_collapsed(&mut self, goal: Rect, t: f64) {
@@ -4627,6 +4700,7 @@ impl App {
             }
         }
         self.leave_at = None;
+        self.hover_isles();
         // Dragging inside a panel (the Widgets tab's order list)?
         if let Some(m) = self.inner_drag {
             self.modules[m].drag_to(x, y);
@@ -4737,10 +4811,11 @@ impl App {
     fn can_hover_open(&self) -> bool {
         let toast_buttons = self.toast.as_ref().map_or(false, |(t, _)| !t.actions.is_empty())
             || (self.toast.is_none() && self.queue.front().map_or(false, |t| !t.actions.is_empty()));
-        !self.expanded && !self.dragging && !self.hover_block && !toast_buttons
+        !self.expanded && !self.dragging && !self.hover_block && !toast_buttons && !self.isles_calm()
     }
 
     fn open_from_hover(&mut self) {
+        self.pick_isle();
         self.expanded = true;
         self.raise();
         self.last_activity = self.t();
@@ -4758,6 +4833,7 @@ impl App {
         dlog("leave");
         self.hover = false;
         self.hover_block = false;
+        self.leave_isles();
         self.tip = None;
         self.last_leave = self.t();
         self.mouse = (-1e4, -1e4);
@@ -4807,7 +4883,11 @@ impl App {
                     if quick && self.double_click() {
                         return;
                     }
+                    if self.isles_calm() {
+                        return;
+                    }
                     if !self.expanded {
+                        self.pick_isle();
                         if let Some(m) = self.shown_owner() {
                             if self.tab_list().contains(&m) {
                                 self.tab = m;
@@ -5165,7 +5245,7 @@ impl App {
         }
         #[cfg(feature = "selftest")]
         if crate::shell::beside() && msg == selftest::WM_BESIDE {
-            self.beside_step(wp.0);
+            self.beside_step(wp.0, lp.0);
             return Some(LRESULT(0));
         }
         match msg {
@@ -5195,7 +5275,7 @@ impl App {
                         unsafe {
                             let _ = KillTimer(Some(self.hwnd), TIMER_GLASS);
                         }
-                        if self.settings.theme == "glass" {
+                        if self.free_theme() == "glass" || self.settings.style == NotchStyle::Bare {
                             self.glass_dirty = true;
                             self.request_frame();
                         }
@@ -5239,6 +5319,8 @@ impl App {
                 Some(LRESULT(0))
             }
 
+            #[cfg(feature = "selftest")]
+            WM_MOUSELEAVE | WM_MOUSEMOVE if PRETEND_MOUSE.load(std::sync::atomic::Ordering::Relaxed) => Some(LRESULT(0)),
             WM_MOUSEMOVE => {
                 if self.rdrag.is_some() {
                     self.on_right_drag();

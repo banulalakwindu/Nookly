@@ -115,10 +115,27 @@ pub enum NotchStyle {
     Pill,
     /// Nothing visible. Rest the mouse at the top edge to open.
     Hidden,
+    /// One rounded pill, a little away from the edge.
+    Floating,
+    /// The clock, and an island beside it for each thing that runs.
+    Islands,
+    /// Like Floating, without a background until it opens.
+    Bare,
 }
 
 impl NotchStyle {
-    pub const ALL: [NotchStyle; 5] = [NotchStyle::Full, NotchStyle::Slim, NotchStyle::Compact, NotchStyle::Pill, NotchStyle::Hidden];
+    pub const ALL: [NotchStyle; 8] = [
+        NotchStyle::Full,
+        NotchStyle::Slim,
+        NotchStyle::Compact,
+        NotchStyle::Pill,
+        NotchStyle::Hidden,
+        NotchStyle::Floating,
+        NotchStyle::Islands,
+        NotchStyle::Bare,
+    ];
+    /// Those on the screen's edge (the welcome tour's).
+    pub const EDGE: usize = 5;
     pub fn key(self) -> &'static str {
         match self {
             NotchStyle::Full => "full",
@@ -126,6 +143,9 @@ impl NotchStyle {
             NotchStyle::Compact => "compact",
             NotchStyle::Pill => "pill",
             NotchStyle::Hidden => "hidden",
+            NotchStyle::Floating => "floating",
+            NotchStyle::Islands => "islands",
+            NotchStyle::Bare => "bare",
         }
     }
     pub fn label(self) -> &'static str {
@@ -135,6 +155,9 @@ impl NotchStyle {
             NotchStyle::Compact => "Compact notch",
             NotchStyle::Pill => "Pill (thin bar)",
             NotchStyle::Hidden => "Hidden (hover top edge)",
+            NotchStyle::Floating => "Floating",
+            NotchStyle::Islands => "Islands",
+            NotchStyle::Bare => "Bare",
         }
     }
     pub fn from_key(s: &str) -> Option<NotchStyle> {
@@ -144,7 +167,7 @@ impl NotchStyle {
     /// Smaller styles wait longer so reaching for browser tabs doesn't open it.
     pub fn hover_delay(self) -> f64 {
         match self {
-            NotchStyle::Full | NotchStyle::Slim => 0.0,
+            NotchStyle::Full | NotchStyle::Slim | NotchStyle::Floating | NotchStyle::Islands | NotchStyle::Bare => 0.0,
             NotchStyle::Compact => 0.15,
             NotchStyle::Pill => 0.3,
             NotchStyle::Hidden => 0.35,
@@ -152,7 +175,11 @@ impl NotchStyle {
     }
     /// Full and Slim: the black notch with the clock, music and a mascot.
     pub fn full_like(self) -> bool {
-        matches!(self, NotchStyle::Full | NotchStyle::Slim)
+        matches!(self, NotchStyle::Full | NotchStyle::Slim) || self.free()
+    }
+    /// Free of the screen's edge (app/free.rs).
+    pub fn free(self) -> bool {
+        matches!(self, NotchStyle::Floating | NotchStyle::Islands | NotchStyle::Bare)
     }
 }
 

@@ -1,9 +1,10 @@
-//! Shapes drawn by Windows' compositor, for the styles other than Notch: a
+//! Shapes drawn by Windows' compositor, for the styles other than Notch (of
+//! the taskbar) and the notch's own that float free of the edge: a
 //! rounded body (solid, or live glass), its shadow and rim, and a picture of
 //! its content that only this program paints. The springs run inside DWM, at
 //! the screen's own rate, and nothing here runs while they do.
 //!
-//! A `Stage` is a click-through window that goes under one of the taskbar's
+//! A `Stage` is a click-through window that goes under one of the program's
 //! own (that one takes the mouse). Everything is in the stage's pixels.
 //!
 //! `Effect`, `shadow_pixels` and the way the springs drive one property set
@@ -32,9 +33,33 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 use windows_numerics::{Vector2, Vector3};
 
-use nookly_core::gfx::Color;
+use crate::gfx::Color;
 
+/// The class of the stages' windows (each program registers it for itself,
+/// with `register`).
 pub const CLASS: PCWSTR = w!("NooklyTaskbarStage");
+
+/// Where to say what went wrong (the program's debug log).
+pub static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+fn note(s: &str) {
+    if let Some(f) = LOG.get() {
+        f(s);
+    }
+}
+
+unsafe extern "system" fn plain_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+/// Before the first stage, in a program that hasn't registered the class.
+pub fn register() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        RegisterClassExW(&WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(plain_proc), hInstance: hinst.into(), lpszClassName: CLASS, ..Default::default() });
+    });
+}
 
 /// A Direct2D effect the compositor should run, and its one number.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
@@ -101,7 +126,7 @@ fn ui(c: Color) -> UiColor {
 }
 
 fn white(a: f32) -> Color {
-    nookly_core::gfx::hex(0xFFFFFF).with_a(a)
+    crate::gfx::hex(0xFFFFFF).with_a(a)
 }
 
 fn single(v: f32) -> Result<IReference<f32>> {
@@ -134,7 +159,7 @@ fn shared() -> Option<std::rc::Rc<Shared>> {
             .get_or_insert_with(|| match make_shared() {
                 Ok(s) => Some(std::rc::Rc::new(s)),
                 Err(e) => {
-                    crate::dbg_log(&format!("no compositor: {e}"));
+                    note(&format!("no compositor: {e}"));
                     None
                 }
             })
@@ -192,15 +217,25 @@ pub struct Look {
     pub scale: f32,
 }
 
-/// Where a shape goes. It stands on `base` and reaches `h` up (or down).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Where a shape goes. It stands on `base` and reaches `h` down from it
+/// (`up` 0), up (1) or half each way (0.5: it moves up and down on the
+/// springs of the centre).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Goal {
     pub key: u32,
     pub x: f32,
     pub w: f32,
     pub h: f32,
     pub base: f32,
-    pub up: bool,
+    pub up: f32,
+    /// What stays put across as it grows: its middle (0), or a side (-1 the
+    /// left one, 1 the right one).
+    pub hold: f32,
+    /// Only its content, no shape.
+    pub plain: bool,
+    /// Where its middle starts from when it's new (across, or down for
+    /// `up` 0.5), if not where it goes.
+    pub at: Option<f32>,
     /// What it grows out of when it's new (its width and height).
     pub from: (f32, f32),
     /// Closing: its content goes, and the shape goes back to `from`.
@@ -252,7 +287,7 @@ impl Stage {
         match Self::make(s) {
             Ok(s) => Some(s),
             Err(e) => {
-                crate::dbg_log(&format!("no stage: {e}"));
+                note(&format!("no stage: {e}"));
                 None
             }
         }
@@ -275,7 +310,7 @@ impl Stage {
                 Some(hinst.into()),
                 None,
             )?;
-            nookly_core::shell::keep_in_peek(hwnd);
+            crate::shell::keep_in_peek(hwnd);
             let made = (|| {
                 let target = s.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)?;
                 let root = s.c.CreateContainerVisual()?;
@@ -382,7 +417,7 @@ impl Stage {
             self.clear();
             self.look = Some(look);
             for g in goals.iter().filter(|g| !g.closing) {
-                let b = self.blob(&look, Goal { from: (g.w, g.h), ..*g })?;
+                let b = self.blob(&look, Goal { from: (g.w, g.h), at: None, ..*g })?;
                 self.blobs.push(b);
             }
         }
@@ -407,13 +442,15 @@ impl Stage {
             };
             let was = self.blobs[i].goal;
             let fresh = was.x.is_nan();
-            if was == *g {
+            if (Goal { from: g.from, at: g.at, ..was }) == *g && was.closing == g.closing && !(g.closing && was.from != g.from) {
                 continue;
             }
             self.blobs[i].goal = *g;
             let b = &self.blobs[i];
             let (w, h) = if g.closing { g.from } else { (g.w, g.h) };
-            for (name, v, s) in [(h!("x"), g.x + g.w / 2.0, springs[0]), (h!("w"), w, springs[1]), (h!("h"), h, springs[2])] {
+            // (Up and down too, where that's the way the shapes stand.)
+            let down = g.up == 0.5;
+            for (name, v, s) in [(h!("x"), held(g), springs[0]), (h!("w"), w, springs[1]), (h!("h"), h, springs[2]), (h!("b"), g.base, springs[0])].into_iter().take(if down { 4 } else { 3 }) {
                 if still {
                     b.props.StopAnimation(name)?;
                     b.props.InsertScalar(name, v)?;
@@ -426,8 +463,10 @@ impl Stage {
                 a.SetFinalValue(&single(v)?)?;
                 b.props.StartAnimation(name, &a)?;
             }
-            b.props.InsertScalar(h!("b"), g.base)?;
-            b.props.InsertScalar(h!("u"), if g.up { 1.0 } else { 0.0 })?;
+            if !down {
+                b.props.InsertScalar(h!("b"), g.base)?;
+            }
+            b.props.InsertScalar(h!("u"), g.up)?;
             if g.closing {
                 self.fade(&b.props, 0.0, if still { 1 } else { 90 })?;
             } else {
@@ -484,11 +523,11 @@ impl Stage {
         let c = &self.s.c;
         let props = c.CreatePropertySet()?;
         for (name, v) in [
-            (h!("x"), g.x + g.w / 2.0),
+            (h!("x"), g.at.filter(|_| g.up != 0.5).unwrap_or(held(&g))),
             (h!("w"), g.from.0),
             (h!("h"), g.from.1),
-            (h!("b"), g.base),
-            (h!("u"), if g.up { 1.0 } else { 0.0 }),
+            (h!("b"), g.at.filter(|_| g.up == 0.5).unwrap_or(g.base)),
+            (h!("u"), g.up),
             (h!("a"), 1.0),
             (h!("tw"), g.w),
             (h!("th"), g.h),
@@ -501,7 +540,11 @@ impl Stage {
             Ok(a)
         };
         let whole = Vector2 { X: 1.0, Y: 1.0 };
-        const X: &str = "(g.x - Max(g.w, 0) / 2)";
+        // (The part of its width left of what stays put.)
+        let part = (g.hold + 1.0) / 2.0;
+        let x_of = |w: &str| if part == 0.5 { format!("(g.x - {w} / 2)") } else { format!("(g.x - {w} * {part})") };
+        #[allow(non_snake_case)]
+        let X = x_of("Max(g.w, 0)");
         const Y: &str = "(g.b - g.u * Max(g.h, 0))";
         const W: &str = "Max(g.w, 0)";
         const H: &str = "Max(g.h, 0)";
@@ -509,8 +552,9 @@ impl Stage {
         let root = c.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(whole)?;
         let k = l.scale;
+        let bare = l.bare || g.plain;
 
-        if l.shadow && !l.bare {
+        if l.shadow && !bare {
             // (A little less round than the shape: with nothing left between
             // its corners DWM doesn't take the picture apart.)
             let (reach, corner) = ((14.0 * k).round(), (l.radius.round() - 1.0).max(2.0));
@@ -557,7 +601,7 @@ impl Stage {
             geo.StartAnimation(h!("Size"), &expr(format!("Vector2(Max({W} - {i}, 0), Max({H} - {i}, 0))", i = inset * 2.0))?)?;
             Ok(geo)
         };
-        if !l.bare {
+        if !bare {
             body.SetClip(&c.CreateGeometricClipWithGeometry(&round(0.0)?)?)?;
             let layer = |brush: &CompositionBrush| -> Result<()> {
                 let v = c.CreateSpriteVisual()?;
@@ -592,11 +636,11 @@ impl Stage {
         }
         art.SetBrush(&brush)?;
         // It stands still on the base; the shape only uncovers it.
-        art.StartAnimation(h!("Offset"), &expr("Vector3(g.x - g.tw / 2, g.b - g.u * g.th, 0)".into())?)?;
+        art.StartAnimation(h!("Offset"), &expr(format!("Vector3({}, g.b - g.u * g.th, 0)", x_of("g.tw")))?)?;
         art.StartAnimation(h!("Opacity"), &expr("g.a * Pow(Clamp(g.h / Max(g.th, 1), 0, 1) * Clamp(1 - Abs(g.w - g.tw) / Max(g.tw * 0.5, 1), 0, 1), 2)".into())?)?;
         body.Children()?.InsertAtTop(&art)?;
 
-        if !l.bare && l.line != 0 {
+        if !bare && l.line != 0 {
             // Only the side toward the windows.
             let v = c.CreateSpriteVisual()?;
             let t = k.round().max(1.0);
@@ -606,7 +650,7 @@ impl Stage {
             v.StartAnimation(h!("Offset"), &expr(format!("Vector3({X}, {y}, 0)"))?)?;
             v.StartAnimation(h!("Size"), &expr(format!("Vector2({W}, {t})"))?)?;
             body.Children()?.InsertAtTop(&v)?;
-        } else if !l.bare {
+        } else if !bare {
             // The rim: a line of light along the edge (a faint one when solid,
             // so a dark shape stands out on a dark desktop).
             let t = (if l.glass { 1.2 } else { 1.0 } * k).max(1.0);
@@ -630,13 +674,18 @@ impl Stage {
     }
 }
 
+/// Across: what of it stays put.
+fn held(g: &Goal) -> f32 {
+    g.x + g.w * (g.hold + 1.0) / 2.0
+}
+
 /// Point a shape's content at its part of the picture.
 fn aim_art(b: &Blob, at: (f32, f32)) -> Result<()> {
     let g = &b.goal;
     if g.x.is_nan() {
         return Ok(());
     }
-    let top = if g.up { g.base - g.h } else { g.base };
+    let top = (g.base - g.up * g.h).round();
     b.brush.SetOffset(Vector2 { X: at.0 - g.x, Y: at.1 - top })
 }
 
@@ -657,7 +706,7 @@ fn fill(s: &CompositionDrawingSurface, ctx: &ID3D11DeviceContext, w: u32, h: u32
 /// Make a layered window take the mouse exactly here (its own pixels:
 /// rectangle and corner radius) and nowhere else, showing nothing: a picture
 /// too faint to see. Set once; Windows keeps it.
-pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(nookly_core::gfx::Rect, f32)]) {
+pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(crate::gfx::Rect, f32)]) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w < 1 || h < 1 {
         return;
@@ -696,5 +745,50 @@ pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(nookly_core::gfx::Rect, f32)])
         }
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
+    }
+}
+
+/// A soft edge around what's drawn (not the see-through cards), in `c`, so
+/// it's readable on any desktop. `px`: premultiplied BGRA; `r`: how far it reaches (pixels).
+pub fn halo(px: &mut [u8], w: usize, h: usize, r: usize, c: Color) {
+    if w == 0 || h == 0 || r == 0 {
+        return;
+    }
+    let mut a: Vec<u32> = px.chunks_exact(4).map(|p| if p[3] > 150 { p[3] as u32 } else { 0 }).collect();
+    let mut tmp = vec![0u32; a.len()];
+    let n = (2 * r + 1) as u32;
+    for _ in 0..2 {
+        for y in 0..h {
+            let row = &a[y * w..(y + 1) * w];
+            let mut sum: u32 = row.iter().take(r).sum();
+            for x in 0..w {
+                sum += row.get(x + r).copied().unwrap_or(0);
+                tmp[y * w + x] = sum / n;
+                if x >= r {
+                    sum -= row[x - r];
+                }
+            }
+        }
+        for x in 0..w {
+            let mut sum: u32 = (0..r.min(h)).map(|y| tmp[y * w + x]).sum();
+            for y in 0..h {
+                if y + r < h {
+                    sum += tmp[(y + r) * w + x];
+                }
+                a[y * w + x] = sum / n;
+                if y >= r {
+                    sum -= tmp[(y - r) * w + x];
+                }
+            }
+        }
+    }
+    for (p, s) in px.chunks_exact_mut(4).zip(a) {
+        if s == 0 || p[3] == 255 {
+            continue;
+        }
+        let k = (s as f32 / 255.0 * 1.9).min(0.8) * (1.0 - p[3] as f32 / 255.0);
+        for (v, c) in p.iter_mut().zip([c.b, c.g, c.r, 1.0]) {
+            *v = (*v as f32 + c * k * 255.0).min(255.0) as u8;
+        }
     }
 }

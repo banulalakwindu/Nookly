@@ -5,6 +5,7 @@
 //! links only what it uses, so the notch download doesn't grow.
 //!
 //!   barcfg.rs the taskbar's settings (items, order, flags)
+//!   comp.rs   shapes drawn by Windows' compositor
 //!   feed.rs   widget values shared from the notch to the taskbar
 //!   gfx.rs    Direct2D drawing, themes, the notch silhouette
 //!   glass.rs  Liquid Glass backdrop capture and lens
@@ -18,6 +19,7 @@
 //!   when.rs   how long to sleep until something is due
 
 pub mod barcfg;
+pub mod comp;
 pub mod feed;
 pub mod gfx;
 pub mod glass;

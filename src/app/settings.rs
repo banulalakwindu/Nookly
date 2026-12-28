@@ -129,6 +129,10 @@ pub(super) const S_SEC_NAME: u32 = 5680;
 /// Split apps between sections; and an app's row: back with the others.
 pub(super) const S_SEC_SPLIT: u32 = 5613;
 pub(super) const S_APP_BACK: u32 = 5700;
+/// Settings > Notch > Appearance: the options of the styles away from the
+/// edge (+ index into free::OPTIONS x 10 + choice), and copying the taskbar's.
+pub(super) const S_NOTCH_OPTION: u32 = 6000;
+pub(super) const S_NOTCH_MATCH: u32 = 6050;
 const RESET_NOTE: &str = "Click Reset again to put the sections back as they come (your widgets stay)";
 /// The order the sections are listed in (Style right after General).
 const BAR_LISTED: [u8; 7] = [0, BAR_STYLE, 1, 2, 3, 4, BAR_OTHER];
@@ -1023,11 +1027,12 @@ impl App {
                 sw.list_scroll = 0.0;
             }
             i if (S_BAR_WID_GROUP..S_BAR_WID_GROUP + crate::barcfg::GROUPS.len() as u32).contains(&i) => sw.bar_group = (i - S_BAR_WID_GROUP) as u8,
-            i if (S_TAB..S_TAB + 2).contains(&i) => sw.tab = (i - S_TAB) as u8,
+            i if (S_TAB..S_TAB + 2).contains(&i) => (sw.tab, sw.list_scroll) = ((i - S_TAB) as u8, 0.0),
             S_TAB_AMBIENCE => sw.tab = 2,
             i if (S_SECTION..S_SECTION + SECTIONS.len() as u32).contains(&i) => {
                 sw.tab = 0;
                 sw.section = (i - S_SECTION) as u8;
+                sw.list_scroll = 0.0;
                 self.sw_blur();
                 self.stop_recording();
             }
@@ -1235,7 +1240,7 @@ impl App {
             WM_MOUSEWHEEL => {
                 let d = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                 // Settings > Taskbar > Widgets: its list scrolls.
-                if sw.tab == 1 && matches!(sw.bar_section, 1 | BAR_OTHER) && sw.list_max > 0.0 {
+                if (sw.tab == 1 && matches!(sw.bar_section, 1 | BAR_OTHER) || sw.tab == 0 && sw.section == 0) && sw.list_max > 0.0 {
                     sw.list_scroll = (sw.list_scroll - d * 82.0).clamp(0.0, sw.list_max);
                     self.sw_render();
                     return Some(LRESULT(0));
@@ -1634,13 +1639,26 @@ impl App {
                 }
                 let hint = c.cut_bottom(18.0, 10.0);
                 let bottom = c.b();
+                // (Appearance has more than fits: it scrolls.)
+                let view = c;
+                let hits_from = ui.hits.len();
+                if section == 0 {
+                    ui.push_clip(Rect::new(view.x - 4.0, view.y, view.w + 8.0, view.h));
+                    c = Rect::new(view.x, view.y - list_scroll, view.w - 10.0, 2000.0);
+                }
+                let top = c.y;
                 let cols = |c: &mut Rect, n: usize, h: f32, gap: f32| c.cut_top(h, gap).columns(n, 8.0);
                 match section {
                     0 => {
                         group(&mut ui, &mut c, "Style");
-                        let row = c.cut_top(92.0, 14.0);
-                        for (i, (cell, s)) in row.columns(NotchStyle::ALL.len(), 8.0).into_iter().zip(NotchStyle::ALL).enumerate() {
-                            style_tile(&mut ui, cell, s, st.style == s, S_STYLE + i as u32);
+                        for (k, four) in NotchStyle::ALL.chunks(4).enumerate() {
+                            let row = c.cut_top(76.0, if k == 0 { 8.0 } else { 14.0 });
+                            for (i, (cell, s)) in row.columns(4, 8.0).into_iter().zip(four).enumerate() {
+                                style_tile(&mut ui, cell, *s, st.style == *s, S_STYLE + (k * 4 + i) as u32);
+                            }
+                        }
+                        if st.style.free() {
+                            notch_options(&mut ui, &mut tight, &mut c, &st);
                         }
                         group(&mut ui, &mut c, "Position  \u{00B7}  or right-drag the notch to any edge");
                         let mut row = c.cut_top(30.0, 14.0);
@@ -1913,6 +1931,25 @@ impl App {
                         ui.button_c(b[2], "Quit Nookly", S_QUIT, col::RED.with_a(0.18), col::RED);
                     }
                 }
+                if section == 0 {
+                    ui.pop_clip();
+                    for h in ui.hits[hits_from..].iter_mut() {
+                        let (y0, y1) = (h.rect.y.max(view.y), h.rect.b().min(view.b()));
+                        h.rect = Rect::new(h.rect.x, y0, h.rect.w, (y1 - y0).max(0.0));
+                    }
+                    let content = c.y - top;
+                    list_max = (content - view.h).max(0.0);
+                    // (Fewer options than before: up to the new end.)
+                    list_scroll = list_scroll.clamp(0.0, list_max);
+                    if list_max > 0.0 {
+                        let track = Rect::new(view.r() - 3.0, view.y, 3.0, view.h);
+                        let th = (view.h * view.h / content).max(24.0);
+                        let ty = track.y + (list_scroll / list_max) * (track.h - th);
+                        ui.fill_rr(track, 1.5, col::TEXT.with_a(0.06));
+                        ui.fill_rr(Rect::new(track.x, ty, 3.0, th), 1.5, col::TEXT.with_a(0.3));
+                    }
+                    c.y = c.y.min(bottom);
+                }
                 room = Some(bottom - c.y);
 
                 // What the control under the mouse does.
@@ -1970,6 +2007,18 @@ impl App {
             }
             i if (S_EDGE..S_EDGE + Edge::ALL.len() as u32).contains(&i) => {
                 self.set_edge(Edge::ALL[(i - S_EDGE) as usize], false);
+            }
+            i if (S_NOTCH_OPTION..S_NOTCH_OPTION + 10 * free::OPTIONS.len() as u32).contains(&i) => {
+                let (o, v) = (((i - S_NOTCH_OPTION) / 10) as usize, ((i - S_NOTCH_OPTION) % 10) as usize);
+                if let Some((v, _)) = free::OPTIONS[o].3.get(v) {
+                    self.settings.extra.insert(free::OPTIONS[o].0.into(), v.to_string());
+                }
+                self.place();
+            }
+            S_NOTCH_MATCH => {
+                let on = free::matches_bar(&self.settings);
+                self.settings.extra.insert("notch_match".into(), if on { "0" } else { "1" }.into());
+                self.place();
             }
             S_CENTER => {
                 let e = self.edge();
@@ -2647,6 +2696,21 @@ pub(super) fn style_tile(ui: &mut Ui, cell: Rect, s: NotchStyle, sel: bool, id: 
                 ui.fill_rect(Rect::new(cx - 18.0 + k as f32 * 8.0, screen.y + 2.0, 4.0, 1.0), col::TEXT.with_a(0.25));
             }
         }
+        NotchStyle::Floating => {
+            let n = Rect::new(cx - 24.0, screen.y + 4.0, 48.0, 13.0);
+            solid_notch(ui, n, 6.5);
+            ui.text("12:30", n, 8.0, col::TEXT, Weight::Semi, Align::Center);
+        }
+        NotchStyle::Islands => {
+            let n = Rect::new(cx - 15.0, screen.y + 4.0, 30.0, 13.0);
+            for (r, dot) in [(Rect::new(n.x - 20.0, n.y, 17.0, 13.0), col::GREEN), (Rect::new(n.r() + 3.0, n.y, 22.0, 13.0), col::PINK)] {
+                solid_notch(ui, r, 6.5);
+                ui.circle(r.cx(), r.cy(), 2.2, dot);
+            }
+            solid_notch(ui, n, 6.5);
+            ui.text("12:30", n, 8.0, col::TEXT, Weight::Semi, Align::Center);
+        }
+        NotchStyle::Bare => ui.text("12:30", Rect::new(cx - 24.0, screen.y + 4.0, 48.0, 13.0), 9.0, hex(0xFFFFFF), Weight::Semi, Align::Center),
     }
     let (name, desc) = match s {
         NotchStyle::Full => ("Full", "Clock, music, mascot"),
@@ -2654,10 +2718,37 @@ pub(super) fn style_tile(ui: &mut Ui, cell: Rect, s: NotchStyle, sel: bool, id: 
         NotchStyle::Compact => ("Compact", "A smaller notch"),
         NotchStyle::Pill => ("Pill", "Just a thin bar"),
         NotchStyle::Hidden => ("Hidden", "Invisible until hovered"),
+        NotchStyle::Floating => ("Floating", "A rounded pill"),
+        NotchStyle::Islands => ("Islands", "One for each thing"),
+        NotchStyle::Bare => ("Bare", "No background"),
     };
     ui.text(name, c.cut_top(16.0, 0.0), 12.5, if sel { col::TEXT } else { col::DIM }, Weight::Semi, Align::Center);
     ui.text_wrap(desc, c, 10.0, col::FAINT, Weight::Regular, Align::Center);
     ui.hit_tip(cell, id, "");
+}
+
+/// Settings > Notch > Appearance: the options of the styles away from the edge.
+fn notch_options(ui: &mut Ui, tight: &mut Tight, c: &mut Rect, st: &Settings) {
+    let bar = crate::barcfg::shape(st).style;
+    let on = free::matches_bar(st);
+    // (The taskbar's Notch style has no gap or corners to copy.)
+    let copied = on && bar != crate::barcfg::Style::Notch;
+    for (o, (key, label, usual, list, isles)) in free::OPTIONS.iter().enumerate() {
+        if *isles && st.style != NotchStyle::Islands || !*isles && copied {
+            continue;
+        }
+        let mut row = c.cut_top(28.0, 8.0);
+        let name = row.cut_left(150.0, 10.0);
+        ui.text(label, name, 12.5, col::TEXT, Weight::Semi, Align::Left);
+        fit(ui, tight, label, 12.5, Weight::Semi, name.w);
+        let is = st.extra.get(*key).filter(|v| list.iter().any(|l| l.0 == **v)).map_or(*usual, String::as_str);
+        for (i, (cell, (v, name))) in row.columns(list.len(), 6.0).into_iter().zip(list.iter()).enumerate() {
+            ui.chip(cell, name, S_NOTCH_OPTION + o as u32 * 10 + i as u32, is == *v, col::ACCENT);
+            fit(ui, tight, name, 12.0, Weight::Semi, cell.w - 10.0);
+        }
+    }
+    let desc = if on && !copied { "Colours only: the taskbar's Notch style has no gap or corners" } else { "Its theme, corners, distance and background" };
+    switch_row(ui, tight, c.cut_top(ROW_H, 14.0), "Match my taskbar", desc, on, S_NOTCH_MATCH);
 }
 
 /// A little screen with the notch on top and a Nookly taskbar below.
@@ -3569,6 +3660,14 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         12 => "A smaller notch",
         13 => "Just a thin bar until you hover",
         14 => "Invisible until you hover the edge",
+        15 => "A rounded pill, a little away from the edge; opens as a rounded panel",
+        16 => "The clock, and an island beside it for each thing that runs",
+        17 => "Only the text while it's closed; opens as a normal panel",
+        i if (S_NOTCH_OPTION..S_NOTCH_OPTION + 10).contains(&i) => "How far the notch floats from the edge of the screen",
+        i if (S_NOTCH_OPTION + 10..S_NOTCH_OPTION + 20).contains(&i) => "How round the notch and its open panel are",
+        i if (S_NOTCH_OPTION + 20..S_NOTCH_OPTION + 30).contains(&i) => "The space between two islands",
+        i if (S_NOTCH_OPTION + 30..S_NOTCH_OPTION + 40).contains(&i) => "More than this wait behind a small +N: rest on it to see them",
+        S_NOTCH_MATCH => "Look like the taskbar: its theme, corners, distance and background",
         i if (S_EDGE..S_EDGE + 4).contains(&i) => "Put the notch on this screen edge",
         S_CENTER => "Move it back to the middle of the edge",
         S_MASCOT => "Show the clock instead of a mascot",

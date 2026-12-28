@@ -95,51 +95,6 @@ pub fn draw_shape(g: &mut Gfx, geo: &ID2D1PathGeometry, r: Rect, theme: &Theme, 
     g.pop_layer();
 }
 
-/// A soft edge around what's drawn (not the see-through cards), in `c`, so
-/// it's readable on any desktop. `px`: premultiplied BGRA; `r`: how far it reaches (pixels).
-fn halo(px: &mut [u8], w: usize, h: usize, r: usize, c: Color) {
-    if w == 0 || h == 0 || r == 0 {
-        return;
-    }
-    let mut a: Vec<u32> = px.chunks_exact(4).map(|p| if p[3] > 150 { p[3] as u32 } else { 0 }).collect();
-    let mut tmp = vec![0u32; a.len()];
-    let n = (2 * r + 1) as u32;
-    for _ in 0..2 {
-        for y in 0..h {
-            let row = &a[y * w..(y + 1) * w];
-            let mut sum: u32 = row.iter().take(r).sum();
-            for x in 0..w {
-                sum += row.get(x + r).copied().unwrap_or(0);
-                tmp[y * w + x] = sum / n;
-                if x >= r {
-                    sum -= row[x - r];
-                }
-            }
-        }
-        for x in 0..w {
-            let mut sum: u32 = (0..r.min(h)).map(|y| tmp[y * w + x]).sum();
-            for y in 0..h {
-                if y + r < h {
-                    sum += tmp[(y + r) * w + x];
-                }
-                a[y * w + x] = sum / n;
-                if y >= r {
-                    sum -= tmp[(y - r) * w + x];
-                }
-            }
-        }
-    }
-    for (p, s) in px.chunks_exact_mut(4).zip(a) {
-        if s == 0 || p[3] == 255 {
-            continue;
-        }
-        let k = (s as f32 / 255.0 * 1.9).min(0.8) * (1.0 - p[3] as f32 / 255.0);
-        for (v, c) in p.iter_mut().zip([c.b, c.g, c.r, 1.0]) {
-            *v = (*v as f32 + c * k * 255.0).min(255.0) as u8;
-        }
-    }
-}
-
 impl Bar {
     /// Any style but Notch.
     pub fn is_free(&self) -> bool {
@@ -451,7 +406,7 @@ impl Bar {
                 return Ok(());
             }
             if bare {
-                halo(&mut px, w as usize, h as usize, (1.5 * k).round() as usize, theme.bg.with_a(1.0));
+                comp::halo(&mut px, w as usize, h as usize, (1.5 * k).round() as usize, theme.bg.with_a(1.0));
             }
             let look = comp::Look {
                 radius: (self.shape.radius * k).round(),
@@ -473,7 +428,7 @@ impl Bar {
                 .iter()
                 .map(|&(key, x, w)| {
                     let (x, w) = ((x * k).round() - over, (w * k).round() + over * 2.0);
-                    comp::Goal { key, x, w, h: bh, base: bar_y, up: false, from: (w * 0.6, bh), closing: false }
+                    comp::Goal { key, x, w, h: bh, base: bar_y, from: (w * 0.6, bh), ..Default::default() }
                 })
                 .collect();
             // (The grips at the breaks are between the islands: each on a
@@ -482,7 +437,7 @@ impl Bar {
                 let (gw, gh) = ((18.0 * k).round(), (36.0 * k).round());
                 goals.extend(grips.iter().zip(GRIPS..).map(|(x, key)| {
                     let base = bar_y + ((bh - gh) / 2.0).round();
-                    comp::Goal { key, x: (x * k - gw / 2.0).round(), w: gw, h: gh, base, up: false, from: (gw * 0.4, gh), closing: false }
+                    comp::Goal { key, x: (x * k - gw / 2.0).round(), w: gw, h: gh, base, from: (gw * 0.4, gh), ..Default::default() }
                 }));
             }
             if let Some(s) = self.free.stage.as_mut() {
@@ -650,9 +605,10 @@ impl Bar {
             w: (px.right - px.left) as f32,
             h: (px.bottom - px.top) as f32,
             base: if up { sy + (px.bottom - px.top) as f32 } else { sy },
-            up,
+            up: if up { 1.0 } else { 0.0 },
             from: ((g.from_w * k).round(), 0.0),
             closing: !open,
+            ..Default::default()
         };
         let still = self.reduce_motion();
         let (mon, above) = (self.mon, b.hwnd);
@@ -902,7 +858,7 @@ mod tests {
     fn halo_goes_around_not_over() {
         let mut px = vec![0u8; 9 * 9 * 4];
         px[(4 * 9 + 4) * 4..(4 * 9 + 4) * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
-        halo(&mut px, 9, 9, 1, hex(0x000000));
+        comp::halo(&mut px, 9, 9, 1, hex(0x000000));
         assert_eq!(&px[(4 * 9 + 4) * 4..(4 * 9 + 4) * 4 + 4], [255, 255, 255, 255]);
         assert!(px[(4 * 9 + 5) * 4 + 3] > 0 && px[(4 * 9 + 5) * 4] == 0);
         assert_eq!(px[3], 0);

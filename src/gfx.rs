@@ -760,6 +760,20 @@ impl Gfx {
         unsafe { std::slice::from_raw_parts(self.bits, (self.pw * self.ph * 4) as usize).to_vec() }
     }
 
+    /// The same, of one part (pixels, inside the surface).
+    pub fn pixels_in(&self, x: i32, y: i32, w: i32, h: i32) -> Vec<u8> {
+        if self.bits.is_null() || x < 0 || y < 0 || w < 1 || h < 1 || x + w > self.pw || y + h > self.ph {
+            return Vec::new();
+        }
+        let all = unsafe { std::slice::from_raw_parts(self.bits, (self.pw * self.ph * 4) as usize) };
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let s = ((row * self.pw + x) * 4) as usize;
+            out.extend_from_slice(&all[s..s + (w * 4) as usize]);
+        }
+        out
+    }
+
     /// Number of bright (text/icon-like) pixels in the last frame.
     pub fn bright(&self) -> usize {
         if self.bits.is_null() {
