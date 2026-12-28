@@ -1063,6 +1063,40 @@ pub fn selftest() -> String {
                 let was = name(a, 0);
                 let front = a.sw_drag_row(second, 0) && name(a, 0).thing != was.thing && sections(&a.settings).secs.len() == n + 3;
                 out += &format!("{} Taskbar > Sections: things and whole sections drag with the mouse, past the end of what shows too\n", if by_hand && end && front { "OK  " } else { "FAIL" });
+                // Apps split between sections: off, nothing about them; on, a
+                // pinned app goes to the section it's dragged to, and off
+                // and on again keeps that.
+                {
+                    let was = a.settings.clone();
+                    let pin = |key: &str| crate::barcfg::Pin { key: key.into(), name: key.to_uppercase() };
+                    crate::barcfg::write_pins(&[pin("files"), pin("mail"), pin("notes")]);
+                    a.sw_render();
+                    let none = bar_rows(&a.settings).2.is_empty();
+                    a.sw_click_id(S_SEC_SPLIT);
+                    if let Some(sw) = a.swin.as_mut() {
+                        sw.list_scroll = 0.0;
+                    }
+                    a.sw_render();
+                    let own = |a: &App| sections(&a.settings).items.iter().find(|e| e.thing == crate::barcfg::Thing::App("files".into())).map(|e| e.sec);
+                    let (l, rows, pins) = bar_rows(&a.settings);
+                    let listed = pins.len() == 3 && own(a).is_none();
+                    let from = rows.iter().position(|r| *r == crate::barcfg::Row::Pin(0)).unwrap_or(0);
+                    let apps = l.items.iter().find(|e| e.thing == crate::barcfg::Thing::Item("apps")).map_or(0, |e| e.sec);
+                    let to = rows.iter().position(|r| matches!(r, crate::barcfg::Row::Section(s) if *s != apps)).unwrap_or(0) + 1;
+                    let moved = a.sw_drag_row(from, to) && own(a).is_some_and(|s| s != apps);
+                    let there = own(a);
+                    a.sw_render();
+                    a.sw_click_id(S_SEC_SPLIT);
+                    let off = own(a).is_none() && !a.settings.extra["bar_sections"].contains('!');
+                    a.sw_render();
+                    a.sw_click_id(S_SEC_SPLIT);
+                    let back = own(a) == there;
+                    let ok = none && listed && moved && off && back;
+                    out += &format!("{} Taskbar > Sections: apps split between sections (off {none}, listed {listed}, moved {moved}, off again {off}, back {back})\n", if ok { "OK  " } else { "FAIL" });
+                    a.settings = was;
+                    a.settings.save();
+                    a.sw_render();
+                }
                 // Its name: typed, with Esc not kept, and moved by Alt+Down.
                 let label = |a: &App, k: usize| sections(&a.settings).secs[k].label(k);
                 let (up, down, enter, esc) = (VK_UP.0, VK_DOWN.0, VK_RETURN.0, VK_ESCAPE.0);
@@ -3105,6 +3139,20 @@ pub fn render_docs(dir: &std::path::Path) -> String {
                     }
                 };
                 snap(&a, "plain");
+                // Apps split between sections, one of them moved.
+                let pin = |key: &str, name: &str| crate::barcfg::Pin { key: key.into(), name: name.into() };
+                crate::barcfg::write_pins(&[pin("files", "Files"), pin("browser", "Browser"), pin("notes", "Notes"), pin("mail", "Mail"), pin("music", "Music")]);
+                let unsplit = a.settings.clone();
+                a.sw_click_id(S_SEC_SPLIT);
+                crate::barcfg::place_app(&mut a.settings, "mail", 0, None);
+                a.sw_render();
+                snap(&a, "split");
+                let row = bar_rows(&a.settings).1.iter().position(|r| *r == crate::barcfg::Row::Pin(1)).unwrap_or(0);
+                a.sw_grab_row(row, -90.0);
+                snap(&a, "splitdrag");
+                a.sw_keys(&[(VK_ESCAPE.0, false)], "");
+                a.settings = unsplit;
+                a.sw_render();
                 a.sw_grab_row(3, 40.0);
                 snap(&a, "drag");
                 a.sw_keys(&[(VK_ESCAPE.0, false), (VK_DOWN.0, false), (VK_DOWN.0, false)], "");

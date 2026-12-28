@@ -133,11 +133,20 @@ pub mod walk {
         }
     }
 
+    /// The window that was pressed, until the button is up (`d`, `u`): it
+    /// gets the mouse wherever it goes.
+    static HELD: Mutex<isize> = Mutex::new(0);
+
+    fn window_at(x: i32, y: i32) -> HWND {
+        let held = *HELD.lock().unwrap();
+        if held != 0 { HWND(held as *mut _) } else { unsafe { WindowFromPoint(POINT { x, y }) } }
+    }
+
     /// The pointer goes to this point of the screen: what Windows would send.
     fn go(x: i32, y: i32) {
         *AT.lock().unwrap() = Some((x, y));
         unsafe {
-            let under = WindowFromPoint(POINT { x, y });
+            let under = window_at(x, y);
             let mut pid = 0u32;
             GetWindowThreadProcessId(under, Some(&mut pid));
             if pid == std::process::id() {
@@ -181,11 +190,11 @@ pub mod walk {
         });
     }
 
-    /// `w-3`: the wheel, three notches down; `l`, `r`: a click. Only on a
-    /// window of our own.
+    /// `w-3`: the wheel, three notches down; `l`, `r`: a click; `d`, `u`: the
+    /// button down and up; `e`: Esc. Only on a window of our own.
     fn press(x: i32, y: i32, what: &str) {
         unsafe {
-            let h = WindowFromPoint(POINT { x, y });
+            let h = window_at(x, y);
             let mut pid = 0u32;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid != std::process::id() {
@@ -202,6 +211,15 @@ pub mod walk {
                     post(WM_LBUTTONDOWN, 0);
                     post(WM_LBUTTONUP, 0);
                 }
+                "d" => {
+                    *HELD.lock().unwrap() = h.0 as isize;
+                    post(WM_LBUTTONDOWN, 0);
+                }
+                "u" => {
+                    post(WM_LBUTTONUP, 0);
+                    *HELD.lock().unwrap() = 0;
+                }
+                "e" => post(WM_HOTKEY, 1),
                 "r" => post(WM_RBUTTONUP, 0),
                 w => {
                     let n: i32 = w.trim_start_matches('w').parse().unwrap_or(0);

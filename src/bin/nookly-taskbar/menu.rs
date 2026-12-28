@@ -11,7 +11,7 @@
 
 use nookly_core::gfx::*;
 use nookly_core::shell;
-use nookly_core::surfaces::{COMMAND_AUTOHIDE, COMMAND_BREAK, COMMAND_JOIN, COMMAND_MSG, COMMAND_SECTIONS, COMMAND_SETTINGS};
+use nookly_core::surfaces::{COMMAND_APP, COMMAND_AUTOHIDE, COMMAND_BREAK, COMMAND_JOIN, COMMAND_MSG, COMMAND_SECTIONS, COMMAND_SETTINGS};
 use nookly_core::ui::Ui;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -44,6 +44,12 @@ pub enum Cmd {
     /// This section joins the one before it.
     Join(usize),
     Sections,
+    /// Grips at the section breaks, to drag them.
+    Breaks,
+    /// Which section the app goes to, and one of them (None: with the other
+    /// apps).
+    Where,
+    To(Option<usize>),
     /// One of the app's recent files or tasks.
     Jump(usize),
 }
@@ -81,6 +87,8 @@ pub struct Menu {
     sel: Option<usize>,
     /// The app's recent files and tasks (once they're read).
     jump: Vec<jump::Entry>,
+    /// The sections its app can go to, and whether it's there.
+    to: Vec<(String, Option<usize>, bool)>,
 }
 
 const W: f32 = 228.0;
@@ -107,7 +115,7 @@ impl Menu {
         // A permission prompt (or another window Nookly can't look into):
         // only to be shown.
         if app.launch.is_empty() {
-            return Menu { app: Some(app), group: None, rows: vec![row("\u{E8A7}", "Show", Cmd::Show)], sel: None, jump: Vec::new() };
+            return Menu { app: Some(app), group: None, rows: vec![row("\u{E8A7}", "Show", Cmd::Show)], sel: None, jump: Vec::new(), to: Vec::new() };
         }
         let mut rows = vec![row("\u{E8A7}", if app.windows.is_empty() { "Open" } else { "New window" }, Cmd::New)];
         if apps::exe(&app).is_some() {
@@ -125,13 +133,13 @@ impl Menu {
                 rows.push(row("\u{E7E8}", "End task", Cmd::End));
             }
         }
-        Menu { app: Some(app), group, rows, sel: None, jump: Vec::new() }
+        Menu { app: Some(app), group, rows, sel: None, jump: Vec::new(), to: Vec::new() }
     }
 
     /// The app's recent files and tasks come on top (the menu grows up: what
     /// it had stays where it was).
     pub fn add_jump(&mut self, list: Vec<jump::Entry>) {
-        if list.is_empty() || !self.jump.is_empty() {
+        if list.is_empty() || !self.jump.is_empty() || self.rows.iter().any(|r| matches!(r.cmd, Some(Cmd::To(_)))) {
             return;
         }
         let mut rows = Vec::new();
@@ -158,13 +166,32 @@ impl Menu {
         self.jump = list;
     }
 
+    /// It can go to these sections.
+    fn with_sections(mut self, to: Vec<(String, Option<usize>, bool)>) -> Menu {
+        if let Some(k) = self.rows.iter().position(|r| r.cmd == Some(Cmd::Pin)).filter(|_| to.len() > 1) {
+            self.rows.insert(k + 1, row("\u{E8FD}", "Move to section\u{2026}", Cmd::Where));
+            self.to = to;
+        }
+        self
+    }
+
+    /// The sections, instead of what it had.
+    fn show_sections(&mut self) {
+        self.rows = std::iter::once(heading("Move to section"))
+            .chain(self.to.iter().map(|(name, sec, here)| Row { on: Some(*here), ..row("\u{E8FD}", name, Cmd::To(*sec)) }))
+            .collect();
+        self.sel = None;
+        self.jump.clear();
+    }
+
     fn for_group(g: usize) -> Menu {
-        Menu { app: None, group: Some(g), rows: vec![row("\u{E7A7}", "Undo collection", Cmd::Undo)], sel: None, jump: Vec::new() }
+        Menu { app: None, group: Some(g), rows: vec![row("\u{E7A7}", "Undo collection", Cmd::Undo)], sel: None, jump: Vec::new(), to: Vec::new() }
     }
 
     /// `here`: the breaks there can be at the thing it was opened on;
-    /// `before`: what the section before that thing's is called.
-    fn for_bar(autohide: bool, here: Breaks, before: &str) -> Menu {
+    /// `before`: what the section before that thing's is called; `sections`:
+    /// how many show.
+    fn for_bar(autohide: bool, here: Breaks, before: &str, sections: usize) -> Menu {
         let mut hide = row("\u{E70D}", "Auto-hide", Cmd::AutoHide);
         hide.on = Some(autohide);
         let mut rows = Vec::new();
@@ -177,6 +204,9 @@ impl Menu {
         if let Some(k) = here.join {
             rows.push(row("\u{E711}", &format!("Join with {before}"), Cmd::Join(k)));
         }
+        if sections > 1 {
+            rows.push(row("\u{E76F}", "Move the section breaks", Cmd::Breaks));
+        }
         rows.push(row("\u{E8FD}", "Sections\u{2026}", Cmd::Sections));
         rows.push(line());
         rows.extend([
@@ -186,7 +216,7 @@ impl Menu {
             line(),
             hide,
         ]);
-        Menu { app: None, group: None, rows, sel: None, jump: Vec::new() }
+        Menu { app: None, group: None, rows, sel: None, jump: Vec::new(), to: Vec::new() }
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -231,6 +261,20 @@ fn breaks(v: &[(items::Item, usize)], it: items::Item, sections: usize) -> Break
     }
 }
 
+/// The sections a pinned app can go to, while the apps are split: (what it's
+/// called, which: None where the other apps are, it's there).
+fn sections_for(bar: &Bar, a: &apps::App) -> Vec<(String, Option<usize>, bool)> {
+    use nookly_core::barcfg::{Thing, sections, split_apps};
+    if !a.pinned || !split_apps(&bar.settings) {
+        return Vec::new();
+    }
+    let l = sections(&bar.settings);
+    let of = |t: &Thing| l.items.iter().find(|e| e.thing == *t).map(|e| e.sec);
+    let (others, own) = (of(&Thing::Item("apps")), of(&Thing::App(a.key.clone())));
+    let here = own.or(others);
+    l.secs.iter().enumerate().map(|(k, s)| (s.label(k), Some(k).filter(|k| Some(*k) != others), here == Some(k))).collect()
+}
+
 /// The menu for what's under the mouse (hit `id`; None: the bar itself).
 pub fn open(bar: &mut Bar, id: Option<u32>, x: f32) {
     let m = match id {
@@ -240,11 +284,14 @@ pub fn open(bar: &mut Bar, id: Option<u32>, x: f32) {
             _ => return,
         },
         Some(i) if (items::APP..items::APP + 900).contains(&i) => match bar.apps.list.get((i - items::APP) as usize) {
-            Some(a) => Menu::for_app(a.clone(), None),
+            Some(a) => Menu::for_app(a.clone(), None).with_sections(sections_for(bar, a)),
             None => return,
         },
         Some(i) if (items::POP_APP..items::POP_APP + 1000).contains(&i) => match items::grid_app(bar, i) {
-            Some(a) => Menu::for_app(a, None),
+            Some(a) => {
+                let to = sections_for(bar, &a);
+                Menu::for_app(a, None).with_sections(to)
+            }
             None => return,
         },
         // Inside a pop-up: nothing of its own.
@@ -265,9 +312,9 @@ pub fn open(bar: &mut Bar, id: Option<u32>, x: f32) {
         Some(i) if (ID..ID + 100).contains(&i) => return,
         _ => {
             let v: Vec<_> = items::entries(&bar.settings).into_iter().map(|(it, e)| (it, e.sec)).collect();
-            let here = bar.thing_at(x).map_or(Breaks::default(), |it| breaks(&v, it, bar.sections.list.len()));
+            let here = bar.thing_at(x).map(|it| bar.first_of(it)).map_or(Breaks::default(), |it| breaks(&v, it, bar.sections.list.len()));
             let before = here.join.map_or(String::new(), |k| bar.sections.list[k - 1].label(k - 1));
-            Menu::for_bar(bar.autohide(), here, &before)
+            Menu::for_bar(bar.autohide(), here, &before, bar.plan.as_ref().map_or(0, |p| p.secs.len()))
         }
     };
     // Over its tile, when it's a tile's.
@@ -338,6 +385,13 @@ fn pick(bar: &mut Bar, i: usize) {
         bar.dirty = true;
         return;
     }
+    if cmd == Cmd::Where {
+        if let (Some(menu), Some(Pop::Menu(x))) = (bar.menu.as_mut(), bar.popup) {
+            menu.show_sections();
+            bar.set_pop(Some(Pop::Menu(x)));
+        }
+        return;
+    }
     bar.set_pop(None);
     let rescan = |bar: &mut Bar| {
         let st = bar.settings.clone();
@@ -376,10 +430,16 @@ fn pick(bar: &mut Bar, i: usize) {
                 jump::open(e);
             }
         }
+        (Cmd::Breaks, _) => bar.move_breaks(true),
+        (Cmd::To(sec), Some(a)) => {
+            if let Some(pin) = bar.apps.told.iter().position(|p| p.key == a.key) {
+                bar.ask(COMMAND_APP, nookly_core::barcfg::app_to(pin, sec, None));
+            }
+        }
         (Cmd::Settings, _) => command(COMMAND_SETTINGS, 0),
         (Cmd::Sections, _) => command(COMMAND_SECTIONS, 0),
-        (Cmd::Break(k), _) => command(COMMAND_BREAK, k),
-        (Cmd::Join(k), _) => command(COMMAND_JOIN, k),
+        (Cmd::Break(k), _) => bar.ask(COMMAND_BREAK, k),
+        (Cmd::Join(k), _) => bar.ask(COMMAND_JOIN, k),
         (Cmd::AutoHide, _) => command(COMMAND_AUTOHIDE, 0),
         (Cmd::TaskManager, _) => apps::launch("taskmgr.exe"),
         (Cmd::Desktop, _) => show_desktop(),
@@ -392,7 +452,7 @@ pub fn show_desktop() {
 }
 
 /// The settings are the notch's: it does it.
-fn command(what: usize, at: usize) {
+pub fn command(what: usize, at: usize) {
     unsafe {
         if let Some(notch) = crate::notch_window() {
             let msg = RegisterWindowMessageW(COMMAND_MSG);
@@ -415,6 +475,9 @@ const KEYS: [(i32, VIRTUAL_KEY); 3] = [(2, VK_UP), (3, VK_DOWN), (4, VK_RETURN)]
 /// A key while the menu is open (WM_HOTKEY).
 pub fn key(bar: &mut Bar, id: i32) {
     if !matches!(bar.popup, Some(Pop::Menu(_))) {
+        if id == ESC.0 {
+            bar.breaks_esc();
+        }
         return;
     }
     bar.dirty = true;
@@ -488,7 +551,7 @@ mod tests {
     #[test]
     fn arrows_skip_lines_and_go_round() {
         // Sections | settings, Task Manager, desktop | auto-hide.
-        let mut m = Menu::for_bar(false, Breaks::default(), "");
+        let mut m = Menu::for_bar(false, Breaks::default(), "", 1);
         assert_eq!(m.next(true), Some(0));
         m.sel = Some(4);
         assert_eq!(m.next(true), Some(6));
@@ -514,7 +577,7 @@ mod tests {
 
     #[test]
     fn height_counts_rows_and_lines() {
-        let m = Menu::for_bar(true, Breaks { before: Some(1), after: None, join: None }, "");
+        let m = Menu::for_bar(true, Breaks { before: Some(1), after: None, join: None }, "", 1);
         assert_eq!(m.size().1, PAD * 2.0 + 6.0 * ROW + 2.0 * LINE);
     }
 }

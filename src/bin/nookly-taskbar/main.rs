@@ -191,7 +191,8 @@ const SPRING_D: (f32, f32) = (16.0, 0.62);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pop {
     App(usize, f32),
-    Overflow(f32),
+    /// The apps that didn't fit (which block's, `Bar::blocks`).
+    Overflow(usize, f32),
     /// A collection (index into `apps.groups`).
     Group(usize, f32),
     /// A widget's full view (its place on the bar, barcfg::placed).
@@ -203,19 +204,21 @@ pub enum Pop {
 }
 
 /// Where a dragged app would go: onto an app or a collection (its hit id),
-/// or before the app at this place in the list (true: among the bar's
-/// tiles, false: in the "more apps" grid).
+/// or before the app at this place in a block (`Bar::drop_block`; true:
+/// among the bar's tiles, false: in the "more apps" grid), or in a section
+/// where there's no app near: before the thing at `at` in the layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Drop {
     Onto(u32),
     Between(usize, bool),
+    Spot { sec: usize, at: usize, x: f32 },
 }
 
 impl Pop {
     /// Same pop-up (whatever x it opens above)?
     fn same(a: Option<Pop>, b: Pop) -> bool {
         matches!((a, b), (Some(Pop::App(x, _)), Pop::App(y, _)) if x == y)
-            || matches!((a, b), (Some(Pop::Overflow(_)), Pop::Overflow(_)))
+            || matches!((a, b), (Some(Pop::Overflow(x, _)), Pop::Overflow(y, _)) if x == y)
             || matches!((a, b), (Some(Pop::Group(x, _)), Pop::Group(y, _)) if x == y)
             || matches!((a, b), (Some(Pop::Widget(x, _)), Pop::Widget(y, _)) if x == y)
             || matches!((a, b), (Some(Pop::Tray(_)), Pop::Tray(_)))
@@ -528,8 +531,15 @@ pub struct Bar {
     /// The clock's minute last drawn.
     drawn_minute: u16,
     /// How the apps fit (last frame).
-    pub plan_fit: layout::Fit,
-    plan: Option<items::Plan>,
+    /// The apps as the bar shows them (`Plan::blocks`).
+    pub blocks: Vec<items::Block>,
+    /// The pinned apps put in sections, and everything's place in the layout.
+    pub own: Vec<(String, usize)>,
+    places: Vec<items::Item>,
+    /// The section breaks are being moved: which is dragged (the sections
+    /// beside it), if one is.
+    pub breaks: Option<Option<(usize, usize)>>,
+    plan: Option<std::rc::Rc<items::Plan>>,
     pub popup: Option<Pop>,
     pop_since: Instant,
     /// The hit under the mouse, since when, and when the mouse left the
@@ -612,7 +622,7 @@ impl Bar {
             return true;
         }
         let asking = !self.apps.attention.is_empty() && self.attention_at.is_some_and(|t| t.elapsed().as_secs_f32() < ATTENTION_BEATS);
-        asking || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
+        asking || self.breaks.is_some() || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
     }
 
     fn load_settings(&mut self) {
@@ -622,6 +632,7 @@ impl Bar {
         time::SECONDS.store(false, std::sync::atomic::Ordering::Relaxed);
         self.sections = items::Sections::read(&self.settings);
         self.order = if self.is_main() { items::order(&self.settings) } else { items::other_order(&self.settings) };
+        self.read_places();
         self.placed = nookly_core::barcfg::placed(&self.settings);
         self.shape = nookly_core::barcfg::shape(&self.settings);
         self.sync_drawing();
@@ -728,14 +739,47 @@ impl Bar {
         self.apps.list.iter().position(|a| a.key == d.key)
     }
 
+    /// The block an app is in, and its place there.
+    pub fn block_of(&self, app: usize) -> Option<(usize, usize)> {
+        self.blocks.iter().enumerate().find_map(|(b, x)| Some((b, x.items.iter().position(|&i| i == app)?)))
+    }
+
+    /// The pinned apps put in sections, and what's where in the layout.
+    pub fn read_places(&mut self) {
+        self.own = items::own(&self.settings);
+        self.places = items::entries(&self.settings).into_iter().map(|e| e.0).collect();
+    }
+
+    /// Can the dragged app go to this block? (Another section's is for
+    /// pinned apps, while they're split.)
+    fn may_go(&self, from: usize, block: usize) -> bool {
+        self.block_of(from).is_some_and(|b| b.0 == block) || self.splits(from)
+    }
+
+    fn splits(&self, app: usize) -> bool {
+        nookly_core::barcfg::split_apps(&self.settings) && self.apps.list.get(app).is_some_and(|a| a.pinned)
+    }
+
     /// Where a drag would drop: the middle of another app or a collection
     /// (to put them together), beside a tile (to move it there; a bar tile
     /// or one in the "more apps" grid), or on the "more apps" tile (into it).
     pub fn drop_at(&self) -> Option<Drop> {
+        self.drop_in().map(|d| d.0)
+    }
+
+    /// The block that's in.
+    pub fn drop_block(&self) -> Option<usize> {
+        self.drop_in().map(|d| d.1)
+    }
+
+    fn drop_in(&self) -> Option<(Drop, usize)> {
         let from = self.dragging()?;
+        let (fb, fk) = self.block_of(from)?;
         let (mx, my) = self.mouse;
+        // (Beside itself is where it is.)
+        let between = |b: usize, k: usize, on_bar: bool| (b != fb || (k != fk && k != fk + 1)).then_some((Drop::Between(k, on_bar), b));
         // Over the open "more apps" grid: its cells.
-        let in_pop = matches!(self.popup, Some(Pop::Overflow(_))) && self.pop_b.as_ref().is_some_and(|b| b.goal.is_some() && b.shape().contains(mx, my));
+        let in_pop = matches!(self.popup, Some(Pop::Overflow(..))) && self.pop_b.as_ref().is_some_and(|b| b.goal.is_some() && b.shape().contains(mx, my));
         if in_pop {
             let cell = |id: u32| (items::POP_APP..items::POP_APP + 1000).contains(&id);
             let h = self
@@ -745,44 +789,216 @@ impl Bar {
                 .map(|h| (h, (mx - h.rect.cx()).powi(2) + (my - (h.rect.y + h.rect.h / 2.0)).powi(2)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|x| x.0)?;
-            let k = (h.id - items::POP_APP) as usize;
-            if k == from {
+            let i = (h.id - items::POP_APP) as usize;
+            if i == from {
                 return None;
             }
+            let (b, k) = self.block_of(i)?;
             if (mx - h.rect.cx()).abs() < 9.0 && h.rect.contains(mx, my) {
-                return Some(Drop::Onto(h.id));
+                return Some((Drop::Onto(h.id), b));
             }
-            let at = k + (mx > h.rect.cx()) as usize;
-            return (at != from && at != from + 1).then_some(Drop::Between(at, false));
+            return between(b, k + (mx > h.rect.cx()) as usize, false).filter(|_| self.may_go(from, b));
         }
         if my < -24.0 || my > self.h + 24.0 {
             return None;
         }
         let tile = |id: u32| (items::APP..items::APP + 900).contains(&id);
-        if from < self.plan_fit.shown && self.hits.iter().any(|h| h.id == items::OVERFLOW && mx >= h.rect.x && mx < h.rect.r()) {
-            return Some(Drop::Onto(items::OVERFLOW));
+        let on = |h: &&Hit| mx >= h.rect.x && mx < h.rect.r();
+        if let Some((h, b)) = self.hits.iter().filter(on).find_map(|h| Some((h, items::more_block(h.id)?))) {
+            if self.may_go(from, b) && (b != fb || fk < self.blocks[b].fit.shown) {
+                return Some((Drop::Onto(h.id), b));
+            }
         }
-        if let Some(h) = self.hits.iter().find(|h| (items::GROUP..items::GROUP + 100).contains(&h.id) && mx >= h.rect.x && mx < h.rect.r()) {
-            return Some(Drop::Onto(h.id));
+        if let Some(h) = self.hits.iter().filter(on).find(|h| (items::GROUP..items::GROUP + 100).contains(&h.id)) {
+            return Some((Drop::Onto(h.id), 0));
         }
         // (A little past a tile's ends counts as its side.)
-        let h = self
+        let near = self
             .hits
             .iter()
             .filter(|h| tile(h.id))
             .map(|h| (h, (mx - h.rect.cx()).abs()))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .filter(|(h, d)| *d < h.rect.w)
-            .map(|x| x.0)?;
-        let k = (h.id - items::APP) as usize;
-        if k == from {
+            .map(|x| x.0);
+        let Some(h) = near else { return self.spot(from, mx).map(|d| (d, usize::MAX)) };
+        let i = (h.id - items::APP) as usize;
+        if i == from {
             return None;
         }
+        let (b, k) = self.block_of(i)?;
         if (mx - h.rect.cx()).abs() < 9.0 {
-            return Some(Drop::Onto(h.id));
+            return Some((Drop::Onto(h.id), b));
         }
-        let at = k + (mx > h.rect.cx()) as usize;
-        (at != from && at != from + 1).then_some(Drop::Between(at, true))
+        between(b, k + (mx > h.rect.cx()) as usize, true).filter(|_| self.may_go(from, b))
+    }
+
+    /// Where a thing on the bar is in the layout (its first; `last`: its last).
+    fn place_of(&self, it: items::Item, last: bool) -> Option<usize> {
+        match it {
+            items::Item::Run(b) => {
+                let at = &self.blocks.get(b)?.at;
+                if last { at.last() } else { at.first() }.copied()
+            }
+            _ => self.places.iter().position(|p| *p == it),
+        }
+    }
+
+    /// What it is in the layout (apps side by side: the first of them).
+    pub fn first_of(&self, it: items::Item) -> items::Item {
+        self.place_of(it, false).and_then(|k| self.places.get(k).copied()).unwrap_or(it)
+    }
+
+    /// Between two things of a section, no app near: a pinned app can go
+    /// there while they're split.
+    fn spot(&self, from: usize, mx: f32) -> Option<Drop> {
+        if !self.splits(from) {
+            return None;
+        }
+        let x0 = self.content().x;
+        let p = self.plan.as_ref()?;
+        let far = |s: &items::Sec| (x0 + s.x - mx).max(mx - (x0 + s.x + s.view)).max(0.0);
+        let k = (0..p.secs.len()).min_by(|&a, &b| far(&p.secs[a]).total_cmp(&far(&p.secs[b])))?;
+        let s = p.secs[k];
+        if far(&s) > 16.0 {
+            return None;
+        }
+        let x0 = x0 - if s.room() > 0.0 { self.scroll[s.id] } else { 0.0 };
+        let v: Vec<&(items::Item, f32, f32)> = p.slots.iter().zip(&p.of).filter(|(_, of)| **of == k).map(|x| x.0).collect();
+        let (at, x) = match v.iter().find(|t| mx < x0 + t.1 + t.2 / 2.0) {
+            Some(t) => (self.place_of(t.0, false)?, x0 + t.1 - 2.0),
+            None => {
+                let t = v.last()?;
+                (self.place_of(t.0, true)? + 1, x0 + t.1 + t.2 + 2.0)
+            }
+        };
+        let own = self.apps.list.get(from).and_then(|a| self.own.iter().find(|o| o.0 == a.key)).map(|o| o.1);
+        (own.is_none_or(|o| at != o && at != o + 1)).then_some(Drop::Spot { sec: s.id, at, x })
+    }
+
+    /// The breaks between the sections that show: the sections beside each
+    /// (their places in the settings), and where it is.
+    pub fn break_grips(&self) -> Vec<(usize, usize, f32)> {
+        let x0 = self.content().x;
+        self.plan.as_ref().map_or(Vec::new(), |p| p.secs.windows(2).map(|w| (w[0].id, w[1].id, x0 + (w[0].x + w[0].view + w[1].x) / 2.0)).collect())
+    }
+
+    /// Where the dragged break would go: before this place in the layout,
+    /// and where that is on the bar.
+    pub fn break_target(&self) -> Option<(usize, f32)> {
+        let (left, right) = self.breaks??;
+        let p = self.plan.as_ref()?;
+        let x0 = self.content().x;
+        // Between two things of either section, two pinned apps of theirs
+        // too, or where it is.
+        let mut v: Vec<(usize, f32)> = Vec::new();
+        for (k, s) in p.secs.iter().enumerate().filter(|(_, s)| s.id == left || s.id == right) {
+            let at = if s.room() > 0.0 { self.scroll[s.id] } else { 0.0 };
+            let from = v.len();
+            let mut end: Option<f32> = None;
+            for (it, x, w) in p.slots.iter().zip(&p.of).filter(|(_, of)| **of == k).map(|x| x.0) {
+                if let (Some(e), Some(i)) = (end, self.place_of(*it, false)) {
+                    v.push((i, (e + x) / 2.0));
+                }
+                if let items::Item::Run(b) = it {
+                    let b = self.blocks.get(*b)?;
+                    v.extend((1..b.fit.shown).map(|t| (b.at[t], x + t as f32 * (items::TILE + items::TILE_GAP) - items::TILE_GAP / 2.0)));
+                }
+                end = Some(x + w);
+            }
+            // (Only where it can be seen.)
+            let shown: Vec<_> = v.drain(from..).map(|(i, x)| (i, x - at)).filter(|(_, x)| *x > s.x && *x < s.x + s.view).collect();
+            v.extend(shown);
+        }
+        let now = self.break_grips().into_iter().find(|g| g.0 == left)?.2;
+        let first = p.slots.iter().zip(&p.of).find(|(_, of)| p.secs[**of].id == right).and_then(|(s, _)| self.place_of(s.0, false))?;
+        let mut v: Vec<(usize, f32)> = v.into_iter().map(|(i, x)| (i, x + x0)).collect();
+        v.push((first, now));
+        v.into_iter().min_by(|a, b| (a.1 - self.mouse.0).abs().total_cmp(&(b.1 - self.mouse.0).abs()))
+    }
+
+    /// Start (or stop) moving the section breaks: Esc or a press anywhere
+    /// else ends it, as it does a menu.
+    pub fn move_breaks(&mut self, on: bool) {
+        if self.breaks.is_some() == on {
+            return;
+        }
+        if self.breaks.take().flatten().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.breaks = on.then_some(None);
+        self.down = None;
+        self.dirty = true;
+        menu::listen(self.hwnd, on);
+    }
+
+    /// Esc while the breaks are moved: the drag never was, or it's done.
+    pub fn breaks_esc(&mut self) {
+        if let Some(Some(_)) = self.breaks {
+            self.breaks = Some(None);
+            self.down = None;
+            self.dirty = true;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        } else {
+            self.move_breaks(false);
+        }
+    }
+
+    /// The settings are the notch's: it changes them. (Tried out beside
+    /// Windows' taskbar there's no notch: in the copy.)
+    pub fn ask(&mut self, what: usize, at: usize) {
+        if !beside() {
+            return menu::command(what, at);
+        }
+        let pins = nookly_core::barcfg::read_pins();
+        if nookly_core::barcfg::command(&mut self.settings, what, at, &pins) {
+            self.settings.save();
+            self.load_settings();
+        }
+    }
+
+    /// Put a dragged app where it was let go.
+    fn drop_app_at(&mut self, from: usize, target: Drop, block: usize) {
+        let Some((fb, fk)) = self.block_of(from) else { return };
+        let pin = self.apps.list.get(from).and_then(|a| self.apps.told.iter().position(|p| p.key == a.key));
+        let app = |sec: Option<usize>, at: Option<usize>| pin.map(|p| nookly_core::barcfg::app_to(p, sec, at));
+        if let Drop::Spot { sec, at, .. } = target {
+            if let Some(v) = app(Some(sec), Some(at)) {
+                self.ask(nookly_core::surfaces::COMMAND_APP, v);
+            }
+            return;
+        }
+        let Some(b) = self.blocks.get(block).cloned() else { return };
+        let shown = b.fit.shown;
+        let (k, on_bar) = match target {
+            Drop::Between(k, on_bar) => (k, on_bar),
+            // Onto the "more apps" tile: the first in it.
+            _ => (shown, false),
+        };
+        let to = match (block == fb, on_bar) {
+            (true, _) => layout::landing(fk, k, on_bar, shown),
+            (false, true) => k,
+            (false, false) => k.max(shown),
+        };
+        if block == fb && (to == fk || to == fk + 1) {
+            return;
+        }
+        let before = |v: &[usize]| v.get(to).copied().or(v.last().map(|i| i + 1));
+        if block == 0 {
+            if fb != 0 {
+                let Some(v) = app(None, None) else { return };
+                self.ask(nookly_core::surfaces::COMMAND_APP, v);
+            }
+            self.apps.move_to(from, before(&b.items).unwrap_or(self.apps.list.len()));
+        } else if let (Some(at), Some(sec)) = (before(&b.at), b.at.first().and_then(|a| nookly_core::barcfg::layout(&self.settings).get(*a).map(|e| e.sec))) {
+            if let Some(v) = app(Some(sec), Some(at)) {
+                self.ask(nookly_core::surfaces::COMMAND_APP, v);
+            }
+        }
     }
 
     pub fn set_pop(&mut self, p: Option<Pop>) {
@@ -797,7 +1013,7 @@ impl Bar {
         if matches!(p, Some(Pop::Tray(_))) && !matches!(self.popup, Some(Pop::Tray(_))) && !demo() {
             theirs::look();
         }
-        if p.is_none() || !Pop::same(self.popup, p.unwrap_or(Pop::Overflow(0.0))) {
+        if p.is_none() || !Pop::same(self.popup, p.unwrap_or(Pop::Overflow(0, 0.0))) {
             self.close_sub();
         }
         let was = self.popup;
@@ -806,7 +1022,7 @@ impl Bar {
         let is_menu = |p: Option<Pop>| matches!(p, Some(Pop::Menu(_)));
         if is_menu(was) != is_menu(p) {
             pointer::stop();
-            menu::listen(self.hwnd, is_menu(p));
+            menu::listen(self.hwnd, is_menu(p) || self.breaks.is_some());
             if !is_menu(p) {
                 self.set_menu_keys(false);
             }
@@ -884,7 +1100,7 @@ impl Bar {
         let sub_w = self.sub_b.as_ref().and_then(|b| b.goal).map_or(0.0, |g| g.w + 2.0 * HOLD);
         let w = w.max(sub_w).min(self.max_bar_w() - 2.0 * HOLD);
         let ax = match p {
-            Pop::App(_, x) | Pop::Overflow(x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
+            Pop::App(_, x) | Pop::Overflow(_, x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
         };
         let bar_w = self.rest_w().max(w + 2.0 * HOLD).min(self.max_bar_w());
         let (x0, x1) = self.bar_span(bar_w);
@@ -1071,8 +1287,11 @@ impl Bar {
         };
         if was != self.fullscreen {
             self.dirty = true;
-            if self.fullscreen && self.popup.is_some() {
-                self.set_pop(None);
+            if self.fullscreen {
+                self.move_breaks(false);
+                if self.popup.is_some() {
+                    self.set_pop(None);
+                }
             }
             unsafe {
                 // Let the full-screen app sit on top.
@@ -1089,8 +1308,8 @@ impl Bar {
         let mut g = self.gfx.take().expect("gfx");
         let p = items::plan(self, &mut g, max_w);
         self.gfx = Some(g);
-        self.plan_fit = p.fit;
-        self.plan = Some(p);
+        self.blocks.clone_from(&p.blocks);
+        self.plan = Some(std::rc::Rc::new(p));
     }
 
     /// Settings > Appearance > Reduce motion (shared with the notch).
@@ -1239,10 +1458,10 @@ impl Bar {
         if free::held() {
             return false;
         }
-        if self.hover_opens() && !in_menu && !held && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
+        if self.hover_opens() && !in_menu && !held && self.breaks.is_none() && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
             let target = match id {
                 Some(i) if (items::APP..items::APP + 900).contains(&i) => Some(Pop::App((i - items::APP) as usize, self.mouse.0)),
-                Some(items::OVERFLOW) => Some(Pop::Overflow(self.mouse.0)),
+                Some(i) if items::more_block(i).is_some() => items::more_block(i).map(|b| Pop::Overflow(b, self.mouse.0)),
                 Some(items::TRAY) => Some(Pop::Tray(self.mouse.0)),
                 Some(i) if (items::GROUP..items::GROUP + 100).contains(&i) => Some(Pop::Group((i - items::GROUP) as usize, self.mouse.0)),
                 Some(i) if (items::WIDGET..items::WIDGET + 500).contains(&i) && items::widget_panel(self, (i - items::WIDGET) as usize) => Some(Pop::Widget((i - items::WIDGET) as usize, self.mouse.0)),
@@ -1255,7 +1474,7 @@ impl Bar {
                         let x = self.tile_center(p).unwrap_or(self.mouse.0);
                         self.set_pop(Some(match p {
                             Pop::App(i, _) => Pop::App(i, x),
-                            Pop::Overflow(_) => Pop::Overflow(x),
+                            Pop::Overflow(b, _) => Pop::Overflow(b, x),
                             Pop::Group(g, _) => Pop::Group(g, x),
                             Pop::Widget(k, _) => Pop::Widget(k, x),
                             Pop::Tray(_) => Pop::Tray(x),
@@ -1278,7 +1497,7 @@ impl Bar {
             let on_pop = in_pop || in_sub || (self.over.inside && (near(&self.pop_b) || near(&self.sub_b)));
             let on_tile = match (p, id) {
                 (Pop::App(i, _), Some(h)) => h == items::APP + i as u32,
-                (Pop::Overflow(_), Some(h)) => h == items::OVERFLOW,
+                (Pop::Overflow(b, _), Some(h)) => h == items::more_id(b),
                 (Pop::Group(g, _), Some(h)) => h == items::GROUP + g as u32,
                 (Pop::Widget(k, _), Some(h)) => h == items::WIDGET + k as u32,
                 (Pop::Tray(_), Some(h)) => h == items::TRAY,
@@ -1313,7 +1532,7 @@ impl Bar {
     /// its windows out of the pop-up; move to another app to switch;
     /// leave both for a moment to close it.
     fn step_sub(&mut self, id: Option<u32>, in_sub: bool) -> bool {
-        if !matches!(self.popup, Some(Pop::Overflow(_)) | Some(Pop::Group(..))) || !self.hover_opens() || self.drag.is_some() {
+        if !matches!(self.popup, Some(Pop::Overflow(..)) | Some(Pop::Group(..))) || !self.hover_opens() || self.drag.is_some() {
             return false;
         }
         let cell = id.filter(|i| (items::POP_APP..items::POP_APP + 1000).contains(i) || (items::POP_MEMBER..items::POP_MEMBER + 100).contains(i));
@@ -1360,7 +1579,7 @@ impl Bar {
     fn tile_center(&self, p: Pop) -> Option<f32> {
         let id = match p {
             Pop::App(i, _) => items::APP + i as u32,
-            Pop::Overflow(_) => items::OVERFLOW,
+            Pop::Overflow(b, _) => items::more_id(b),
             Pop::Group(g, _) => items::GROUP + g as u32,
             Pop::Widget(k, _) => items::WIDGET + k as u32,
             Pop::Tray(_) => items::TRAY,
@@ -1510,14 +1729,13 @@ impl Bar {
             // Content fades in as the bar comes out of the edge.
             let content = self.content();
             g.push_layer(Some(&geo), self.shown().powi(2));
-            let plan = self.plan.take();
+            let plan = self.plan.clone();
             {
                 let mut ui = Ui { g: &mut g, hits: &mut hits, module: 0, mouse, t };
                 if let Some(p) = &plan {
                     items::draw(self, &mut ui, content, p);
                 }
             }
-            self.plan = plan;
             g.pop_layer();
             // The screen's far corner (a fixed bar; an auto-hidden one has
             // windows there): a click shows the desktop.
@@ -1852,6 +2070,20 @@ impl Bar {
     fn on_down(&mut self, x: f32, y: f32) {
         self.dirty = true;
         self.down = self.hit_at(x, y);
+        if self.breaks.is_some() {
+            let grip = self.down.and_then(|i| self.break_grips().get(i.wrapping_sub(items::BREAK_AT) as usize).copied());
+            match grip {
+                Some((left, right, _)) => {
+                    self.breaks = Some(Some((left, right)));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
+                // Anything else: done with them (and only that).
+                None => self.move_breaks(false),
+            }
+            return;
+        }
         self.press_closes_menu(self.down);
         dbg_log(&format!("down at {x:.0},{y:.0}: {:?}", self.down));
         self.start_drag(x, y);
@@ -1879,7 +2111,7 @@ impl Bar {
             if !d.active && dx * dx + dy * dy > 36.0 {
                 d.active = true;
                 // From the "more apps" grid: it stays (to move within it).
-                if matches!(self.popup, Some(Pop::Overflow(_))) {
+                if matches!(self.popup, Some(Pop::Overflow(..))) {
                     self.close_sub();
                 } else {
                     self.set_pop(None);
@@ -1891,6 +2123,19 @@ impl Bar {
 
     fn on_up(&mut self, x: f32, y: f32) {
         self.dirty = true;
+        if let Some(Some((left, right))) = self.breaks {
+            self.mouse = (x, y);
+            let to = self.break_target();
+            self.breaks = Some(None);
+            self.down = None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if let Some((at, _)) = to {
+                self.ask(nookly_core::surfaces::COMMAND_MOVE_BREAK, right | left << 4 | at << 8);
+            }
+            return;
+        }
         self.forward(nookly_core::surfaces::INPUT_UP, x, y, 0);
         if let Some(d) = self.drag.take() {
             unsafe {
@@ -1899,22 +2144,17 @@ impl Bar {
             if d.active {
                 self.mouse = (x, y);
                 self.drag = Some(d);
-                let target = self.drop_at();
+                let target = self.drop_in();
                 let from = self.dragging();
                 self.drag = None;
                 self.down = None;
                 let Some(from) = from else { return };
-                let shown = self.plan_fit.shown;
-                let to = match target {
-                    Some(Drop::Between(k, on_bar)) => Some(layout::landing(from, k, on_bar, shown)),
-                    // Onto the "more apps" tile: the first in it.
-                    Some(Drop::Onto(items::OVERFLOW)) => Some(layout::landing(from, shown, false, shown)),
-                    _ => None,
-                };
-                if let Some(to) = to {
-                    self.apps.move_to(from, to);
+                let onto = |d: &Drop| matches!(d, Drop::Onto(t) if items::more_block(*t).is_none());
+                if let Some((d, block)) = target.filter(|t| !onto(&t.0)) {
+                    self.drop_app_at(from, d, block);
                     return;
                 }
+                let target = target.map(|t| t.0);
                 if let (Some(app), Some(Drop::Onto(t))) = (self.apps.list.get(from).cloned(), target) {
                     let other = if t >= items::POP_APP && t < items::POP_APP + 1000 { t - items::POP_APP } else { t.wrapping_sub(items::APP) } as usize;
                     if (items::GROUP..items::GROUP + 100).contains(&t) {
@@ -1937,7 +2177,7 @@ impl Bar {
             Some(0) => {}
             Some(id) => {
                 // No hover pop-up for this tile until the mouse leaves it.
-                if id == items::OVERFLOW || (items::APP..items::APP + 900).contains(&id) || (items::GROUP..items::GROUP + 100).contains(&id) {
+                if items::more_block(id).is_some() || (items::APP..items::APP + 900).contains(&id) || (items::GROUP..items::GROUP + 100).contains(&id) {
                     self.hover_block = Some(id);
                 }
                 items::action(self, id, x);
@@ -1961,6 +2201,7 @@ impl Bar {
             return;
         }
         self.dirty = true;
+        self.move_breaks(false);
         menu::open(self, id, x);
     }
 
@@ -1982,13 +2223,14 @@ impl Bar {
     /// A press anywhere on the screen while a menu is open: one outside our
     /// windows closes it (ours see to it themselves).
     fn pressed_anywhere(&mut self) {
-        if !matches!(self.popup, Some(Pop::Menu(_))) {
+        if !matches!(self.popup, Some(Pop::Menu(_))) && self.breaks.is_none() {
             return;
         }
         unsafe {
             if let Some(p) = ptr::at() {
                 let under = WindowFromPoint(p);
                 if under != self.hwnd && !self.is_pop(under) {
+                    self.move_breaks(false);
                     self.set_pop(None);
                 }
             }
@@ -2379,7 +2621,7 @@ impl Bar {
                     apps::activate(h);
                 }
             }
-            items::OVERFLOW => self.set_pop(Some(Pop::Overflow(x))),
+            i if items::more_block(i).is_some() => self.set_pop(items::more_block(i).map(|b| Pop::Overflow(b, x))),
             i if (items::GROUP..items::GROUP + 100).contains(&i) => self.set_pop(Some(Pop::Group((i - items::GROUP) as usize, x))),
             _ => {}
         }
@@ -2416,6 +2658,7 @@ impl Bar {
             && !self.over.inside
             && self.popup.is_none()
             && self.drag.is_none()
+            && self.breaks.is_none()
             && self.down.is_none()
             && self.keys.is_none()
             && self.tray_hold.is_none()
@@ -2511,7 +2754,7 @@ impl Bar {
         unsafe {
             let Some(p) = ptr::at() else { return };
             // Dragging: the bar has the mouse, wherever it is.
-            if self.drag.is_some() {
+            if self.drag.is_some() || matches!(self.breaks, Some(Some(_))) {
                 return;
             }
             let under = WindowFromPoint(p);
@@ -2751,6 +2994,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         // Something else took the mouse in the middle of a drag: it's off.
         WM_CAPTURECHANGED => {
             on_bar(me, |b| {
+                if let Some(d) = b.breaks.as_mut() {
+                    b.dirty |= d.take().is_some();
+                }
                 if b.drag.take().is_some() {
                     b.down = None;
                     b.dirty = true;
@@ -3200,7 +3446,10 @@ impl Bar {
                 shell_open: false,
                 dirty: true,
                 drawn_minute: 99,
-                plan_fit: layout::Fit { shown: 0, overflow: false },
+                blocks: Vec::new(),
+                own: Vec::new(),
+                places: Vec::new(),
+                breaks: None,
                 plan: None,
                 popup: None,
                 pop_since: now,

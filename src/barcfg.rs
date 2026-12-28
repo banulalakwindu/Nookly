@@ -97,7 +97,11 @@ fn name_out(s: &str) -> String {
 }
 
 fn name_in(s: &str) -> String {
-    clean_name(&s.replace("%2C", ",").replace("%7C", "|").replace("%25", "%"))
+    clean_name(&text_in(s))
+}
+
+fn text_in(s: &str) -> String {
+    s.replace("%2C", ",").replace("%7C", "|").replace("%25", "%")
 }
 
 /// One thing on the bar: an item (Start, Apps, the clock...) or a widget.
@@ -105,6 +109,9 @@ fn name_in(s: &str) -> String {
 pub enum Thing {
     Item(&'static str),
     Widget(String, Size),
+    /// A pinned app with a place of its own (its key: what the taskbar knows
+    /// it by), while the apps are split between sections (`split_apps`).
+    App(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +128,7 @@ impl Entry {
         match &self.thing {
             Thing::Item(k) => k.to_string(),
             Thing::Widget(id, _) => format!("@{id}"),
+            Thing::App(k) => format!("!{k}"),
         }
     }
     /// In the settings: as before sections (with its place).
@@ -129,12 +137,15 @@ impl Entry {
         match &self.thing {
             Thing::Item(k) => format!("{k}:{z}{}", if self.on { "" } else { ":off" }),
             Thing::Widget(id, size) => format!("@{id}:{}:{z}", size.key()),
+            // (Only sections have those.)
+            Thing::App(_) => String::new(),
         }
     }
     fn save(&self) -> String {
         match &self.thing {
             Thing::Item(k) => format!("{k}{}", if self.on { "" } else { ":off" }),
             Thing::Widget(id, size) => format!("@{id}:{}", size.key()),
+            Thing::App(k) => format!("!{}", name_out(k)),
         }
     }
     /// What it is for the islands before sections: Start and Search, the
@@ -288,6 +299,8 @@ fn read_sections(raw: &str) -> Layout {
                 }
             } else if let Some((thing, _)) = e.strip_prefix('@').and_then(read_widget) {
                 l.items.push(Entry { thing, sec, on: true });
+            } else if let Some(k) = e.strip_prefix('!').filter(|k| !k.is_empty()) {
+                l.items.push(Entry { thing: Thing::App(text_in(k)), sec, on: true });
             } else {
                 let mut p = e.split(':');
                 if let Some(i) = p.next().and_then(|k| ITEMS.iter().find(|i| i.0 == k)) {
@@ -310,7 +323,13 @@ fn read_sections(raw: &str) -> Layout {
 /// The sections of the bar and what's in them.
 pub fn sections(st: &Settings) -> Layout {
     match st.extra.get("bar_sections") {
-        Some(raw) => read_sections(raw),
+        Some(raw) => {
+            let mut l = read_sections(raw);
+            if !split_apps(st) {
+                l.items.retain(|e| !matches!(e.thing, Thing::App(_)));
+            }
+            l
+        }
         None => from_places(places(st), shape(st).split()),
     }
 }
@@ -321,13 +340,18 @@ pub fn layout(st: &Settings) -> Vec<Entry> {
 }
 
 fn save_sections(st: &mut Settings, l: &Layout) {
+    let v = write_sections(l);
+    st.extra.insert("bar_sections".into(), v);
+}
+
+fn write_sections(l: &Layout) -> String {
     let part = |k: usize, s: &Section| -> String {
         let name = (!s.name.is_empty()).then(|| format!("%n{}", name_out(&s.name)));
         let own = name.into_iter().chain(s.max.map(|w| format!("%w{w}"))).chain((s.fit == Fit::Shrink).then(|| "%shrink".to_string()));
         own.chain(l.items.iter().filter(|e| e.sec == k).map(Entry::save)).collect::<Vec<_>>().join(",")
     };
     let v: Vec<String> = l.secs.iter().enumerate().map(|(k, s)| part(k, s)).collect();
-    st.extra.insert("bar_sections".into(), v.join("|"));
+    v.join("|")
 }
 
 /// Change the things (not the sections): kept the way they're kept now.
@@ -344,11 +368,15 @@ fn change(st: &mut Settings, f: impl FnOnce(&mut Vec<Entry>, bool)) {
     }
 }
 
-/// A row of the list in Settings: a section's start, or a thing (its place in `layout`).
+/// A row of the list in Settings: a section's start, or a thing (its place
+/// in `layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Section(usize),
     Thing(usize),
+    /// With the apps split: a pinned app without a place of its own, under
+    /// the place for the other apps.
+    Pin(usize),
 }
 
 pub fn rows(l: &Layout) -> Vec<Row> {
@@ -367,6 +395,7 @@ fn save_rows(st: &mut Settings, l: &Layout, rows: &[Row]) {
         match *r {
             Row::Section(k) => n.secs.push(l.secs[k].clone()),
             Row::Thing(k) => n.items.push(Entry { sec: n.secs.len() - 1, ..l.items[k].clone() }),
+            Row::Pin(_) => {}
         }
     }
     save_sections(st, &n);
@@ -385,6 +414,210 @@ pub fn move_row(st: &mut Settings, from: usize, to: usize) -> usize {
     v.insert(to, r);
     save_rows(st, &l, &v);
     to
+}
+
+/// The rows with `pins` pinned apps under the place for the other apps.
+pub fn rows_with(l: &Layout, pins: usize) -> Vec<Row> {
+    let mut v = rows(l);
+    if let Some(at) = v.iter().position(|r| matches!(r, Row::Thing(i) if l.items[*i].thing == Thing::Item("apps"))) {
+        v.splice(at + 1..at + 1, (0..pins).map(Row::Pin));
+    }
+    v
+}
+
+/// `move_row` with those pins (their keys) in the list: an app goes to any
+/// section, and back when it's dropped among the other apps.
+pub fn move_row_with(st: &mut Settings, pins: &[String], from: usize, to: usize) -> usize {
+    let l = sections(st);
+    let v = rows_with(&l, pins.len());
+    let to = to.clamp(1, v.len() - 1);
+    let (Some(&row), Some(apps)) = (v.get(from), l.items.iter().position(|e| e.thing == Thing::Item("apps"))) else { return from };
+    let key = match row {
+        Row::Section(_) => return from,
+        Row::Pin(k) => Some(pins[k].clone()),
+        Row::Thing(i) => match &l.items[i].thing {
+            Thing::App(k) => Some(k.clone()),
+            _ => None,
+        },
+    };
+    if from == to {
+        return from;
+    }
+    let find = |st: &Settings, pins: usize, what: &dyn Fn(&Entry) -> bool| {
+        let l = sections(st);
+        rows_with(&l, pins).iter().position(|r| matches!(r, Row::Thing(i) if what(&l.items[*i]))).unwrap_or(from)
+    };
+    let Some(key) = key else {
+        // (The pins go with their place: nothing else lands between them.)
+        let Row::Thing(i) = row else { return from };
+        let all = rows(&l);
+        let place = |r: Row| all.iter().position(|x| *x == if matches!(r, Row::Pin(_)) { Row::Thing(apps) } else { r }).unwrap_or(0);
+        move_row(st, place(row), place(v[to]));
+        let k = l.items[i].key();
+        return find(st, pins.len(), &|e| e.key() == k);
+    };
+    let mut n = v.clone();
+    n.remove(from);
+    n.insert(to, row);
+    if matches!(n[to - 1], Row::Pin(_)) || n[to - 1] == Row::Thing(apps) {
+        unplace_app(st, &key);
+        return find(st, pins.len(), &|e| e.thing == Thing::Item("apps"));
+    }
+    let sec = n[..to].iter().filter(|r| matches!(r, Row::Section(_))).count() - 1;
+    let at = n[to + 1..].iter().find_map(|r| if let Row::Thing(i) = r { Some(*i) } else { None }).unwrap_or(l.items.len());
+    place_app(st, &key, sec, Some(at));
+    let left = pins.iter().filter(|p| **p != key).count();
+    find(st, left, &|e| e.thing == Thing::App(key.clone()))
+}
+
+/// Those of the pinned apps without a place of their own.
+pub fn loose_pins(l: &Layout, pins: &[Pin]) -> Vec<Pin> {
+    pins.iter().filter(|p| !l.items.iter().any(|e| matches!(&e.thing, Thing::App(k) if *k == p.key))).cloned().collect()
+}
+
+/// The pinned apps can go to any section (Settings > Taskbar > Sections >
+/// Split apps between sections). Off: all of them in one place.
+pub fn split_apps(st: &Settings) -> bool {
+    flag(st, "bar_split", false)
+}
+
+/// Off keeps where the apps were (`bar_split_was`), for when it's on again.
+pub fn set_split(st: &mut Settings, on: bool) {
+    if on == split_apps(st) {
+        return;
+    }
+    let is_app = |e: &Entry| matches!(e.thing, Thing::App(_));
+    let l = sections(st);
+    st.extra.insert("bar_split".into(), if on { "1" } else { "0" }.into());
+    if !on {
+        st.extra.remove("bar_split_was");
+        if l.items.iter().any(is_app) {
+            st.extra.insert("bar_split_was".into(), write_sections(&l));
+            let items = l.items.iter().filter(|e| !is_app(e)).cloned().collect();
+            save_sections(st, &Layout { secs: l.secs, items });
+        }
+        return;
+    }
+    let Some(mut was) = st.extra.remove("bar_split_was").map(|r| read_sections(&r)) else { return };
+    let others: Vec<Entry> = was.items.iter().filter(|e| !is_app(e)).cloned().collect();
+    if others == l.items && was.secs.len() == l.secs.len() {
+        // (The names and widths as they are now.)
+        was.secs = l.secs;
+        save_sections(st, &was);
+    } else {
+        // What's around them changed: to the end of their sections.
+        for e in was.items.iter().filter(|e| is_app(e)) {
+            if let Thing::App(k) = &e.thing {
+                place_app(st, k, e.sec, None);
+            }
+        }
+    }
+}
+
+/// Put a pinned app in section `sec`: before the thing at place `at` in
+/// `layout`, or (None) beside the section's other apps, or at its end.
+pub fn place_app(st: &mut Settings, key: &str, sec: usize, at: Option<usize>) {
+    let mut l = sections(st);
+    if !split_apps(st) || key.is_empty() {
+        return;
+    }
+    let sec = sec.min(l.secs.len() - 1);
+    let mut at = at;
+    if let Some(k) = l.items.iter().position(|e| e.thing == Thing::App(key.to_string())) {
+        l.items.remove(k);
+        at = at.map(|a| if a > k { a - 1 } else { a });
+    }
+    let (a, b) = (l.items.iter().filter(|e| e.sec < sec).count(), l.items.iter().filter(|e| e.sec <= sec).count());
+    let at = at.unwrap_or_else(|| (a..b).rev().find(|&i| matches!(l.items[i].thing, Thing::App(_))).map_or(b, |i| i + 1)).clamp(a, b);
+    l.items.insert(at, Entry { thing: Thing::App(key.to_string()), sec, on: true });
+    save_sections(st, &l);
+}
+
+/// Back to the other apps.
+pub fn unplace_app(st: &mut Settings, key: &str) {
+    let mut l = sections(st);
+    let n = l.items.len();
+    l.items.retain(|e| !matches!(&e.thing, Thing::App(k) if k == key));
+    if l.items.len() != n {
+        save_sections(st, &l);
+    }
+}
+
+/// The start of section `right` goes to before the thing at `at`; `left` is
+/// the one before it that shows (any between have nothing to show). Both
+/// keep something.
+pub fn move_break(st: &mut Settings, left: usize, right: usize, at: usize) -> bool {
+    let mut l = sections(st);
+    let a = l.items.iter().filter(|e| e.sec < left).count();
+    let b = l.items.iter().filter(|e| e.sec <= right).count();
+    if left >= right || at <= a || at >= b || (l.items[at - 1].sec == left && l.items[at].sec == right) {
+        return false;
+    }
+    for (i, e) in l.items.iter_mut().enumerate().take(b).skip(a) {
+        e.sec = if i < at { left } else { right };
+    }
+    save_sections(st, &l);
+    true
+}
+
+/// A pinned app, as the taskbar tells the notch about them while they can be
+/// split (`APPS_FILE`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub key: String,
+    pub name: String,
+}
+
+const APPS_FILE: &str = "taskbar_apps.txt";
+
+pub fn read_pins() -> Vec<Pin> {
+    parse_pins(&crate::store::read(APPS_FILE))
+}
+
+fn parse_pins(s: &str) -> Vec<Pin> {
+    s.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| !k.is_empty()).map(|(k, n)| Pin { key: k.into(), name: n.into() }).collect()
+}
+
+/// False: it said so already.
+pub fn write_pins(v: &[Pin]) -> bool {
+    let one = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let text: String = v.iter().map(|p| format!("{}\t{}\n", one(&p.key), one(&p.name))).collect();
+    if crate::store::read(APPS_FILE) == text {
+        return false;
+    }
+    crate::store::write(APPS_FILE, &text);
+    true
+}
+
+/// What the taskbar asks for (surfaces::COMMAND_*) that only changes the
+/// sections. `at`: the message's lParam; `pins`: as in `read_pins`.
+pub fn command(st: &mut Settings, what: usize, at: usize, pins: &[Pin]) -> bool {
+    use crate::surfaces::*;
+    match what {
+        COMMAND_BREAK => {
+            add_break(st, at);
+        }
+        COMMAND_JOIN => join_section(st, at),
+        COMMAND_MOVE_BREAK => {
+            move_break(st, at >> 4 & 15, at & 15, at >> 8);
+        }
+        COMMAND_APP => {
+            let Some(p) = pins.get(at & 0xFFF) else { return false };
+            let (to, sec) = (at >> 12 & 0x3FF, at >> 22 & 15);
+            match sec {
+                15 => unplace_app(st, &p.key),
+                _ => place_app(st, &p.key, sec, (to != 0x3FF).then_some(to)),
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// COMMAND_APP's lParam: the pin at this place, to section `sec` (None: back
+/// to the other apps), before the thing at `at` (None: beside the apps there).
+pub fn app_to(pin: usize, sec: Option<usize>, at: Option<usize>) -> usize {
+    pin.min(0xFFF) | at.map_or(0x3FF, |a| a.min(0x3FE)) << 12 | sec.map_or(15, |s| s.min(14)) << 22
 }
 
 /// Move a section, with all that's in it and its own settings, to place
@@ -1224,6 +1457,115 @@ mod tests {
         reset_sections(&mut s);
         assert_eq!(secs(&s), "start,search|apps,@system:m,@clock:m|tray,lang,quick,clock,notifs");
         assert!(!s.extra.contains_key("bar_divider") && !own_sections(&s));
+    }
+
+    #[test]
+    fn apps_split_and_come_back() {
+        let mut s = st();
+        // Off, nothing can be placed, and on alone changes nothing.
+        place_app(&mut s, "code", 0, None);
+        assert!(!s.extra.contains_key("bar_sections"));
+        let was = sections(&s);
+        set_split(&mut s, true);
+        assert!(!s.extra.contains_key("bar_sections") && sections(&s) == was);
+        // (Odd keys too: a path, commas, an equals sign.)
+        let odd = "c:\\a, b|c\\100%.exe";
+        place_app(&mut s, "code", 0, None);
+        place_app(&mut s, odd, 0, Some(1));
+        place_app(&mut s, "mail", 2, Some(99));
+        assert_eq!(secs(&s), "start,!c:\\a%2C b%7Cc\\100%25.exe,search,!code|apps,@system:m|tray,lang,quick,clock,notifs,!mail");
+        assert_eq!(layout(&s)[1].thing, Thing::App(odd.into()));
+        // Moving on: once each, wherever it was.
+        place_app(&mut s, "code", 0, Some(1));
+        place_app(&mut s, "code", 0, Some(2));
+        place_app(&mut s, "mail", 0, None);
+        assert_eq!(secs(&s), "start,!code,!c:\\a%2C b%7Cc\\100%25.exe,!mail,search|apps,@system:m|tray,lang,quick,clock,notifs");
+        // Off: one place again. On: as it was, with names given meanwhile.
+        let split = secs(&s);
+        set_split(&mut s, false);
+        assert_eq!(secs(&s), "start,search|apps,@system:m|tray,lang,quick,clock,notifs");
+        rename_section(&mut s, 1, "Mine");
+        set_split(&mut s, true);
+        assert_eq!(secs(&s), split.replace("|apps", "|%nMine,apps"));
+        // Off, a section joined, and on: still all there.
+        set_split(&mut s, false);
+        join_section(&mut s, 1);
+        set_split(&mut s, true);
+        assert_eq!(layout(&s).iter().filter(|e| matches!(e.thing, Thing::App(_))).count(), 3);
+        // Joining takes them to the neighbour; back to the others one by one.
+        join_section(&mut s, 1);
+        assert_eq!(sections(&s).secs.len(), 1);
+        assert_eq!(layout(&s).iter().filter(|e| matches!(e.thing, Thing::App(_))).count(), 3);
+        for k in ["code", odd, "mail", "none"] {
+            unplace_app(&mut s, k);
+        }
+        assert!(!secs(&s).contains('!') && secs(&s).contains("apps"));
+        // A reset too.
+        place_app(&mut s, "code", 0, None);
+        reset_sections(&mut s);
+        assert!(!layout(&s).iter().any(|e| matches!(e.thing, Thing::App(_))));
+    }
+
+    #[test]
+    fn pins_move_in_the_list() {
+        let mut s = st();
+        set_split(&mut s, true);
+        let pins: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        // 0 S1, 1 start, 2 search, 3 S2, 4 apps, 5 a, 6 b, 7 c, 8 system, 9 S3...
+        assert_eq!(rows_with(&sections(&s), 3)[4..9], [Row::Thing(2), Row::Pin(0), Row::Pin(1), Row::Pin(2), Row::Thing(3)]);
+        // Among themselves, nothing; to another section, there.
+        assert_eq!(move_row_with(&mut s, &pins, 5, 7), 4);
+        assert!(!s.extra.contains_key("bar_sections"));
+        assert_eq!(move_row_with(&mut s, &pins, 6, 2), 2);
+        assert_eq!(secs(&s), "start,!b,search|apps,@system:m|tray,lang,quick,clock,notifs");
+        // Now 5 apps, 6 a, 7 c. The widget dropped on a pin goes before the
+        // apps, and the apps take their pins along.
+        let pins: Vec<String> = ["a", "c"].map(String::from).to_vec();
+        assert_eq!(move_row_with(&mut s, &pins, 8, 7), 5);
+        assert_eq!(secs(&s), "start,!b,search|@system:m,apps|tray,lang,quick,clock,notifs");
+        assert_eq!(move_row_with(&mut s, &pins, 6, 1), 1);
+        assert_eq!(secs(&s), "apps,start,!b,search|@system:m|tray,lang,quick,clock,notifs");
+        // 1 apps, 2 a, 3 c, 4 start, 5 b: dropped among the others, it's back.
+        assert_eq!(move_row_with(&mut s, &pins, 5, 3), 1);
+        assert_eq!(secs(&s), "apps,start,search|@system:m|tray,lang,quick,clock,notifs");
+        // Last, and past the end.
+        let pins: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let n = rows_with(&sections(&s), 3).len();
+        assert_eq!(move_row_with(&mut s, &pins, 2, 99), n - 1);
+        assert!(secs(&s).ends_with("notifs,!a"));
+    }
+
+    #[test]
+    fn breaks_move_on_the_bar() {
+        let mut s = st();
+        set(&mut s, "bar_sections", "start,search||apps,@system:m,@media:l|tray,clock,notifs,lang,quick");
+        // (The empty one between them isn't on the bar: it stays empty.)
+        assert!(move_break(&mut s, 0, 2, 1));
+        assert_eq!(secs(&s), "start||search,apps,@system:m,@media:l|tray,clock,notifs,lang,quick");
+        assert!(move_break(&mut s, 2, 3, 4) && move_break(&mut s, 0, 2, 3));
+        assert_eq!(secs(&s), "start,search,apps||@system:m|@media:l,tray,clock,notifs,lang,quick");
+        // Neither side ends up empty, and nothing odd breaks it.
+        for (a, b, at) in [(0, 2, 0), (0, 2, 4), (0, 2, 3), (2, 0, 1), (3, 9, 99), (0, 0, 1)] {
+            assert!(!move_break(&mut s, a, b, at), "{a} {b} {at}");
+        }
+    }
+
+    #[test]
+    fn the_taskbar_asks() {
+        use crate::surfaces::*;
+        let mut s = st();
+        let pins = parse_pins("a\tApp A\nb\tB\n\tnone\nbad");
+        assert_eq!(pins.len(), 2);
+        assert!(command(&mut s, COMMAND_APP, app_to(1, Some(0), None), &pins));
+        assert!(!s.extra.contains_key("bar_sections"));
+        set_split(&mut s, true);
+        assert!(command(&mut s, COMMAND_APP, app_to(1, Some(0), Some(0)), &pins));
+        assert!(command(&mut s, COMMAND_APP, app_to(0, Some(2), None), &pins));
+        assert_eq!(secs(&s), "!b,start,search|apps,@system:m|tray,lang,quick,clock,notifs,!a");
+        assert!(command(&mut s, COMMAND_MOVE_BREAK, 1 | 2 << 8, &pins));
+        assert!(command(&mut s, COMMAND_APP, app_to(0, None, None), &pins));
+        assert_eq!(secs(&s), "!b,start|search,apps,@system:m|tray,lang,quick,clock,notifs");
+        assert!(!command(&mut s, COMMAND_APP, app_to(7, Some(0), None), &pins) && !command(&mut s, 99, 0, &pins));
     }
 
     #[test]

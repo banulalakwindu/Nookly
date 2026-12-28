@@ -41,6 +41,8 @@ const TRIM_MS: u128 = 3000;
 
 /// (stiffness, damping ratio) of the centre, the width and the height: the
 /// notch's.
+/// The first grip's key on the stage (the islands' are their sections).
+const GRIPS: u32 = 1000;
 const BAR_SPRINGS: comp::Springs = [(22.0, 0.8), (19.0, 0.55), (16.0, 0.62)];
 const SLIDE: (f32, f32) = (16.0, 0.72);
 
@@ -272,7 +274,7 @@ impl Bar {
 
     /// Does the mouse moving here change anything that's drawn?
     pub fn sees_move(&self, to: (f32, f32)) -> bool {
-        self.drag.is_some() || self.scrolls_at(to.0) != self.scrolls_at(self.mouse.0) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
+        self.drag.is_some() || matches!(self.breaks, Some(Some(_))) || self.scrolls_at(to.0) != self.scrolls_at(self.mouse.0) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
     }
 
     pub fn step_free(&mut self, dt: f32, out: bool) -> bool {
@@ -341,7 +343,7 @@ impl Bar {
     pub fn aim_pop_free(&mut self, p: Pop) {
         let (w, h) = items::pop_size(self, p);
         let ax = match p {
-            Pop::App(_, x) | Pop::Overflow(x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
+            Pop::App(_, x) | Pop::Overflow(_, x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
         };
         let up = !self.shape.top;
         let base = if up { self.bar_y() - POP_GAP } else { self.bar_y() + self.shape.height + POP_GAP };
@@ -399,12 +401,11 @@ impl Bar {
         let mut hits = Vec::new();
         let content = self.content();
         let mouse = self.mouse;
-        let plan = self.plan.take();
+        let plan = self.plan.clone();
         if let Some(p) = &plan {
             let mut ui = Ui { g: &mut *g, hits: &mut hits, module: 0, mouse, t };
             items::draw(self, &mut ui, content, p);
         }
-        self.plan = plan;
         // The screen's far corner, as Windows' own has it: the desktop.
         if self.shape.style == Style::Classic && !self.autohide() {
             let r = Rect::new(self.w - 8.0, 0.0, 8.0, self.h);
@@ -434,6 +435,7 @@ impl Bar {
         let bh = (self.shape.height * k).round();
         let classic = self.shape.style == Style::Classic;
         let bare = self.shape.style == Style::Bare;
+        let grips: Vec<f32> = if self.breaks.is_some() { self.break_grips().into_iter().map(|g| g.2).collect() } else { Vec::new() };
         if out {
             let mut g = self.fit_gfx();
             g.theme = theme;
@@ -467,13 +469,22 @@ impl Bar {
             };
             // (Classic's sides are off the screen.)
             let over = if classic { 40.0 } else { 0.0 };
-            let goals: Vec<comp::Goal> = isles
+            let mut goals: Vec<comp::Goal> = isles
                 .iter()
                 .map(|&(key, x, w)| {
                     let (x, w) = ((x * k).round() - over, (w * k).round() + over * 2.0);
                     comp::Goal { key, x, w, h: bh, base: bar_y, up: false, from: (w * 0.6, bh), closing: false }
                 })
                 .collect();
+            // (The grips at the breaks are between the islands: each on a
+            // small one of its own.)
+            if isles.len() > 1 {
+                let (gw, gh) = ((18.0 * k).round(), (36.0 * k).round());
+                goals.extend(grips.iter().zip(GRIPS..).map(|(x, key)| {
+                    let base = bar_y + ((bh - gh) / 2.0).round();
+                    comp::Goal { key, x: (x * k - gw / 2.0).round(), w: gw, h: gh, base, up: false, from: (gw * 0.4, gh), closing: false }
+                }));
+            }
             if let Some(s) = self.free.stage.as_mut() {
                 s.paint(w, h, &px, (0.0, top))?;
                 s.go(look, &goals, &BAR_SPRINGS, still)?;
@@ -488,8 +499,9 @@ impl Bar {
         // Its own window: the mouse, on the shapes and from there to the edge.
         let strip = self.strip();
         let h = (strip.bottom - strip.top) as f32;
+        // (The breaks too, while they're moved.)
         let parts: Vec<(Rect, f32)> = if out {
-            isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).collect()
+            isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).chain(grips.iter().map(|x| (Rect::new(((x - 8.0) * k).round(), 0.0, (16.0 * k).round(), h), 0.0))).collect()
         } else if self.fullscreen {
             Vec::new()
         } else {
@@ -816,7 +828,7 @@ unsafe extern "system" fn open_one(_: HWND, _: u32, id: usize, _: u32) {
                 let k = w[3..].parse::<usize>().unwrap_or(0);
                 Pop::App(k, x(b, items::APP + k as u32))
             }
-            "more" => Pop::Overflow(x(b, items::OVERFLOW)),
+            "more" => Pop::Overflow(0, x(b, items::OVERFLOW)),
             "group" | "sub" => Pop::Group(0, x(b, items::GROUP)),
             "tray" => Pop::Tray(x(b, items::TRAY)),
             "menu" => {
@@ -871,13 +883,12 @@ pub fn sample_faces(b: &mut Bar) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Fit;
     use items::{Plan, Sec};
 
     #[test]
     fn a_shape_for_each_section_or_one() {
         let secs = vec![Sec { id: 0, x: 106.3, view: 80.0, content: 80.0 }, Sec { id: 3, x: 206.3, view: 300.0, content: 700.0 }];
-        let p = Plan { slots: Vec::new(), of: Vec::new(), secs, fit: Fit { shown: 0, overflow: false }, width: 420.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
+        let p = Plan { slots: Vec::new(), of: Vec::new(), secs, blocks: Vec::new(), width: 420.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
         // On whole pixels, holding what the section shows, known by its place.
         let v = shapes(&p, 100.0, 6.0, Style::Islands, 1000.0, 1.25);
         assert_eq!(v.iter().map(|i| i.0).collect::<Vec<_>>(), [0, 3]);

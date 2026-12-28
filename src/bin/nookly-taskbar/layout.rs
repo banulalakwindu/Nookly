@@ -4,7 +4,7 @@
 pub use nookly_core::barcfg::place;
 
 /// What fits: `shown` app tiles, then an overflow tile if `overflow`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Fit {
     pub shown: usize,
     pub overflow: bool,
@@ -31,6 +31,22 @@ pub fn fit_apps(n: usize, max: usize, room: f32, tile: f32, gap: f32) -> Fit {
         return Fit { shown: n, overflow: false };
     }
     Fit { shown, overflow: true }
+}
+
+/// The same for several rows of apps (`ns` in each) that share `room`: the
+/// longest give way first, each keeping one app and its "more" tile.
+pub fn fit_rows(ns: &[usize], max: usize, room: f32, tile: f32, gap: f32) -> Vec<Fit> {
+    if let [n] = ns {
+        return vec![fit_apps(*n, max, room, tile, gap)];
+    }
+    let slots = |n: usize| if max == 0 || n <= max + 1 { n } else { max + 1 };
+    let mut v: Vec<usize> = ns.iter().map(|&n| slots(n)).collect();
+    let width = |k: usize| if k == 0 { 0.0 } else { k as f32 * tile + (k - 1) as f32 * gap };
+    while v.iter().map(|&k| width(k)).sum::<f32>() > room + 0.5 {
+        let Some(i) = (0..v.len()).filter(|&i| v[i] > 2).max_by_key(|&i| (v[i], std::cmp::Reverse(i))) else { break };
+        v[i] -= 1;
+    }
+    ns.iter().zip(&v).map(|(&n, &k)| fit_apps(n, max, width(k), tile, gap)).collect()
 }
 
 /// Where an app lands when it's dropped, as "before the one at this place
@@ -140,6 +156,25 @@ mod tests {
     fn everything_fits() {
         assert_eq!(fit_apps(5, 0, 1000.0, TILE, GAP), Fit { shown: 5, overflow: false });
         assert_eq!(fit_apps(0, 0, 1000.0, TILE, GAP), Fit { shown: 0, overflow: false });
+    }
+
+    #[test]
+    fn rows_of_apps_share_the_room() {
+        let w = |v: &[Fit]| v.iter().map(|f| apps_width(*f, TILE, GAP)).sum::<f32>();
+        // One row: as ever.
+        for n in 0..30 {
+            assert_eq!(fit_rows(&[n], 4, 300.0, TILE, GAP), [fit_apps(n, 4, 300.0, TILE, GAP)]);
+        }
+        assert_eq!(fit_rows(&[3, 1, 5], 0, 1000.0, TILE, GAP).iter().map(|f| f.shown).collect::<Vec<_>>(), [3, 1, 5]);
+        // The longest first, and never none of them.
+        let v = fit_rows(&[3, 1, 9], 0, 380.0, TILE, GAP);
+        assert_eq!((v[0].shown, v[1].shown, v[2]), (3, 1, Fit { shown: 4, overflow: true }));
+        for room in [0.0, 90.0, 200.0, 333.0, 500.0, 900.0] {
+            let v = fit_rows(&[7, 1, 2, 12], 0, room, TILE, GAP);
+            assert!(v.iter().all(|f| f.shown > 0), "{room} {v:?}");
+            assert!(w(&v) <= room.max(290.0), "{room} {v:?}");
+        }
+        assert_eq!(fit_rows(&[9, 2], 3, 1e6, TILE, GAP), [Fit { shown: 3, overflow: true }, Fit { shown: 2, overflow: false }]);
     }
 
     #[test]

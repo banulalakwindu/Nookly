@@ -139,6 +139,8 @@ pub fn demo_apps(b: &mut Bar) {
         ],
     }];
     b.apps.list = list;
+    let st = b.settings.clone();
+    b.apps.tell_pins(&st);
     b.apps.groups = groups;
     b.apps.active = hw(1);
     // Progress and badges, as apps report them: a copy, a download, mail.
@@ -296,6 +298,7 @@ fn bar(dir: &Path, theme: &str, light: bool, other: bool, set: &[(&str, &str)]) 
     b.shape = nookly_core::barcfg::shape(&b.settings);
     b.sections = items::Sections::read(&b.settings);
     b.order = if other { items::other_order(&b.settings) } else { items::order(&b.settings) };
+    b.read_places();
     b.placed = nookly_core::barcfg::placed(&b.settings);
     b.sync_drawing();
     demo_apps(&mut b);
@@ -362,8 +365,8 @@ pub fn run(dir: &Path) -> i32 {
     b.settings.extra.insert("bar_max_apps".into(), "8".into());
     settle(&mut b);
     let x = tile_x(&b, items::OVERFLOW);
-    open(&mut b, Pop::Overflow(x));
-    let more = items::more_apps(&b);
+    open(&mut b, Pop::Overflow(0, x));
+    let more = items::more_apps(&b, 0);
     if let Some((k, a)) = more.iter().find(|(_, a)| !a.windows.is_empty()).cloned() {
         let cx = b.hits.iter().find(|h| h.id == items::POP_APP + k as u32).map_or(x, |h| h.rect.cx());
         b.open_sub(a, cx);
@@ -418,6 +421,13 @@ pub fn run(dir: &Path) -> i32 {
     // A bar on another screen: the apps and widgets there.
     if let Some(mut b) = bar(dir, "default", false, true, &[]) {
         write(&mut b, dir, "other");
+    }
+    // Apps split between sections: there too.
+    let split = [("bar_split", "1"), ("bar_style", "islands"), ("bar_sections", "!msedge,start|apps,@system:m|!microsoft.windowsterminal_8wekyb3d8bbwe!app,clock")];
+    for (other, name) in [(false, "split"), (true, "split_other")] {
+        if let Some(mut b) = bar(dir, "default", false, other, &split) {
+            write(&mut b, dir, name);
+        }
     }
     // The other styles, with an app's windows open.
     for style in ["islands", "floating", "classic", "bare"] {

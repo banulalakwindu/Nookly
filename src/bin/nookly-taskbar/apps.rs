@@ -167,6 +167,8 @@ pub struct Apps {
     ids: HashMap<isize, (String, Option<String>)>,
     /// The order the apps are in (keys).
     order: Vec<String>,
+    /// The pinned apps as the notch was told (while they can be split).
+    pub told: Vec<nookly_core::barcfg::Pin>,
     /// Windows asking to be looked at (they flashed), until they're in front.
     pub attention: Vec<HWND>,
 }
@@ -424,7 +426,7 @@ fn window_icon(h: HWND) -> Option<Icon> {
 
 impl Apps {
     pub fn new() -> Apps {
-        Apps { list: Vec::new(), groups: Vec::new(), active: HWND::default(), icons: HashMap::new(), pins: Vec::new(), pins_read: None, pins_time: None, me: std::process::id(), ids: HashMap::new(), order: nookly_core::store::read(ORDER).lines().filter(|l| !l.is_empty()).map(String::from).collect(), attention: Vec::new() }
+        Apps { list: Vec::new(), groups: Vec::new(), active: HWND::default(), icons: HashMap::new(), pins: Vec::new(), pins_read: None, pins_time: None, me: std::process::id(), ids: HashMap::new(), order: nookly_core::store::read(ORDER).lines().filter(|l| !l.is_empty()).map(String::from).collect(), told: Vec::new(), attention: Vec::new() }
     }
 
     /// Nookly's own pins (launch strings) and the Windows pins unpinned
@@ -455,6 +457,11 @@ impl Apps {
 
     /// Read the windows again and rebuild the list.
     pub fn scan(&mut self, st: &Settings) {
+        // (Trying it out with made-up apps: those stay.)
+        if crate::sample() && !self.list.is_empty() {
+            self.tell_pins(st);
+            return;
+        }
         if self.pins_read.is_none_or(|t| t.elapsed().as_secs() > 5) {
             self.pins_read = Some(std::time::Instant::now());
             let time = std::fs::metadata(pins_dir()).and_then(|m| m.modified()).ok();
@@ -463,7 +470,6 @@ impl Apps {
                 self.pins = windows_pins();
             }
         }
-        let _ = st;
         let (own, unpinned) = Self::own_pins();
         let mut list: Vec<App> = self.pins.iter().filter(|p| !unpinned.contains(&p.key)).cloned().collect();
         for l in own {
@@ -562,9 +568,27 @@ impl Apps {
         self.active = unsafe { GetForegroundWindow() };
         self.list = list;
         self.groups = groups;
+        self.tell_pins(st);
         let root = unsafe { GetAncestor(self.active, GA_ROOTOWNER) };
         let active = self.active;
         self.attention.retain(|&h| h != active && h != root && unsafe { IsWindow(Some(h)).as_bool() });
+    }
+
+    /// Settings > Taskbar > Sections lists the pinned apps while they can be
+    /// split between sections: the notch reads which there are.
+    pub fn tell_pins(&mut self, st: &Settings) {
+        use nookly_core::barcfg;
+        if !barcfg::split_apps(st) {
+            self.told.clear();
+            return;
+        }
+        let now: Vec<barcfg::Pin> = self.list.iter().filter(|a| a.pinned).map(|a| barcfg::Pin { key: a.key.clone(), name: a.name.clone() }).collect();
+        if now != self.told {
+            if barcfg::write_pins(&now) {
+                crate::menu::command(nookly_core::surfaces::COMMAND_PINS, 0);
+            }
+            self.told = now;
+        }
     }
 
     /// A window flashed (it wants to be looked at). True when that's new.
@@ -612,6 +636,7 @@ impl Apps {
         self.groups = o.groups.clone();
         self.active = o.active;
         self.order = o.order.clone();
+        self.told = o.told.clone();
         self.attention = o.attention.clone();
     }
 

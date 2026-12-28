@@ -5137,17 +5137,6 @@ impl App {
                     }
                     self.sw_render();
                 }
-                crate::surfaces::COMMAND_BREAK | crate::surfaces::COMMAND_JOIN => {
-                    let at = lp.0.max(0) as usize;
-                    if wp.0 == crate::surfaces::COMMAND_BREAK {
-                        crate::barcfg::add_break(&mut self.settings, at);
-                    } else {
-                        crate::barcfg::join_section(&mut self.settings, at);
-                    }
-                    self.settings.save();
-                    self.bar_notify();
-                    self.sw_render();
-                }
                 crate::surfaces::COMMAND_AUTOHIDE => {
                     let on = crate::barcfg::flag(&self.settings, "bar_autohide", false);
                     self.settings.extra.insert("bar_autohide".into(), if on { "0" } else { "1" }.into());
@@ -5155,7 +5144,14 @@ impl App {
                     self.bar_notify();
                     self.sw_render();
                 }
-                _ => {}
+                crate::surfaces::COMMAND_PINS => self.sw_render(),
+                what => {
+                    if crate::barcfg::command(&mut self.settings, what, lp.0.max(0) as usize, &crate::barcfg::read_pins()) {
+                        self.settings.save();
+                        self.bar_notify();
+                        self.sw_render();
+                    }
+                }
             }
             return Some(LRESULT(0));
         }

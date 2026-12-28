@@ -27,6 +27,10 @@ pub enum Item {
     Notifs,
     /// A widget (its place among the widgets, barcfg::placed).
     Widget(usize),
+    /// A pinned app put in a section (its place among those, `Bar::own`).
+    App(usize),
+    /// Those of them side by side, as the bar shows them (`Plan::blocks`).
+    Run(usize),
 }
 
 impl Item {
@@ -42,7 +46,16 @@ impl Item {
             Item::Quick => "quick",
             Item::Clock => "clock",
             Item::Notifs => "notifs",
-            Item::Widget(_) => "",
+            Item::Widget(_) | Item::App(_) | Item::Run(_) => "",
+        }
+    }
+
+    /// Its apps (a place in `Plan::blocks`), if that's what it is.
+    fn block(self) -> Option<usize> {
+        match self {
+            Item::Apps => Some(0),
+            Item::Run(b) => Some(b),
+            _ => None,
         }
     }
 
@@ -62,6 +75,9 @@ pub const CLOCK: u32 = 8;
 pub const OVERFLOW: u32 = 9;
 /// The screen's far corner (fixed bar): the desktop.
 pub const DESKTOP: u32 = 10;
+/// The "more" tile of apps in a section of their own: + place in `bar.blocks`.
+const MORE: u32 = 20;
+const MORE_MAX: usize = 60;
 /// + index into `bar.apps.list`.
 pub const APP: u32 = 100;
 /// An app's pop-up: + index of the window in the app's list.
@@ -79,6 +95,8 @@ pub const POP_MEMBER: u32 = 4000;
 pub const SUB_ROW: u32 = 6000;
 pub const SUB_CLOSE: u32 = 6100;
 pub const SUB_OPEN: u32 = 6200;
+/// A break between two sections, while they're moved: + its place.
+pub const BREAK_AT: u32 = 9500;
 /// A widget: + its place on the bar (barcfg::placed).
 pub const WIDGET: u32 = 7000;
 /// An open widget's full view (its input goes to the notch).
@@ -101,6 +119,38 @@ const CARD_W: f32 = 220.0;
 const CARD_H: f32 = 156.0;
 const CARD_GAP: f32 = 8.0;
 
+/// Apps side by side on the bar, the rest of them under a "more" tile. The
+/// first block has the apps without a place of their own (all of them,
+/// unless they're split between sections).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Block {
+    /// Indexes into `bar.apps.list`.
+    pub items: Vec<usize>,
+    /// In the others: each one's place in the layout.
+    pub at: Vec<usize>,
+    pub fit: Fit,
+}
+
+/// A block's "more" tile, and back.
+pub fn more_id(block: usize) -> u32 {
+    if block == 0 { OVERFLOW } else { MORE + block as u32 }
+}
+
+pub fn more_block(id: u32) -> Option<usize> {
+    match id {
+        OVERFLOW => Some(0),
+        i if (MORE + 1..=MORE + MORE_MAX as u32).contains(&i) => Some((i - MORE) as usize),
+        _ => None,
+    }
+}
+
+/// The pinned apps put in sections (their keys), with their places in the
+/// layout.
+pub fn own(st: &Settings) -> Vec<(String, usize)> {
+    let app = |(i, e): (usize, Entry)| if let Thing::App(k) = e.thing { Some((k, i)) } else { None };
+    barcfg::layout(st).into_iter().enumerate().filter_map(app).collect()
+}
+
 /// What the bar shows, in order, each with its section (Settings > Taskbar >
 /// Sections): the items switched on and every widget.
 pub fn order(st: &Settings) -> Vec<(Item, usize)> {
@@ -109,7 +159,7 @@ pub fn order(st: &Settings) -> Vec<(Item, usize)> {
 
 /// Everything in the layout, as what it is on the bar.
 pub fn entries(st: &Settings) -> Vec<(Item, Entry)> {
-    let mut w = 0;
+    let (mut w, mut own) = (0, 0);
     barcfg::layout(st)
         .into_iter()
         .filter_map(|e| {
@@ -118,6 +168,10 @@ pub fn entries(st: &Settings) -> Vec<(Item, Entry)> {
                 Thing::Widget(..) => {
                     w += 1;
                     Item::Widget(w - 1)
+                }
+                Thing::App(_) => {
+                    own += 1;
+                    Item::App(own - 1)
                 }
             };
             Some((it, e))
@@ -131,6 +185,7 @@ pub fn other_order(st: &Settings) -> Vec<(Item, usize)> {
     let shows = |e: &Entry| match &e.thing {
         Thing::Item(k) => barcfg::other_shows(st, k),
         Thing::Widget(id, _) => barcfg::other_shows(st, &format!("@{id}")),
+        Thing::App(_) => barcfg::other_shows(st, "apps"),
     };
     entries(st).into_iter().filter(|(_, e)| shows(e)).map(|(it, e)| (it, e.sec)).collect()
 }
@@ -192,7 +247,7 @@ pub struct Plan {
     /// Each one's place in `secs`.
     pub of: Vec<usize>,
     pub secs: Vec<Sec>,
-    pub fit: Fit,
+    pub blocks: Vec<Block>,
     pub width: f32,
     /// Widgets shown smaller, for their section to fit.
     pub small: Vec<(usize, Size)>,
@@ -219,7 +274,7 @@ fn gap_between(a: Item, b: Item) -> f32 {
     let w = |it: Item| matches!(it, Item::Widget(_));
     if w(a) && w(b) {
         WIDGET_GAP
-    } else if a == Item::Apps || b == Item::Apps {
+    } else if a.block().is_some() || b.block().is_some() {
         GAP + SPACE
     } else if w(a) || w(b) {
         GAP + 4.0
@@ -246,7 +301,7 @@ fn item_w(bar: &Bar, _g: &mut Gfx, it: Item) -> f32 {
         Item::Tray => 28.0,
         Item::Lang | Item::Quick | Item::Clock => sys_face(it).and_then(|f| bar.faces.get(f)).map_or(0.0, |f| f.dip_w),
         Item::Widget(pos) => bar.placed.get(pos).and_then(|p| bar.faces.get(&p.face())).map_or(0.0, |f| f.dip_w),
-        Item::Apps => 0.0,
+        Item::Apps | Item::App(_) | Item::Run(_) => 0.0,
     }
 }
 
@@ -286,7 +341,18 @@ fn shrink(bar: &Bar, things: &mut [(Item, f32)], to: f32, small: &mut Vec<(usize
 /// section shows scrolls in it, or gets smaller first.
 pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let n_groups = bar.apps.groups.len();
-    let n = bar.apps.list.len();
+    // The apps by block: a pinned one put in a section is there, any other
+    // with the rest of them.
+    let place = |a: &apps::App| bar.own.iter().position(|o| a.pinned && o.0 == a.key);
+    let mut at_own: Vec<Option<usize>> = vec![None; bar.own.len()];
+    let mut blocks = vec![Block::default()];
+    for (i, a) in bar.apps.list.iter().enumerate() {
+        match place(a) {
+            Some(k) => at_own[k] = Some(i),
+            None => blocks[0].items.push(i),
+        }
+    }
+    let n = blocks[0].items.len();
     let gw = groups_w(n_groups, n > 0);
     let max = max_apps(&bar.settings);
     let shape = bar.shape;
@@ -295,6 +361,26 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     // What there is to show, by section (one with nothing isn't there).
     let mut parts: Vec<(usize, Vec<(Item, f32)>)> = Vec::new();
     for (it, sec) in bar.order.clone() {
+        if let Item::App(k) = it {
+            let Some(i) = at_own.get(k).copied().flatten() else { continue };
+            let last = parts.last().filter(|p| p.0 == sec).and_then(|p| p.1.last()).map(|x| x.0);
+            let b = match last {
+                Some(Item::Run(b)) => b,
+                _ if blocks.len() <= MORE_MAX => {
+                    blocks.push(Block::default());
+                    let run = (Item::Run(blocks.len() - 1), 0.0);
+                    match parts.last_mut().filter(|p| p.0 == sec) {
+                        Some(p) => p.1.push(run),
+                        None => parts.push((sec, vec![run])),
+                    }
+                    blocks.len() - 1
+                }
+                _ => continue,
+            };
+            blocks[b].items.push(i);
+            blocks[b].at.push(bar.own[k].1);
+            continue;
+        }
         let w = item_w(bar, g, it);
         if w <= 0.0 && !(it == Item::Apps && (n > 0 || n_groups > 0)) {
             continue;
@@ -310,13 +396,17 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     // All but the apps' tiles.
     let rest = |v: &[(Item, f32)]| v.iter().map(|x| x.1).sum::<f32>() + gaps(v) + if has_apps(v) { gw } else { 0.0 };
     let tiles = |f: Fit| layout::apps_width(f, TILE, TILE_GAP);
-    let all = layout::fit_apps(n, max, 1e6, TILE, TILE_GAP);
+    // The blocks among a section's things, and all their tiles.
+    let in_part = |v: &[(Item, f32)]| v.iter().filter_map(|x| x.0.block()).collect::<Vec<_>>();
+    let counts: Vec<usize> = blocks.iter().map(|b| b.items.len()).collect();
+    let all_of = |b: usize| layout::fit_apps(counts[b], max, 1e6, TILE, TILE_GAP);
+    let all = |v: &[(Item, f32)]| in_part(v).into_iter().map(|b| tiles(all_of(b))).sum::<f32>();
     // What each would like, and what they get.
     let apps_in = parts.iter().position(|p| has_apps(&p.1));
     let want: Vec<f32> = parts
         .iter()
         .map(|(sec, v)| {
-            let w = rest(v) + if has_apps(v) { tiles(all) } else { 0.0 };
+            let w = rest(v) + all(v);
             of(*sec).0.map_or(w, |m| w.min(m as f32))
         })
         .collect();
@@ -331,40 +421,49 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let k = parts.len();
     let taken = 2.0 * ends + 2.0 * around * k as f32 + gap * k.saturating_sub(1) as f32;
     let got = layout::share(&want, &floor, apps_in, max_w - taken);
-    let mut fit = Fit { shown: 0, overflow: false };
     let mut small = Vec::new();
-    let mut p = Plan { slots: Vec::new(), of: Vec::new(), secs: Vec::new(), fit, width: 0.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
+    let mut p = Plan { slots: Vec::new(), of: Vec::new(), secs: Vec::new(), blocks: Vec::new(), width: 0.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
     for (i, (sec, v)) in parts.iter_mut().enumerate() {
         let s = of(*sec);
         let shrinks = s.1 == barcfg::Fit::Shrink;
-        let apps = has_apps(v);
+        let here = in_part(v);
+        let groups = if has_apps(v) { gw } else { 0.0 };
         if shrinks {
-            let keep = if apps { gw + tiles(all).min(4.0 * (TILE + TILE_GAP)) } else { 0.0 };
+            let keep = if here.is_empty() { 0.0 } else { groups + all(v).min(4.0 * (TILE + TILE_GAP)) };
             let to = got[i] - gaps(v) - keep;
             shrink(bar, v, to, &mut small);
         }
-        let mut apps_w = 0.0;
-        if apps {
+        if !here.is_empty() {
             // As many as fit beside the rest, never fewer than a few; or
             // the number you set, or all there are in a width you set (they
             // scroll).
             let few = if shrinks { 2.0 } else { 4.0 } * (TILE + TILE_GAP);
-            fit = if !shrinks && (max > 0 || s.0.is_some()) { all } else { layout::fit_apps(n, max, (got[i] - rest(v) + 0.5).max(few), TILE, TILE_GAP) };
-            apps_w = tiles(fit) + groups_w(n_groups, fit.shown + fit.overflow as usize > 0);
+            let fits = if !shrinks && (max > 0 || s.0.is_some()) {
+                here.iter().map(|&b| all_of(b)).collect()
+            } else {
+                let ns: Vec<usize> = here.iter().map(|&b| counts[b]).collect();
+                layout::fit_rows(&ns, max, (got[i] - rest(v) + 0.5).max(few), TILE, TILE_GAP)
+            };
+            for (&b, fit) in here.iter().zip(fits) {
+                blocks[b].fit = fit;
+            }
         }
         let mut x = 0.0;
         for (j, &(it, w)) in v.iter().enumerate() {
             if j > 0 {
                 x += gap_between(v[j - 1].0, it);
             }
-            let w = if it == Item::Apps { apps_w } else { w };
+            let w = it.block().map_or(w, |b| {
+                let f = blocks[b].fit;
+                tiles(f) + if b == 0 { groups_w(n_groups, f.shown + f.overflow as usize > 0) } else { 0.0 }
+            });
             p.slots.push((it, x, w));
             p.of.push(i);
             x += w;
         }
         p.secs.push(Sec { id: *sec, x: 0.0, view: if x > got[i] + 0.5 { got[i] } else { x }, content: x });
     }
-    p.fit = fit;
+    p.blocks = blocks;
     p.small = small;
     // Where they go.
     let align = bar.align();
@@ -492,8 +591,44 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
             ui.fill_rr(Rect::new(tx, body.b() - 3.5, thumb, 2.0), 1.0, col::TEXT.with_a(0.35));
         }
     }
+    // Where a dragged app would go in a section without apps beside it.
+    if let Some(crate::Drop::Spot { x, .. }) = bar.drop_at() {
+        drop_line(ui, x, cy - TILE / 2.0);
+    }
+    draw_breaks(bar, ui, cy);
     draw_dragged(bar, ui);
     draw_focus(bar, ui);
+}
+
+/// While the breaks are moved: a grip at each, and where the one being
+/// dragged would go.
+fn draw_breaks(bar: &mut Bar, ui: &mut Ui, cy: f32) {
+    let Some(drag) = bar.breaks else { return };
+    let pill = |ui: &mut Ui, r: Rect, on: bool| {
+        ui.fill_rr(r.inset(-1.5), r.w / 2.0 + 1.5, hex(0x000000).with_a(0.45));
+        ui.fill_rr(r, r.w / 2.0, col::ACCENT.with_a(if on { 1.0 } else { 0.85 }));
+        for k in -1..=1 {
+            ui.circle(r.cx(), cy + k as f32 * 5.0, 1.2, hex(0x000000).with_a(0.75));
+        }
+    };
+    for (k, (left, right, x)) in bar.break_grips().into_iter().enumerate() {
+        let r = Rect::new(x - 5.0, cy - 14.0, 10.0, 28.0);
+        if drag == Some((left, right)) {
+            ui.fill_rr(Rect::new(x - 1.0, cy - 14.0, 2.0, 28.0), 1.0, col::ACCENT.with_a(0.35));
+            continue;
+        }
+        let hit = r.inset(-3.0);
+        pill(ui, r, ui.hovered(hit));
+        ui.hit(hit, BREAK_AT + k as u32);
+    }
+    if drag.is_some() {
+        if let Some((_, x)) = bar.break_target() {
+            ui.fill_rr(Rect::new(x - 2.5, cy - 20.0, 5.0, 40.0), 2.5, hex(0x000000).with_a(0.45));
+            ui.fill_rr(Rect::new(x - 1.5, cy - 19.0, 3.0, 38.0), 1.5, col::ACCENT);
+        }
+        let mx = ui.mouse.0;
+        pill(ui, Rect::new(mx - 5.0, cy - 14.0, 10.0, 28.0), true);
+    }
 }
 
 /// One thing on the bar, its left at `x`.
@@ -534,7 +669,9 @@ fn draw_item(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan, it: Item, x: f
             }
             ui.hit(r, id);
         }
-        Item::Apps => draw_apps(bar, ui, Rect::new(body.x + x, cy - TILE / 2.0, w, TILE), plan.fit),
+        Item::Apps => draw_apps(bar, ui, Rect::new(body.x + x, cy - TILE / 2.0, w, TILE), 0, &plan.blocks[0]),
+        Item::Run(b) => draw_apps(bar, ui, Rect::new(body.x + x, cy - TILE / 2.0, w, TILE), b, &plan.blocks[b]),
+        Item::App(_) => {}
         Item::Widget(pos) => draw_widget(bar, ui, pos, plan.small.iter().find(|s| s.0 == pos).map(|s| s.1), body.x + x, cy, w),
     }
 }
@@ -566,7 +703,8 @@ pub fn name(bar: &Bar, id: u32) -> String {
         LANG => "Keyboard language".into(),
         QUICK => "Wi-Fi, sound and battery".into(),
         CLOCK => "Date and time".into(),
-        OVERFLOW => format!("More apps, {}", bar.apps.list.len().saturating_sub(bar.plan_fit.shown)),
+        i if more_block(i).is_some() => format!("More apps, {}", more_block(i).and_then(|b| bar.blocks.get(b)).map_or(0, |b| b.items.len().saturating_sub(b.fit.shown))),
+        i if (BREAK_AT..BREAK_AT + 8).contains(&i) => "Section break".into(),
         i if (APP..APP + 900).contains(&i) => bar.apps.list.get((i - APP) as usize).map(app).unwrap_or_default(),
         i if (POP_APP..POP_APP + 1000).contains(&i) || (POP_MEMBER..POP_MEMBER + 100).contains(&i) => grid_app(bar, i).as_ref().map(app).unwrap_or_default(),
         i if (GROUP..GROUP + 100).contains(&i) => bar.apps.groups.get((i - GROUP) as usize).map(|g| format!("Collection {}", g.name)).unwrap_or_default(),
@@ -747,13 +885,15 @@ fn draw_progress(ui: &mut Ui, t: Rect, windows: &[HWND]) -> bool {
     false
 }
 
-fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, fit: Fit) {
-    let list = bar.apps.list.clone();
+fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, block: usize, b: &Block) {
+    let fit = b.fit;
+    let list: Vec<(usize, apps::App)> = b.items.iter().filter_map(|&i| Some((i, bar.apps.list.get(i)?.clone()))).collect();
     let dragging = bar.dragging();
     // The app whose menu is open stays lit.
     let menu_key = bar.menu_app();
-    for (i, app) in list.iter().take(fit.shown).enumerate() {
-        let t = Rect::new(r.x + i as f32 * (TILE + TILE_GAP), r.y, TILE, TILE);
+    for (k, (i, app)) in list.iter().take(fit.shown).enumerate() {
+        let i = *i;
+        let t = Rect::new(r.x + k as f32 * (TILE + TILE_GAP), r.y, TILE, TILE);
         let id = APP + i as u32;
         let open = matches!(bar.popup, Some(Pop::App(k, _)) if k == i) || menu_key.as_deref() == Some(app.key.as_str());
         if bar.apps.wants(app) {
@@ -771,19 +911,20 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, fit: Fit) {
         ui.hit(t, id);
     }
     // Where a dragged app would go: a line between the tiles.
-    if let Some(crate::Drop::Between(k, true)) = bar.drop_at() {
+    if let Some(crate::Drop::Between(k, true)) = bar.drop_at().filter(|_| bar.drop_block() == Some(block)) {
         drop_line(ui, r.x + k as f32 * (TILE + TILE_GAP) - TILE_GAP / 2.0, r.y);
     }
     let mut x = r.x + fit.shown as f32 * (TILE + TILE_GAP);
     if fit.overflow {
         let t = Rect::new(x, r.y, TILE, TILE);
         x += TILE + TILE_GAP;
-        let open = matches!(bar.popup, Some(Pop::Overflow(_)));
-        let rest = &list[fit.shown.min(list.len())..];
+        let id = more_id(block);
+        let open = matches!(bar.popup, Some(Pop::Overflow(k, _)) if k == block);
+        let rest: Vec<&apps::App> = list.iter().skip(fit.shown).map(|x| &x.1).collect();
         if rest.iter().any(|a| bar.apps.wants(a)) {
             attention_glow(bar, ui, t);
         }
-        tile_state(bar, ui, t, OVERFLOW, open);
+        tile_state(bar, ui, t, id, open);
         if bar.settings.extra.get("bar_overflow").is_some_and(|v| v == "stack") && !rest.is_empty() {
             // Up to three of the hidden apps' icons, stacked, the group
             // centred in the tile.
@@ -804,7 +945,10 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, fit: Fit) {
         badge(ui, t, rest.len());
         let windows: Vec<HWND> = rest.iter().flat_map(|a| a.windows.iter().copied()).collect();
         draw_progress(ui, t, &windows);
-        ui.hit(t, OVERFLOW);
+        ui.hit(t, id);
+    }
+    if block > 0 {
+        return;
     }
     // Collections, after the apps: a tile with up to four of their icons.
     let groups = bar.apps.groups.clone();
@@ -830,9 +974,10 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, fit: Fit) {
     }
 }
 
-/// The apps in the "more apps" grid.
-pub fn more_apps(bar: &Bar) -> Vec<(usize, apps::App)> {
-    bar.apps.list.iter().cloned().enumerate().skip(bar.plan_fit.shown).take(36).collect()
+/// The apps in a block's "more apps" grid.
+pub fn more_apps(bar: &Bar, block: usize) -> Vec<(usize, apps::App)> {
+    let Some(b) = bar.blocks.get(block) else { return Vec::new() };
+    b.items.iter().skip(b.fit.shown).take(36).filter_map(|&i| Some((i, bar.apps.list.get(i)?.clone()))).collect()
 }
 
 /// Previews (live thumbnails) for this app's windows, or a list: the
@@ -882,8 +1027,8 @@ fn room_for_windows(bar: &Bar, list: &[apps::App]) -> f32 {
 pub fn pop_size(bar: &Bar, pop: Pop) -> (f32, f32) {
     match pop {
         Pop::App(i, _) => bar.apps.list.get(i).map_or((240.0, 60.0), |a| windows_size(bar, a)),
-        Pop::Overflow(_) => {
-            let list: Vec<apps::App> = more_apps(bar).into_iter().map(|x| x.1).collect();
+        Pop::Overflow(b, _) => {
+            let list: Vec<apps::App> = more_apps(bar, b).into_iter().map(|x| x.1).collect();
             let (c, r) = grid(bar, list.len());
             ((c as f32 * CELL_W + 20.0).max(room_for_windows(bar, &list)), r as f32 * CELL_H + 20.0)
         }
@@ -1012,8 +1157,9 @@ fn draw_grid(bar: &mut Bar, ui: &mut Ui, list: &[(u32, apps::App)], c: Rect) {
         ui.alpha = old;
         // Where a dragged app would go: a line on this cell's side.
         if let Some(crate::Drop::Between(n, false)) = drop {
-            let here = *id == POP_APP + n as u32;
-            let after = *id + 1 == POP_APP + n as u32 && k + 1 == list.len();
+            let me = bar.block_of((*id - POP_APP.min(*id)) as usize).map_or(usize::MAX, |b| b.1);
+            let here = me == n;
+            let after = me.wrapping_add(1) == n && k + 1 == list.len();
             if here || after {
                 let side = (CELL_W - TILE) / 2.0;
                 drop_line(ui, if here { t.x - side } else { t.r() + side }, t.y);
@@ -1033,8 +1179,8 @@ pub fn draw_pop(bar: &mut Bar, ui: &mut Ui, pop: Pop, r: Rect) {
                 draw_windows(bar, ui, &app, r, POP_IDS);
             }
         }
-        Pop::Overflow(_) => {
-            let list: Vec<(u32, apps::App)> = more_apps(bar).into_iter().map(|(i, a)| (POP_APP + i as u32, a)).collect();
+        Pop::Overflow(b, _) => {
+            let list: Vec<(u32, apps::App)> = more_apps(bar, b).into_iter().map(|(i, a)| (POP_APP + i as u32, a)).collect();
             draw_grid(bar, ui, &list, r.inset(10.0));
             draw_dragged(bar, ui);
         }
@@ -1157,7 +1303,7 @@ pub fn action(bar: &mut Bar, id: u32, x: f32) {
         }
         DESKTOP => crate::menu::show_desktop(),
         i if (crate::menu::ID..crate::menu::ID + 100).contains(&i) => crate::menu::action(bar, i),
-        OVERFLOW => bar.toggle_pop(Pop::Overflow(x)),
+        i if more_block(i).is_some() => bar.toggle_pop(Pop::Overflow(more_block(i).unwrap_or(0), x)),
         POP_OPEN => {
             if let Some(Pop::App(i, _)) = bar.popup {
                 if let Some(a) = bar.apps.list.get(i) {
