@@ -65,11 +65,39 @@ pub enum Fit {
 }
 
 /// A part of the bar: what's between two breaks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Section {
+    /// Your name for it (empty: "Section" and its place).
+    pub name: String,
     /// Its widest width (DIPs; None: as wide as what's in it).
     pub max: Option<u32>,
     pub fit: Fit,
+}
+
+impl Section {
+    /// What it's called at place `k`.
+    pub fn label(&self, k: usize) -> String {
+        if self.name.is_empty() { format!("Section {}", k + 1) } else { self.name.clone() }
+    }
+}
+
+/// The longest name of a section (characters).
+pub const NAME_MAX: usize = 32;
+
+/// A name as it's kept: one line, no spaces around it, not too long.
+fn clean_name(s: &str) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().filter(|c| !c.is_control()).take(NAME_MAX).collect::<String>().trim_end().to_string()
+}
+
+/// A name in the settings: what parts sections and things there is written
+/// as its number.
+fn name_out(s: &str) -> String {
+    s.replace('%', "%25").replace(',', "%2C").replace('|', "%7C")
+}
+
+fn name_in(s: &str) -> String {
+    clean_name(&s.replace("%2C", ",").replace("%7C", "|").replace("%25", "%"))
 }
 
 /// One thing on the bar: an item (Start, Apps, the clock...) or a widget.
@@ -240,7 +268,7 @@ fn from_places(v: Vec<Entry>, split: bool) -> Layout {
     Layout { secs: vec![Section::default(); n + 1], items }
 }
 
-/// `start,search|%w320,%shrink,apps,@system:m|tray,clock:off`: sections, each
+/// `start,search|%nWork,%w320,%shrink,apps,@system:m|tray,clock:off`: sections, each
 /// with what's its own (%) and its things. Anything unknown is left out.
 fn read_sections(raw: &str) -> Layout {
     let mut l = Layout { secs: Vec::new(), items: Vec::new() };
@@ -255,6 +283,8 @@ fn read_sections(raw: &str) -> Layout {
                     l.secs[sec].fit = Fit::Shrink;
                 } else if let Some(w) = o.strip_prefix('w').and_then(|w| w.parse::<u32>().ok()) {
                     l.secs[sec].max = Some(w.clamp(SECTION_W.0, SECTION_W.1));
+                } else if let Some(n) = o.strip_prefix('n') {
+                    l.secs[sec].name = name_in(n);
                 }
             } else if let Some((thing, _)) = e.strip_prefix('@').and_then(read_widget) {
                 l.items.push(Entry { thing, sec, on: true });
@@ -292,7 +322,8 @@ pub fn layout(st: &Settings) -> Vec<Entry> {
 
 fn save_sections(st: &mut Settings, l: &Layout) {
     let part = |k: usize, s: &Section| -> String {
-        let own = s.max.map(|w| format!("%w{w}")).into_iter().chain((s.fit == Fit::Shrink).then(|| "%shrink".to_string()));
+        let name = (!s.name.is_empty()).then(|| format!("%n{}", name_out(&s.name)));
+        let own = name.into_iter().chain(s.max.map(|w| format!("%w{w}"))).chain((s.fit == Fit::Shrink).then(|| "%shrink".to_string()));
         own.chain(l.items.iter().filter(|e| e.sec == k).map(Entry::save)).collect::<Vec<_>>().join(",")
     };
     let v: Vec<String> = l.secs.iter().enumerate().map(|(k, s)| part(k, s)).collect();
@@ -313,8 +344,7 @@ fn change(st: &mut Settings, f: impl FnOnce(&mut Vec<Entry>, bool)) {
     }
 }
 
-/// A row of the list in Settings: a section's start (the first one's can't
-/// be moved), or a thing (its place in `layout`).
+/// A row of the list in Settings: a section's start, or a thing (its place in `layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Section(usize),
@@ -335,24 +365,55 @@ fn save_rows(st: &mut Settings, l: &Layout, rows: &[Row]) {
     let mut n = Layout { secs: Vec::new(), items: Vec::new() };
     for r in rows {
         match *r {
-            Row::Section(k) => n.secs.push(l.secs[k]),
+            Row::Section(k) => n.secs.push(l.secs[k].clone()),
             Row::Thing(k) => n.items.push(Entry { sec: n.secs.len() - 1, ..l.items[k].clone() }),
         }
     }
     save_sections(st, &n);
 }
 
-/// Move a row to place `to` (where it is afterwards): a thing, or a break
-/// (with it the section that starts there).
-pub fn move_row(st: &mut Settings, from: usize, to: usize) {
+/// Move a thing's row to place `to` (where it is afterwards; past a
+/// section's start it's in the section before). Where it is now.
+pub fn move_row(st: &mut Settings, from: usize, to: usize) -> usize {
     let l = sections(st);
     let mut v = rows(&l);
-    if from == 0 || from >= v.len() || from == to {
-        return;
+    let to = to.clamp(1, v.len() - 1);
+    if from == to || !matches!(v.get(from), Some(Row::Thing(_))) {
+        return from;
     }
     let r = v.remove(from);
-    v.insert(to.clamp(1, v.len()), r);
+    v.insert(to, r);
     save_rows(st, &l, &v);
+    to
+}
+
+/// Move a section, with all that's in it and its own settings, to place
+/// `to` among the sections. False: it's there already, or there's no such.
+pub fn move_section(st: &mut Settings, from: usize, to: usize) -> bool {
+    let l = sections(st);
+    let n = l.secs.len();
+    if from >= n || from == to.min(n - 1) {
+        return false;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    let s = order.remove(from);
+    order.insert(to.min(n - 1), s);
+    let new = Layout {
+        secs: order.iter().map(|&k| l.secs[k].clone()).collect(),
+        items: order.iter().enumerate().flat_map(|(at, &k)| l.items.iter().filter(move |e| e.sec == k).map(move |e| Entry { sec: at, ..e.clone() })).collect(),
+    };
+    save_sections(st, &new);
+    true
+}
+
+/// Name a section (empty: its number again).
+pub fn rename_section(st: &mut Settings, sec: usize, name: &str) {
+    let mut l = sections(st);
+    let name = clean_name(name);
+    if let Some(s) = l.secs.get_mut(sec).filter(|s| s.name != name) {
+        s.name = name;
+        save_sections(st, &l);
+    }
 }
 
 /// A new section: from the thing at place `at` on (past the last: an empty
@@ -1136,13 +1197,14 @@ mod tests {
         assert_eq!(rows(&sections(&s))[3..6], [Row::Section(1), Row::Thing(2), Row::Thing(3)]);
         move_row(&mut s, 5, 1);
         assert_eq!(secs(&s), "@system:m,start,search|apps|tray,lang,quick,clock,notifs");
-        // The apps go anywhere too, and a break takes its section along.
-        step_width(&mut s, 1, 0);
-        set_fit(&mut s, 1, Fit::Shrink);
-        move_row(&mut s, 4, 2);
-        assert_eq!(secs(&s), "@system:m|%w320,%shrink,start,search,apps|tray,lang,quick,clock,notifs");
-        move_row(&mut s, 0, 3);
-        move_row(&mut s, 99, 3);
+        // The apps go anywhere too: up past their section's start, they're
+        // in the one before.
+        assert_eq!(move_row(&mut s, 5, 4), 4);
+        assert_eq!(move_row(&mut s, 2, 1) + move_row(&mut s, 1, 2), 3);
+        assert_eq!(secs(&s), "@system:m,start,search,apps||tray,lang,quick,clock,notifs");
+        // (A section's start isn't a thing, and there's nothing past the end.)
+        assert_eq!((move_row(&mut s, 0, 3), move_row(&mut s, 5, 2), move_row(&mut s, 99, 3), move_row(&mut s, 1, 0)), (0, 5, 99, 1));
+        set(&mut s, "bar_sections", "@system:m|%w320,%shrink,start,search,apps|tray,lang,quick,clock,notifs");
         assert_eq!(sections(&s).secs.len(), 3);
         // A break before the search; not twice at one place.
         assert!(add_break(&mut s, 2) && !add_break(&mut s, 2) && !add_break(&mut s, 0));
@@ -1162,6 +1224,53 @@ mod tests {
         reset_sections(&mut s);
         assert_eq!(secs(&s), "start,search|apps,@system:m,@clock:m|tray,lang,quick,clock,notifs");
         assert!(!s.extra.contains_key("bar_divider") && !own_sections(&s));
+    }
+
+    #[test]
+    fn whole_sections_move() {
+        let mut s = st();
+        // From the places before sections, too: the apps' first, then last.
+        assert!(move_section(&mut s, 1, 0));
+        assert_eq!(secs(&s), "apps,@system:m|start,search|tray,lang,quick,clock,notifs");
+        set_fit(&mut s, 0, Fit::Shrink);
+        step_width(&mut s, 0, 0);
+        rename_section(&mut s, 0, "Work");
+        assert!(move_section(&mut s, 0, 9));
+        assert_eq!(secs(&s), "start,search|tray,lang,quick,clock,notifs|%nWork,%w320,%shrink,apps,@system:m");
+        assert!(!move_section(&mut s, 2, 2) && !move_section(&mut s, 2, 9) && !move_section(&mut s, 3, 0));
+        // An empty one, between the others.
+        let n = layout(&s).len();
+        assert!(add_break(&mut s, n) && move_section(&mut s, 3, 1));
+        assert_eq!(secs(&s), "start,search||tray,lang,quick,clock,notifs|%nWork,%w320,%shrink,apps,@system:m");
+        assert!(move_section(&mut s, 0, 1));
+        assert_eq!(secs(&s), "|start,search|tray,lang,quick,clock,notifs|%nWork,%w320,%shrink,apps,@system:m");
+    }
+
+    #[test]
+    fn names_are_kept_as_typed() {
+        let mut s = st();
+        for (typed, kept) in [
+            ("  My   apps ", "My apps"),
+            ("a, b | c = 100% %2C", "a, b | c = 100% %2C"),
+            ("\u{D9A}\u{DD2}\u{DBA}\u{DBD}\u{DD4} \u{1F3B5} \u{97F3}\u{697D}", "\u{D9A}\u{DD2}\u{DBA}\u{DBD}\u{DD4} \u{1F3B5} \u{97F3}\u{697D}"),
+            ("one\nline\u{7}", "one line"),
+        ] {
+            rename_section(&mut s, 1, typed);
+            assert_eq!(sections(&s).secs[1].name, kept);
+            assert_eq!(sections(&s).secs.len(), 3);
+        }
+        rename_section(&mut s, 1, &"x".repeat(100));
+        assert_eq!(sections(&s).secs[1].name.len(), NAME_MAX);
+        // An empty one is its number again, wherever it is.
+        rename_section(&mut s, 1, " ");
+        assert_eq!(sections(&s).secs[1].label(1), "Section 2");
+        rename_section(&mut s, 0, "First");
+        move_section(&mut s, 0, 2);
+        let names: Vec<String> = sections(&s).secs.iter().enumerate().map(|(k, x)| x.label(k)).collect();
+        assert_eq!(names, ["Section 1", "Section 2", "First"]);
+        // Joined, the one before keeps its own.
+        join_section(&mut s, 2);
+        assert_eq!(sections(&s).secs[1].label(1), "Section 2");
     }
 
     #[test]

@@ -304,7 +304,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
             None => parts.push((sec, vec![(it, w)])),
         }
     }
-    let of = |sec: usize| bar.sections.list.get(sec).copied().unwrap_or_default();
+    let of = |sec: usize| bar.sections.list.get(sec).map_or((None, barcfg::Fit::Scroll), |s| (s.max, s.fit));
     let gaps = |v: &[(Item, f32)]| v.windows(2).map(|p| gap_between(p[0].0, p[1].0)).sum::<f32>();
     let has_apps = |v: &[(Item, f32)]| v.iter().any(|x| x.0 == Item::Apps);
     // All but the apps' tiles.
@@ -317,7 +317,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
         .iter()
         .map(|(sec, v)| {
             let w = rest(v) + if has_apps(v) { tiles(all) } else { 0.0 };
-            of(*sec).max.map_or(w, |m| w.min(m as f32))
+            of(*sec).0.map_or(w, |m| w.min(m as f32))
         })
         .collect();
     let floor: Vec<f32> = (0..parts.len()).map(|i| if Some(i) == apps_in { APPS_FLOOR } else { FLOOR }).collect();
@@ -336,7 +336,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let mut p = Plan { slots: Vec::new(), of: Vec::new(), secs: Vec::new(), fit, width: 0.0, small: Vec::new(), lines: Vec::new(), isles: Vec::new() };
     for (i, (sec, v)) in parts.iter_mut().enumerate() {
         let s = of(*sec);
-        let shrinks = s.fit == barcfg::Fit::Shrink;
+        let shrinks = s.1 == barcfg::Fit::Shrink;
         let apps = has_apps(v);
         if shrinks {
             let keep = if apps { gw + tiles(all).min(4.0 * (TILE + TILE_GAP)) } else { 0.0 };
@@ -349,7 +349,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
             // the number you set, or all there are in a width you set (they
             // scroll).
             let few = if shrinks { 2.0 } else { 4.0 } * (TILE + TILE_GAP);
-            fit = if !shrinks && (max > 0 || s.max.is_some()) { all } else { layout::fit_apps(n, max, (got[i] - rest(v) + 0.5).max(few), TILE, TILE_GAP) };
+            fit = if !shrinks && (max > 0 || s.0.is_some()) { all } else { layout::fit_apps(n, max, (got[i] - rest(v) + 0.5).max(few), TILE, TILE_GAP) };
             apps_w = tiles(fit) + groups_w(n_groups, fit.shown + fit.overflow as usize > 0);
         }
         let mut x = 0.0;

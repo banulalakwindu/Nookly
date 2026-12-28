@@ -162,8 +162,9 @@ impl Menu {
         Menu { app: None, group: Some(g), rows: vec![row("\u{E7A7}", "Undo collection", Cmd::Undo)], sel: None, jump: Vec::new() }
     }
 
-    /// `here`: the breaks there can be at the thing it was opened on.
-    fn for_bar(autohide: bool, here: Breaks) -> Menu {
+    /// `here`: the breaks there can be at the thing it was opened on;
+    /// `before`: what the section before that thing's is called.
+    fn for_bar(autohide: bool, here: Breaks, before: &str) -> Menu {
         let mut hide = row("\u{E70D}", "Auto-hide", Cmd::AutoHide);
         hide.on = Some(autohide);
         let mut rows = Vec::new();
@@ -174,7 +175,7 @@ impl Menu {
             rows.push(row("\u{E710}", "Start a section after this", Cmd::Break(k)));
         }
         if let Some(k) = here.join {
-            rows.push(row("\u{E711}", "Join with the section before", Cmd::Join(k)));
+            rows.push(row("\u{E711}", &format!("Join with {before}"), Cmd::Join(k)));
         }
         rows.push(row("\u{E8FD}", "Sections\u{2026}", Cmd::Sections));
         rows.push(line());
@@ -265,7 +266,8 @@ pub fn open(bar: &mut Bar, id: Option<u32>, x: f32) {
         _ => {
             let v: Vec<_> = items::entries(&bar.settings).into_iter().map(|(it, e)| (it, e.sec)).collect();
             let here = bar.thing_at(x).map_or(Breaks::default(), |it| breaks(&v, it, bar.sections.list.len()));
-            Menu::for_bar(bar.autohide(), here)
+            let before = here.join.map_or(String::new(), |k| bar.sections.list[k - 1].label(k - 1));
+            Menu::for_bar(bar.autohide(), here, &before)
         }
     };
     // Over its tile, when it's a tile's.
@@ -486,7 +488,7 @@ mod tests {
     #[test]
     fn arrows_skip_lines_and_go_round() {
         // Sections | settings, Task Manager, desktop | auto-hide.
-        let mut m = Menu::for_bar(false, Breaks::default());
+        let mut m = Menu::for_bar(false, Breaks::default(), "");
         assert_eq!(m.next(true), Some(0));
         m.sel = Some(4);
         assert_eq!(m.next(true), Some(6));
@@ -512,7 +514,7 @@ mod tests {
 
     #[test]
     fn height_counts_rows_and_lines() {
-        let m = Menu::for_bar(true, Breaks { before: Some(1), after: None, join: None });
+        let m = Menu::for_bar(true, Breaks { before: Some(1), after: None, join: None }, "");
         assert_eq!(m.size().1, PAD * 2.0 + 6.0 * ROW + 2.0 * LINE);
     }
 }

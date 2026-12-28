@@ -11,6 +11,7 @@
 //! Glass, to look now and then whether what's behind it changed.
 
 use super::*;
+use windows::Win32::UI::Input::Ime::{CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow};
 
 /// Window size (DIPs).
 pub(super) const SW_W: f32 = 760.0;
@@ -81,8 +82,6 @@ pub(super) const S_BAR_HOVER: u32 = 713;
 pub(super) const S_BAR_FOLLOW: u32 = 714;
 pub(super) const S_BAR_SCREENS: u32 = 718;
 pub(super) const S_BAR_SIZE: u32 = 720; // + 0 smaller, 1 normal, 2 larger
-pub(super) const S_BAR_UP: u32 = 730; // + index into barcfg::ITEMS
-pub(super) const S_BAR_DOWN: u32 = 740; // + index into barcfg::ITEMS
 pub(super) const S_BAR_SHOW: u32 = 750; // + index into barcfg::ITEMS
 pub(super) const S_BAR_THEME: u32 = 760; // + index into THEMES
 pub(super) const S_BAR_VIEW: u32 = 780; // + 0 previews, 1 list
@@ -101,7 +100,6 @@ pub(super) const S_BAR_WID_GROUP: u32 = 4400;
 /// The grips to drag by: + row in Settings > Taskbar > Sections' list, and
 /// + place in Widgets' list.
 pub(super) const S_BAR_GRIP: u32 = 4700;
-pub(super) const S_WID_GRIP: u32 = 4800;
 /// Settings > Taskbar > Apps > most apps shown: Fit (as many as fit, the
 /// default) or any number from 1 to 60; leaving Fit starts at 8.
 const BAR_MAX_START: usize = 8;
@@ -126,17 +124,19 @@ pub(super) const S_SEC_MORE: u32 = 5630;
 pub(super) const S_SEC_AUTO: u32 = 5640;
 pub(super) const S_SEC_FIT: u32 = 5650;
 pub(super) const S_SEC_JOIN: u32 = 5670;
+/// Its name: rename it.
+pub(super) const S_SEC_NAME: u32 = 5680;
 const RESET_NOTE: &str = "Click Reset again to put the sections back as they come (your widgets stay)";
 /// The order the sections are listed in (Style right after General).
 const BAR_LISTED: [u8; 7] = [0, BAR_STYLE, 1, 2, 3, 4, BAR_OTHER];
 pub(super) const BAR_SECTIONS: [(&str, &str, &str); 7] = [
-    ("\u{E771}", "General", "How the taskbar shows and behaves"),
+    (glyph::SETTINGS, "General", "How the taskbar shows and behaves"),
     ("\u{E8FD}", "Sections", "Everything on the taskbar, in order, in sections of your own"),
     ("\u{ECAA}", "Apps", "Hovering an app, how many show, and collections"),
     ("\u{E790}", "Theme", "The same as the notch, or a theme of the taskbar's own"),
     ("\u{E710}", "Add widgets", "Every widget there is: click one to put it on the taskbar, again to take it off"),
     ("\u{E7F4}", "Other screens", "A taskbar on your other screens, and what it shows there"),
-    ("\u{E70F}", "Style", "The taskbar's shape, and where it sits"),
+    ("\u{E771}", "Style", "The taskbar's shape, and where it sits"),
 ];
 /// Settings > Taskbar > Style: + index into barcfg::Style::ALL, and into
 /// each option's choices (`BAR_OPTIONS`, ten to an option).
@@ -158,8 +158,6 @@ pub(super) const S_BAR_CUSTOM: u32 = 3900;
 pub(super) const S_BAR_CBG: u32 = 3910; // + index into CUSTOM_BG
 pub(super) const S_BAR_CTEXT: u32 = 3920; // + index into CUSTOM_TEXT
 pub(super) const S_BAR_CFIX: u32 = 3930;
-/// Settings > Taskbar > Sections: + row x 3 + 0 a place earlier, 1 later.
-pub(super) const S_LAY_ZONE: u32 = 5000;
 pub(super) const S_SECONDS: u32 = 210;
 pub(super) const S_CUSTOM: u32 = 230;
 pub(super) const S_GLOW: u32 = 231;
@@ -221,6 +219,8 @@ const TIMER_REDRAW: usize = 2;
 /// Liquid Glass: a look at the pixels around the window. Something moving
 /// there: often; else twice a second, less with nobody at the PC.
 const TIMER_BEHIND: usize = 3;
+/// While a row is dragged: the list scrolls near its ends.
+const TIMER_DRAG: usize = 4;
 const BEHIND_LIVE_MS: u32 = 100;
 const BEHIND_MS: u32 = 500;
 const BEHIND_IDLE_MS: u32 = 1500;
@@ -234,6 +234,78 @@ struct Behind {
     /// Where the window was (px), and the picture's place in it (DIPs).
     pos: (i32, i32),
     at: Rect,
+}
+
+/// A section's name being typed.
+#[derive(Clone, Default)]
+struct Rename {
+    sec: usize,
+    text: String,
+    /// The caret (a byte in `text`), or all of it is selected.
+    at: usize,
+    all: bool,
+    /// Clicked there: the caret goes to the letter nearest.
+    click: Option<f32>,
+    /// The first half of a character that comes in two (WM_CHAR).
+    half: Option<u16>,
+    /// Where the caret was drawn, for the window an input method opens.
+    caret: (f32, f32),
+}
+
+impl Rename {
+    fn put(&mut self, c: &str) {
+        if self.all {
+            self.text.clear();
+            (self.at, self.all) = (0, false);
+        }
+        for c in c.chars().filter(|c| !c.is_control()) {
+            if self.text.chars().count() < crate::barcfg::NAME_MAX {
+                self.text.insert(self.at, c);
+                self.at += c.len_utf8();
+            }
+        }
+    }
+    fn unit(&mut self, u: u16) {
+        let units: Vec<u16> = self.half.take().into_iter().chain([u]).collect();
+        if (0xD800..0xDC00).contains(&u) {
+            self.half = Some(u);
+        } else if let Ok(c) = String::from_utf16(&units) {
+            self.put(&c);
+        }
+    }
+    /// Left, right, Home, End, Backspace, Delete, and Ctrl+A.
+    fn key(&mut self, vk: u16, ctrl: bool) {
+        let before = self.text[..self.at].chars().next_back().map_or(0, char::len_utf8);
+        let after = self.text[self.at..].chars().next().map_or(0, char::len_utf8);
+        match vk {
+            0x41 if ctrl => self.all = true,
+            0x08 | 0x2E if self.all => self.put(""),
+            0x08 => {
+                self.at -= before;
+                self.text.drain(self.at..self.at + before);
+            }
+            0x2E => drop(self.text.drain(self.at..self.at + after)),
+            0x25 => (self.at, self.all) = (if self.all { 0 } else { self.at - before }, false),
+            0x27 => (self.at, self.all) = (if self.all { self.text.len() } else { self.at + after }, false),
+            0x24 => (self.at, self.all) = (0, false),
+            0x23 => (self.at, self.all) = (self.text.len(), false),
+            _ => {}
+        }
+    }
+}
+
+/// What the Sections list keeps from one drawing to the next.
+struct ListState<'a> {
+    view: &'a mut Rect,
+    rows: &'a mut Vec<Rect>,
+    at: Option<usize>,
+    show: Option<usize>,
+    rename: &'a mut Option<Rename>,
+}
+
+/// The place in `cells` (one under the other) a drag at `y` is over.
+fn drop_at(cells: &[Rect], y: f32) -> usize {
+    cells.iter().rposition(|c| c.y - 2.0 <= y).unwrap_or(0)
 }
 
 pub struct SettingsWin {
@@ -256,6 +328,15 @@ pub struct SettingsWin {
     list_cells: Vec<Rect>,
     /// Which row each of those is (barcfg::rows).
     list_slots: Vec<usize>,
+    /// The Sections list: where it was drawn, and every row of it; the row
+    /// the keys are on (and whether to show that); one to scroll to; a
+    /// section being renamed.
+    list_view: Rect,
+    list_rows: Vec<Rect>,
+    list_at: Option<usize>,
+    list_keys: bool,
+    list_show: Option<usize>,
+    rename: Option<Rename>,
     /// A note under the Sections list and when it was said.
     bar_note: Option<(&'static str, f64)>,
     /// Settings > Taskbar > Widgets: how far its list is scrolled, and how
@@ -362,6 +443,12 @@ impl SettingsWin {
                 list_drag: None,
                 list_cells: Vec::new(),
                 list_slots: Vec::new(),
+                list_view: Rect::default(),
+                list_rows: Vec::new(),
+                list_at: None,
+                list_keys: false,
+                list_show: None,
+                rename: None,
                 bar_note: None,
                 list_scroll: 0.0,
                 list_max: 0.0,
@@ -586,6 +673,7 @@ impl App {
 
     /// Close the window and free everything it held.
     pub fn close_settings(&mut self) {
+        self.sw_name_done(true);
         self.sw_blur();
         self.stop_recording();
         if let Some(sw) = self.swin.take() {
@@ -625,6 +713,71 @@ impl App {
         self.settings.extra.insert("panel_order".into(), v.join("|"));
         self.settings.save();
         self.request_frame();
+    }
+
+    /// Done renaming a section: keep what's typed, or not.
+    pub(super) fn sw_name_done(&mut self, keep: bool) {
+        let Some(r) = self.swin.as_mut().and_then(|sw| sw.rename.take()) else { return };
+        if keep {
+            crate::barcfg::rename_section(&mut self.settings, r.sec, &r.text);
+            self.settings.save();
+            self.bar_notify();
+        }
+    }
+
+    fn sw_name_start(&mut self, sec: usize) {
+        let l = crate::barcfg::sections(&self.settings);
+        let (Some(sw), Some(s)) = (self.swin.as_mut(), l.secs.get(sec)) else { return };
+        let text = s.label(sec);
+        sw.rename = Some(Rename { sec, at: text.len(), text, all: true, ..Default::default() });
+        sw.list_show = crate::barcfg::rows(&l).iter().position(|r| *r == crate::barcfg::Row::Section(sec));
+        sw.list_at = sw.list_show;
+    }
+
+    /// The notch's Order list (the Widgets panel's), the same way.
+    fn sw_order_key(&mut self, vk: u16, alt: bool) -> bool {
+        self.widgets_index().is_some_and(|w| self.call(w, |m, c| m.list_key(vk, alt, c)))
+    }
+
+    /// The Sections list by keyboard: the arrows go from row to row, with
+    /// Alt they move the row, Enter or F2 renames a section.
+    fn sw_list_key(&mut self, vk: u16, alt: bool) -> bool {
+        use crate::barcfg::{Row, move_row, move_section, rows, sections};
+        let Some(sw) = self.swin.as_mut().filter(|sw| sw.tab == 1 && sw.bar_section == BAR_PARTS && sw.list_drag.is_none()) else { return false };
+        let l = sections(&self.settings);
+        let v = rows(&l);
+        let (up, down) = (vk == VK_UP.0, vk == VK_DOWN.0);
+        let at = sw.list_at.map(|a| a.min(v.len() - 1));
+        let to = match (at, at.map(|a| v[a])) {
+            (Some(k), Some(Row::Section(s))) if alt && (up || down) => {
+                let to = if up { s.saturating_sub(1) } else { s + 1 };
+                if !move_section(&mut self.settings, s, to) {
+                    return true;
+                }
+                let new = rows(&sections(&self.settings));
+                self.settings.save();
+                self.bar_notify();
+                new.iter().position(|r| *r == Row::Section(to)).unwrap_or(k)
+            }
+            (Some(k), _) if alt && (up || down) => {
+                let k = move_row(&mut self.settings, k, if up { k.saturating_sub(1) } else { k + 1 });
+                self.settings.save();
+                self.bar_notify();
+                k
+            }
+            (Some(_), Some(Row::Section(s))) if !alt && (vk == VK_RETURN.0 || vk == VK_F2.0) => {
+                self.sw_name_start(s);
+                return true;
+            }
+            (None, _) if up || down => 0,
+            (Some(k), _) if up => k.saturating_sub(1),
+            (Some(k), _) if down => (k + 1).min(v.len() - 1),
+            _ => return false,
+        };
+        if let Some(sw) = self.swin.as_mut() {
+            (sw.list_at, sw.list_show, sw.list_keys) = (Some(to), Some(to), true);
+        }
+        true
     }
 
     /// The hosted panel loses the keyboard (section change, close).
@@ -731,16 +884,51 @@ impl App {
 
     /// Self-test: drag row `from` of the Sections list onto row `to` with the
     /// mouse's own messages; what's drawn halfway, too.
+    /// (`to`: a section's place, when a section is dragged.)
     pub(super) fn sw_drag_row(&mut self, from: usize, to: usize) -> bool {
         let Some(sw) = &self.swin else { return false };
         let (hwnd, k) = (sw.hwnd, sw.scale);
         let Some(g) = sw.hits.iter().find(|h| h.id == S_BAR_GRIP + from as u32).map(|h| h.rect) else { return false };
-        let Some(t) = sw.list_slots.iter().position(|s| *s == to).map(|i| sw.list_cells[i]) else { return false };
         let at = |y: f32| LPARAM((((g.cx() * k) as i32 & 0xFFFF) | (((y * k) as i32) << 16)) as isize);
-        for (m, y) in [(WM_LBUTTONDOWN, g.cy()), (WM_MOUSEMOVE, g.cy() + 8.0), (WM_MOUSEMOVE, t.cy()), (WM_LBUTTONUP, t.cy())] {
+        for (m, y) in [(WM_LBUTTONDOWN, g.cy()), (WM_MOUSEMOVE, g.cy() + 8.0)] {
             let _ = self.settings_msg(hwnd, m, WPARAM(0), at(y));
         }
-        true
+        // Over its place, or as near as the list shows: then it scrolls.
+        for _ in 0..400 {
+            let Some(sw) = &self.swin else { return false };
+            let Some(t) = sw.list_slots.iter().position(|s| *s == to).map(|i| sw.list_cells[i]) else { return false };
+            let (y, v) = (t.y + 12.0, sw.list_view);
+            let seen = y.clamp(v.y + 1.0, v.b() - 1.0);
+            let _ = self.settings_msg(hwnd, WM_MOUSEMOVE, WPARAM(0), at(seen));
+            if y == seen {
+                let _ = self.settings_msg(hwnd, WM_LBUTTONUP, WPARAM(0), at(y));
+                return true;
+            }
+            let _ = self.settings_msg(hwnd, WM_TIMER, WPARAM(TIMER_DRAG), LPARAM(0));
+        }
+        false
+    }
+
+    /// Pictures: row `from` held `by` lower than it was.
+    pub(super) fn sw_grab_row(&mut self, from: usize, by: f32) {
+        let Some(sw) = &self.swin else { return };
+        let (hwnd, k) = (sw.hwnd, sw.scale);
+        let Some(g) = sw.hits.iter().find(|h| h.id == S_BAR_GRIP + from as u32).map(|h| h.rect) else { return };
+        let at = |y: f32| LPARAM((((g.cx() * k) as i32 & 0xFFFF) | (((y * k) as i32) << 16)) as isize);
+        for (m, y) in [(WM_LBUTTONDOWN, g.cy()), (WM_MOUSEMOVE, g.cy() + 8.0), (WM_MOUSEMOVE, g.cy() + by)] {
+            let _ = self.settings_msg(hwnd, m, WPARAM(0), at(y));
+        }
+    }
+
+    /// Self-test: keys (with Alt: true) and typing, by the window's messages.
+    pub(super) fn sw_keys(&mut self, keys: &[(u16, bool)], text: &str) {
+        let Some(hwnd) = self.swin.as_ref().map(|sw| sw.hwnd) else { return };
+        for (vk, alt) in keys {
+            let _ = self.settings_msg(hwnd, if *alt { WM_SYSKEYDOWN } else { WM_KEYDOWN }, WPARAM(*vk as usize), LPARAM(0));
+        }
+        for u in text.encode_utf16() {
+            let _ = self.settings_msg(hwnd, WM_CHAR, WPARAM(u as usize), LPARAM(0));
+        }
     }
 
     /// Self-test: click control `id` on whichever section has it.
@@ -795,7 +983,14 @@ impl App {
                 self.start_onboarding();
                 return;
             }
+            i if (S_SEC_NAME..S_SEC_NAME + 8).contains(&i) => {
+                let sec = (i - S_SEC_NAME) as usize;
+                if sw.rename.as_ref().is_none_or(|r| r.sec != sec) {
+                    self.sw_name_start(sec);
+                }
+            }
             i if (S_BAR_SECTION..S_BAR_SECTION + BAR_SECTIONS.len() as u32).contains(&i) => {
+                (sw.list_at, sw.list_keys) = (None, false);
                 sw.bar_section = (i - S_BAR_SECTION) as u8;
                 sw.list_scroll = 0.0;
             }
@@ -871,12 +1066,13 @@ impl App {
                 }
                 // A grip in Settings > Taskbar that moves: drag its row.
                 if let Some((h, p0)) = sw.press {
-                    let grip = [S_BAR_GRIP, S_WID_GRIP].into_iter().find(|b| (*b..*b + 64).contains(&h.id));
+                    let grip = Some(S_BAR_GRIP).filter(|b| (*b..*b + 64).contains(&h.id));
                     if let Some(base) = grip.filter(|_| h.module == SETTINGS && (xy.1 - p0.1).abs() + (xy.0 - p0.0).abs() > 4.0) {
                         sw.press = None;
                         sw.list_drag = Some((base, (h.id - base) as usize));
                         unsafe {
                             SetCapture(hwnd);
+                            SetTimer(Some(hwnd), TIMER_DRAG, 16, None);
                         }
                         self.sw_render();
                         return Some(LRESULT(0));
@@ -930,20 +1126,45 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 sw.press = sw.hit_at(xy.0, xy.1).map(|h| (h, xy));
+                if let Some(k) = sw.list_rows.iter().position(|r| r.contains(xy.0, xy.1)).filter(|_| sw.list_view.contains(xy.0, xy.1)) {
+                    sw.list_at = Some(k);
+                }
+                let ring = std::mem::take(&mut sw.list_keys);
+                // In the name being typed: the caret goes there. Anywhere
+                // else keeps the name.
+                let typing = sw.rename.is_some();
+                let id = sw.press.map(|p| p.0.id);
+                match sw.rename.as_mut().filter(|r| id == Some(S_SEC_NAME + r.sec as u32)) {
+                    Some(r) => r.click = Some(xy.0),
+                    None => self.sw_name_done(true),
+                }
+                if typing || ring {
+                    self.sw_render();
+                }
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
-                if let Some((base, from)) = sw.list_drag.take() {
+                if let Some((_, from)) = sw.list_drag.take() {
                     unsafe {
                         let _ = ReleaseCapture();
+                        let _ = KillTimer(Some(hwnd), TIMER_DRAG);
                     }
-                    // Dropped on the row nearest the mouse: it takes its place.
-                    let near = sw.list_cells.iter().enumerate().min_by(|a, b| (a.1.cy() - xy.1).abs().partial_cmp(&(b.1.cy() - xy.1).abs()).unwrap_or(std::cmp::Ordering::Equal)).map(|(k, _)| k);
-                    if let Some(to) = near.and_then(|j| sw.list_slots.get(j).copied()).filter(|to| base == S_BAR_GRIP && *to != from) {
-                        crate::barcfg::move_row(&mut self.settings, from, to);
-                        self.settings.save();
-                        self.bar_notify();
-                    }
+                    // Dropped: it takes the place of the row (a section: of
+                    // the section) under the mouse.
+                    use crate::barcfg::{Row, move_row, move_section, rows, sections};
+                    let to = sw.list_slots.get(drop_at(&sw.list_cells, xy.1)).copied();
+                    let is = |st: &Settings, k: usize| rows(&sections(st)).get(k).copied();
+                    let at = match (is(&self.settings, from), to) {
+                        (Some(Row::Section(s)), Some(to)) => {
+                            move_section(&mut self.settings, s, to);
+                            rows(&sections(&self.settings)).iter().position(|r| *r == Row::Section(to))
+                        }
+                        (Some(_), Some(to)) => Some(move_row(&mut self.settings, from, to)),
+                        _ => None,
+                    };
+                    (sw.list_at, sw.list_show) = (at, at);
+                    self.settings.save();
+                    self.bar_notify();
                     self.sw_render();
                     return Some(LRESULT(0));
                 }
@@ -1005,12 +1226,64 @@ impl App {
                 self.sw_render();
                 Some(LRESULT(0))
             }
+            // (Esc: the drag never was.)
+            WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 && sw.list_drag.is_some() => {
+                sw.list_drag = None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                    let _ = KillTimer(Some(hwnd), TIMER_DRAG);
+                }
+                self.sw_render();
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN if sw.rename.is_some() => {
+                let vk = wp.0 as u16;
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                if vk == VK_RETURN.0 || vk == VK_ESCAPE.0 {
+                    self.sw_name_done(vk == VK_RETURN.0);
+                } else if let Some(r) = sw.rename.as_mut() {
+                    if ctrl && vk == 0x56 {
+                        r.put(&crate::ui::clipboard_text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "));
+                    } else {
+                        r.key(vk, ctrl);
+                    }
+                }
+                self.sw_render();
+                Some(LRESULT(0))
+            }
+            WM_CHAR if sw.rename.is_some() => {
+                if let Some(r) = sw.rename.as_mut() {
+                    r.unit(wp.0 as u16);
+                }
+                self.sw_render();
+                Some(LRESULT(0))
+            }
+            WM_IME_STARTCOMPOSITION if sw.rename.is_some() => {
+                let (x, y) = sw.rename.as_ref().map_or((0.0, 0.0), |r| r.caret);
+                unsafe {
+                    let imc = ImmGetContext(hwnd);
+                    let pos = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+                    let _ = ImmSetCompositionWindow(imc, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: pos, ..Default::default() });
+                    let _ = ImmReleaseContext(hwnd, imc);
+                }
+                None
+            }
+            WM_SYSKEYDOWN if matches!(wp.0 as u16, k if k == VK_UP.0 || k == VK_DOWN.0) => {
+                let vk = wp.0 as u16;
+                let order = sw_widgets_view(sw) == Some(0);
+                let used = sw.rename.is_none() && (self.sw_list_key(vk, true) || (order && self.sw_order_key(vk, true)));
+                if used {
+                    self.sw_render();
+                }
+                used.then_some(LRESULT(0))
+            }
             WM_KEYDOWN => {
                 let vk = wp.0 as u16;
+                let order = sw_widgets_view(sw) == Some(0);
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let used = match self.sw_keyboard {
                     Some(k) => self.call(k, |m, c| m.key(vk, ctrl, c)),
-                    None => false,
+                    None => self.sw_list_key(vk, false) || (order && self.sw_order_key(vk, false)),
                 };
                 if !used && vk == VK_ESCAPE.0 {
                     self.close_settings();
@@ -1030,6 +1303,19 @@ impl App {
             }
             WM_CLOSE => {
                 self.close_settings();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_DRAG => {
+                // Near an end of the list (or past it): it scrolls, faster
+                // the closer.
+                const NEAR: f32 = 34.0;
+                let (y, v) = (sw.mouse.1, sw.list_view);
+                let by = ((y - (v.b() - NEAR)).clamp(0.0, NEAR) - (v.y + NEAR - y).clamp(0.0, NEAR)) / NEAR * 9.0;
+                let to = (sw.list_scroll + by).clamp(0.0, sw.list_max);
+                if sw.list_drag.is_some() && to != sw.list_scroll {
+                    sw.list_scroll = to;
+                    self.sw_render();
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_BEHIND => {
@@ -1074,6 +1360,9 @@ impl App {
             // changed meanwhile (the notch was dragged to another edge).
             WM_ACTIVATE | WM_SIZE => {
                 sw.behind_due = true;
+                if msg == WM_ACTIVATE && wp.0 & 0xffff == 0 {
+                    self.sw_name_done(true);
+                }
                 self.sw_render();
                 None
             }
@@ -1145,6 +1434,9 @@ impl App {
         let mut list_max = 0.0f32;
         let mut list_cells: Vec<Rect> = Vec::new();
         let mut list_slots: Vec<usize> = Vec::new();
+        let (mut list_view, mut list_rows) = (Rect::default(), Vec::new());
+        let (list_at, list_show) = (sw.list_at.filter(|_| sw.list_keys), sw.list_show.take());
+        let mut rename = sw.rename.take();
         let bar_note = sw.bar_note.filter(|n| crate::time::unix_now() - n.1 < 5.0).map(|n| n.0);
         let mut order_cells = Vec::new();
         let mut tight: Tight = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed).then(Vec::new);
@@ -1268,7 +1560,7 @@ impl App {
                         ui.text(name, c, 12.5, if sel { col::TEXT } else { col::DIM }, Weight::Semi, Align::Left);
                         ui.hit_tip(r, S_BAR_SECTION + k as u32, "");
                     }
-                    draw_taskbar_tab(&mut ui, &mut tight, body, &st, bar_section, bar_on, &bar_widgets, bar_group, list_drag, (&mut list_cells, &mut list_slots), (&mut list_scroll, &mut list_max), bar_note);
+                    draw_taskbar_tab(&mut ui, &mut tight, body, &st, bar_section, bar_on, &bar_widgets, bar_group, list_drag, (&mut list_cells, &mut list_slots), (&mut list_scroll, &mut list_max), ListState { view: &mut list_view, rows: &mut list_rows, at: list_at, show: list_show, rename: &mut rename }, bar_note);
                 } else {
                     ui.text_wrap("An optional add-on: get it on the right if you'd like it.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
                     draw_taskbar_get(&mut ui, body);
@@ -1619,6 +1911,9 @@ impl App {
         sw.order_cells = order_cells;
         sw.list_cells = list_cells;
         sw.list_slots = list_slots;
+        sw.list_view = list_view;
+        sw.list_rows = list_rows;
+        sw.rename = rename;
         sw.list_scroll = list_scroll;
         sw.list_max = list_max;
         for s in tight.unwrap_or_default() {
@@ -1905,10 +2200,6 @@ impl App {
             }
             i if (S_SEC_JOIN..S_SEC_JOIN + 8).contains(&i) => crate::barcfg::join_section(&mut self.settings, (i - S_SEC_JOIN) as usize),
             i if (S_BAR_WID_SHOW..S_BAR_WID_SHOW + 50).contains(&i) => crate::barcfg::remove_widget(&mut self.settings, (i - S_BAR_WID_SHOW) as usize),
-            i if (S_LAY_ZONE..S_LAY_ZONE + 3 * 64).contains(&i) => {
-                let (k, later) = (((i - S_LAY_ZONE) / 3) as usize, (i - S_LAY_ZONE) % 3 == 1);
-                crate::barcfg::move_row(&mut self.settings, k, if later { k + 1 } else { k.saturating_sub(1).max(1) });
-            }
             i if (S_BAR_WID_SIZE..S_BAR_WID_SIZE + 256).contains(&i) => {
                 let k = i - S_BAR_WID_SIZE;
                 crate::barcfg::resize_widget(&mut self.settings, (k / 4) as usize, crate::barcfg::Size::ALL[(k % 4) as usize]);
@@ -2588,17 +2879,17 @@ fn grip(ui: &mut Ui, r: Rect, id: u32, active: bool) {
 }
 
 /// While a row is dragged: where it would land (a line in the accent
-/// colour) and the row itself following the mouse, drawn by `row`.
-fn drag_ghost(ui: &mut Ui, cells: &[Rect], from: usize, accent: Color, row: impl FnOnce(&mut Ui, Rect)) {
+/// colour) and the row itself (`h` high) following the mouse, drawn by `row`.
+fn drag_ghost(ui: &mut Ui, cells: &[Rect], from: usize, h: f32, accent: Color, row: impl FnOnce(&mut Ui, Rect)) {
     let my = ui.mouse.1;
-    let Some(to) = cells.iter().enumerate().min_by(|a, b| (a.1.cy() - my).abs().partial_cmp(&(b.1.cy() - my).abs()).unwrap_or(std::cmp::Ordering::Equal)).map(|(k, _)| k) else { return };
+    let to = drop_at(cells, my);
     let Some(src) = cells.get(from) else { return };
     if to != from {
         let t = cells[to];
         let y = if to > from { t.b() + 2.0 } else { t.y - 3.0 };
         ui.fill_rr(Rect::new(t.x + 4.0, y - 1.0, t.w - 8.0, 2.5), 1.25, accent);
     }
-    let r = Rect::new(src.x, (my - src.h / 2.0).clamp(cells[0].y - 10.0, cells[cells.len() - 1].b() - src.h + 10.0), src.w, src.h);
+    let r = Rect::new(src.x, (my - h / 2.0).clamp(cells[0].y - 10.0, cells[cells.len() - 1].b() - h + 10.0), src.w, h);
     // Solid underneath (it covers the rows it passes over), with a soft
     // shadow.
     ui.fill_rr(Rect::new(r.x, r.y + 3.0, r.w, r.h), 13.0, hex(0x000000).with_a(0.35));
@@ -2606,7 +2897,7 @@ fn drag_ghost(ui: &mut Ui, cells: &[Rect], from: usize, accent: Color, row: impl
     row(ui, r);
 }
 
-fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, section: u8, on: bool, off: &[&'static str], group_sel: u8, drag: Option<(u32, usize)>, (cells, slots): (&mut Vec<Rect>, &mut Vec<usize>), scroll: (&mut f32, &mut f32), note: Option<&str>) {
+fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, section: u8, on: bool, off: &[&'static str], group_sel: u8, drag: Option<(u32, usize)>, (cells, slots): (&mut Vec<Rect>, &mut Vec<usize>), scroll: (&mut f32, &mut f32), list: ListState, note: Option<&str>) {
     let accent = col::ACCENT;
     let mut c = body;
     let (_, title, sub) = BAR_SECTIONS[section as usize % BAR_SECTIONS.len()];
@@ -2860,20 +3151,46 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             let row_h = |r: &Row| if matches!(r, Row::Section(_)) { 34.0 } else { 38.0 };
             let content: f32 = rows.iter().map(row_h).sum();
             *scroll.1 = (content - view.h).max(0.0);
+            if let Some(k) = list.show.filter(|k| *k < rows.len()) {
+                let top: f32 = rows[..k].iter().map(row_h).sum();
+                *scroll.0 = scroll.0.clamp((top + row_h(&rows[k]) - view.h).max(0.0), top);
+            }
             *scroll.0 = scroll.0.clamp(0.0, *scroll.1);
+            *list.view = view;
+            // A section's start is dragged with all that's in it.
+            let whole = dragging.and_then(|k| rows.get(k)).and_then(|r| if let Row::Section(s) = r { Some(*s) } else { None });
             let hits_from = ui.hits.len();
             ui.push_clip(Rect::new(view.x - 4.0, view.y, view.w + 8.0, view.h));
             let mut y = view.y - *scroll.0;
             let mut widget_pos = 0usize;
-            let mut ghost: Option<(Rect, usize)> = None;
+            let mut ghost: Option<usize> = None;
+            let mut sec_now = 0;
             for (k, row) in rows.iter().copied().enumerate() {
                 let h = row_h(&row);
                 let r = Rect::new(view.x, y, view.w - 10.0, h - 4.0);
                 y += h;
-                // (The first section starts the bar: nothing goes before it.)
-                if k > 0 {
-                    cells.push(r);
-                    slots.push(k);
+                list.rows.push(r);
+                if let Row::Section(s) = row {
+                    sec_now = s;
+                }
+                match (whole, row) {
+                    // Sections change places with sections.
+                    (Some(_), Row::Section(s)) => {
+                        cells.push(r);
+                        slots.push(s);
+                    }
+                    (Some(_), _) => {
+                        if let Some(c) = cells.last_mut() {
+                            c.h = r.b() - c.y;
+                        }
+                    }
+                    // (The first section starts the bar: no thing goes
+                    // before it.)
+                    _ if k > 0 => {
+                        cells.push(r);
+                        slots.push(k);
+                    }
+                    _ => {}
                 }
                 let wpos = match row {
                     Row::Thing(i) if matches!(entries[i].thing, Thing::Widget(..)) => {
@@ -2884,15 +3201,22 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                 };
                 if dragging == Some(k) {
                     ui.stroke_rr(r.inset(0.5), 10.5, col::TEXT.with_a(0.18), 1.0);
-                    ghost = Some((r, k));
+                    ghost = Some(k);
+                    continue;
+                }
+                if whole == Some(sec_now) {
+                    ui.stroke_rr(r.inset(0.5), 10.5, col::TEXT.with_a(0.10), 1.0);
                     continue;
                 }
                 match row {
                     Row::Section(s) => {
                         let empty = !entries.iter().any(|e| e.sec == s);
-                        section_row(ui, r, &l.secs[s], s, k, empty, accent);
+                        section_row(ui, r, &l.secs[s], s, k, empty, list.rename.as_mut().filter(|n| n.sec == s), accent);
                     }
-                    Row::Thing(i) => layout_row(ui, r, &entries[i], k, rows.len(), wpos, dragging.is_none(), accent),
+                    Row::Thing(i) => layout_row(ui, r, &entries[i], k, wpos, dragging.is_none(), accent),
+                }
+                if list.at == Some(k) {
+                    ui.stroke_rr(r.inset(0.75), 10.5, accent, 1.5);
                 }
             }
             ui.pop_clip();
@@ -2908,25 +3232,28 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                 ui.fill_rr(track, 1.5, col::TEXT.with_a(0.06));
                 ui.fill_rr(Rect::new(track.x, ty, 3.0, th), 1.5, col::TEXT.with_a(0.3));
             }
-            if let Some((src, k)) = ghost {
+            if let Some(k) = ghost {
                 let cells_now = cells.clone();
-                let from = cells_now.iter().position(|c| c.y == src.y).unwrap_or(0);
+                let from = slots.iter().position(|s| *s == whole.unwrap_or(k)).unwrap_or(0);
                 let (icon, name) = match rows[k] {
-                    Row::Thing(i) => thing_label(&entries[i].thing),
-                    Row::Section(_) => ("\u{E8FD}", "Section"),
+                    Row::Thing(i) => (thing_label(&entries[i].thing).0, thing_label(&entries[i].thing).1.to_string()),
+                    Row::Section(s) => {
+                        let n = entries.iter().filter(|e| e.sec == s).count();
+                        ("\u{E8FD}", format!("{}  \u{00B7}  {n} {}", l.secs[s].label(s), if n == 1 { "thing" } else { "things" }))
+                    }
                 };
-                drag_ghost(ui, &cells_now, from, accent, |ui, r| {
+                drag_ghost(ui, &cells_now, from, 34.0, accent, |ui, r| {
                     ui.fill_rr(r, 11.0, col::TEXT.with_a(0.12));
                     ui.stroke_rr(r.inset(0.5), 10.5, accent.with_a(0.6), 1.0);
                     let mut row = r.inset_xy(6.0, 0.0);
                     grip(ui, row.cut_left(18.0, 6.0), 0, true);
                     ui.icon(icon, row.cut_left(20.0, 10.0), 13.0, accent);
-                    ui.text(name, row, 12.5, col::TEXT, Weight::Semi, Align::Left);
+                    ui.text(&name, row, 12.5, col::TEXT, Weight::Semi, Align::Left);
                 });
             }
             match note {
                 Some(n) => ui.text_wrap(n, foot, 11.5, col::RED, Weight::Semi, Align::Left),
-                None => ui.text_wrap("Drag anything by its grip, a section's start too, or use the arrows. Wheel over a full section on the taskbar to scroll just that one.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
+                None => ui.text_wrap("Drag by the six dots: a section takes everything in it along. Click its name to rename it. With the keyboard: the arrows, and Alt with them to move.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
             }
         }
     }
@@ -2940,16 +3267,13 @@ fn thing_label(t: &crate::barcfg::Thing) -> (&'static str, &'static str) {
     }
 }
 
-/// A section's start in Settings > Taskbar > Sections: its widest width,
+/// A section's start in Settings > Taskbar > Sections: its name, its widest width,
 /// what it does with more than fits, and taking its break away.
-fn section_row(ui: &mut Ui, r: Rect, s: &crate::barcfg::Section, sec: usize, row: usize, empty: bool, accent: Color) {
+fn section_row(ui: &mut Ui, r: Rect, s: &crate::barcfg::Section, sec: usize, row: usize, empty: bool, rename: Option<&mut Rename>, accent: Color) {
     use crate::barcfg::Fit;
     let id = sec as u32;
     let mut c = r.inset_xy(6.0, 0.0);
-    let g = c.cut_left(18.0, 6.0);
-    if sec > 0 {
-        grip(ui, g, S_BAR_GRIP + row as u32, false);
-    }
+    grip(ui, c.cut_left(18.0, 6.0), S_BAR_GRIP + row as u32, false);
     let x = c.cut_right(26.0, 8.0).centered(26.0, 26.0);
     if sec > 0 {
         ui.icon_btn(x, "\u{E711}", S_SEC_JOIN + id, 10.0, col::DIM, Some(col::BTN), "");
@@ -2967,8 +3291,50 @@ fn section_row(ui: &mut Ui, r: Rect, s: &crate::barcfg::Section, sec: usize, row
     let width = s.max.map_or("Auto".to_string(), |w| w.to_string());
     small_chip(ui, val.centered(val.w, 22.0), &width, s.max.is_some(), S_SEC_AUTO + id, accent);
     ui.text("Widest", c.cut_right(44.0, 6.0), 10.5, col::FAINT, Weight::Regular, Align::Right);
-    let name = format!("Section {}{}", sec + 1, if empty { "  \u{00B7}  empty" } else { "" });
-    ui.text(&name, c, 12.0, col::DIM, Weight::Semi, Align::Left);
+    let c = c.inset_xy(0.0, 3.0);
+    if let Some(n) = rename {
+        name_field(ui, c, n, id, accent);
+        return;
+    }
+    let over = ui.hovered(c);
+    let mut t = c;
+    if over {
+        ui.fill_rr(Rect::new(c.x - 6.0, c.y, c.w + 6.0, c.h), 8.0, col::TEXT.with_a(0.06));
+        ui.icon("\u{E70F}", t.cut_right(20.0, 2.0), 10.0, col::DIM);
+    }
+    let name = format!("{}{}", s.label(sec), if empty { "  \u{00B7}  empty" } else { "" });
+    ui.text(&name, t, 12.0, if over || !s.name.is_empty() { col::TEXT } else { col::DIM }, Weight::Semi, Align::Left);
+    ui.hit_tip(c, S_SEC_NAME + id, "");
+}
+
+/// The box a section's name is typed in.
+fn name_field(ui: &mut Ui, r: Rect, n: &mut Rename, id: u32, accent: Color) {
+    let r = Rect::new(r.x - 6.0, r.y, r.w + 6.0, r.h);
+    ui.fill_rr(r, 8.0, col::TEXT.with_a(0.08));
+    ui.stroke_rr(r.inset(0.5), 7.5, accent.with_a(0.8), 1.0);
+    ui.hit_tip(r, S_SEC_NAME + id, "");
+    let t = r.inset_xy(6.0, 0.0);
+    let width = |ui: &mut Ui, to: usize| ui.measure(&n.text[..to], 12.0, Weight::Semi);
+    let shift = |x: f32| (x - (t.w - 3.0)).max(0.0);
+    if let Some(x) = n.click.take() {
+        let off = shift(if n.all { 0.0 } else { width(ui, n.at) });
+        let ends: Vec<usize> = n.text.char_indices().map(|c| c.0).chain([n.text.len()]).collect();
+        let near = ends.into_iter().map(|e| ((t.x + width(ui, e) - off - x).abs(), e)).min_by(|a, b| a.0.total_cmp(&b.0));
+        (n.at, n.all) = (near.map_or(0, |e| e.1), false);
+    }
+    let caret = if n.all { 0.0 } else { width(ui, n.at) };
+    let w = width(ui, n.text.len());
+    let x = t.x - shift(caret);
+    ui.push_clip(t.inset(-1.0));
+    if n.all {
+        ui.fill_rr(Rect::new(x - 1.0, r.y + 4.0, w + 2.0, r.h - 8.0), 3.0, accent.with_a(0.35));
+    }
+    ui.text(&n.text, Rect::new(x, t.y, w + 40.0, t.h), 12.0, col::TEXT, Weight::Semi, Align::Left);
+    if !n.all {
+        ui.line(x + caret + 0.5, t.cy() - 7.0, x + caret + 0.5, t.cy() + 7.0, accent, 1.5);
+    }
+    ui.pop_clip();
+    n.caret = (x + caret, t.y);
 }
 
 fn small_chip(ui: &mut Ui, r: Rect, label: &str, sel: bool, id: u32, accent: Color) {
@@ -2978,9 +3344,9 @@ fn small_chip(ui: &mut Ui, r: Rect, label: &str, sel: bool, id: u32, accent: Col
     ui.hit_tip(r, id, "");
 }
 
-/// A thing's row there (`k` of `n`): the grip, what it is, and its controls
-/// (sizes for a widget, a place earlier or later, on/off or take off).
-fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, n: usize, wpos: Option<usize>, hoverable: bool, accent: Color) {
+/// A thing's row there: the grip, what it is, and its controls (sizes for a
+/// widget, on/off or take off).
+fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, wpos: Option<usize>, hoverable: bool, accent: Color) {
     use crate::barcfg::{Size, Thing};
     let hov = hoverable && ui.hovered(r);
     ui.fill_rr(r, 11.0, col::TEXT.with_a(if hov { 0.075 } else { 0.045 }));
@@ -3005,17 +3371,6 @@ fn layout_row(ui: &mut Ui, r: Rect, e: &crate::barcfg::Entry, k: usize, n: usize
             }
         }
         _ => {}
-    }
-    // A place earlier or later (past a section's start: into the next one).
-    let moves = row.cut_right(2.0 * 24.0 + 2.0, 10.0);
-    for (i, (cell, icon)) in moves.columns(2, 2.0).into_iter().zip(["\u{E70E}", "\u{E70D}"]).enumerate() {
-        let can = if i == 0 { k > 1 } else { k + 1 < n };
-        let cell = cell.centered(24.0, 22.0);
-        if can {
-            ui.icon_btn(cell, icon, S_LAY_ZONE + k as u32 * 3 + i as u32, 9.0, col::DIM, Some(col::BTN), "");
-        } else {
-            ui.icon(icon, cell, 9.0, col::FAINT.with_a(0.4));
-        }
     }
     // A widget's sizes.
     if let (Thing::Widget(id, size), Some(p)) = (&e.thing, wpos) {
@@ -3105,19 +3460,12 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         i if (S_SEC_FIT..S_SEC_FIT + 16).contains(&i) && (i - S_SEC_FIT) % 2 == 0 => "More than fits: scroll this section with the wheel",
         i if (S_SEC_FIT..S_SEC_FIT + 16).contains(&i) => "More than fits: smaller widgets, and the last apps under one tile",
         i if (S_SEC_JOIN..S_SEC_JOIN + 8).contains(&i) => "Join it with the section before (nothing leaves the taskbar)",
+        i if (S_SEC_NAME..S_SEC_NAME + 8).contains(&i) => "Click to rename it. Enter keeps the name, Esc doesn't",
         i if (S_BAR_SIZE..S_BAR_SIZE + 3).contains(&i) => "Make the taskbar a little smaller or larger",
-        i if (S_BAR_UP..S_BAR_UP + 7).contains(&i) => "Move it earlier in the taskbar",
-        i if (S_BAR_DOWN..S_BAR_DOWN + 7).contains(&i) => "Move it later in the taskbar",
         i if (S_BAR_SHOW..S_BAR_SHOW + 8).contains(&i) => "Show or hide it in the taskbar",
         S_BAR_VIEW => "Hovering an open app shows live previews of its windows",
-        i if (S_BAR_WID_UP..S_BAR_WID_UP + 50).contains(&i) => "Move it earlier on the taskbar",
-        i if (S_BAR_WID_DOWN..S_BAR_WID_DOWN + 50).contains(&i) => "Move it later on the taskbar",
         i if (S_BAR_WID_SHOW..S_BAR_WID_SHOW + 50).contains(&i) => "Take it off the taskbar",
-        i if (S_BAR_GRIP..S_BAR_GRIP + 64).contains(&i) || (S_WID_GRIP..S_WID_GRIP + 64).contains(&i) => "Drag it up or down, or into another section",
-        i if (S_LAY_ZONE..S_LAY_ZONE + 3 * 64).contains(&i) => match (i - S_LAY_ZONE) % 3 {
-            0 => "A place earlier (into the section before, from its start)",
-            _ => "A place later (into the next section, from its end)",
-        },
+        i if (S_BAR_GRIP..S_BAR_GRIP + 64).contains(&i) => "Drag it where you like. A section takes everything in it along",
         i if (S_BAR_WID_SIZE..S_BAR_WID_SIZE + 256).contains(&i) => "Show it at this size (S Small, M Medium, L Large, W Wide)",
         i if (S_BAR_WID_ADD..S_BAR_WID_ADD + 100).contains(&i) => "Put it on the taskbar, or take it off (pick its size in Widgets)",
         i if (S_BAR_WID_GROUP..S_BAR_WID_GROUP + 4).contains(&i) => "Show this kind of widget",

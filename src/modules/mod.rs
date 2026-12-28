@@ -355,6 +355,11 @@ pub trait Module {
     fn key(&mut self, vk: u16, ctrl: bool, ctx: &mut Ctx) -> bool {
         false
     }
+    /// Up or down (with Alt: move the row) in a list of this panel shown in
+    /// Settings. Return true if handled.
+    fn list_key(&mut self, vk: u16, alt: bool, ctx: &mut Ctx) -> bool {
+        false
+    }
     /// Typed character while this module holds keyboard focus.
     fn chr(&mut self, c: char, ctx: &mut Ctx) -> bool {
         false

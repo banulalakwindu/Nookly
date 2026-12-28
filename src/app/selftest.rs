@@ -1022,30 +1022,71 @@ pub fn selftest() -> String {
                 out += &a.sw_snap("settings: taskbar, sections");
                 use crate::barcfg::{Fit, sections};
                 let n = sections(&a.settings).secs.len();
-                // Search into the next section (row 2: a place later, twice
-                // is past the break), then one more section, narrower.
-                let moved = a.sw_click_id(S_LAY_ZONE + 2 * 3 + 1) && crate::barcfg::layout(&a.settings)[1].sec == 1;
+                // Search (row 2) into the next section, then one more
+                // section, narrower.
+                let moved = a.sw_drag_row(2, 3) && crate::barcfg::layout(&a.settings)[1].sec == 1;
                 a.sw_render();
                 let more = a.sw_click_id(S_SEC_ADD) && sections(&a.settings).secs.len() == n + 1;
                 if let Some(sw) = a.swin.as_mut() {
                     sw.list_scroll = 0.0;
                 }
                 a.sw_render();
-                let own = a.sw_click_id(S_SEC_AUTO) && a.sw_click_id(S_SEC_LESS) && a.sw_click_id(S_SEC_FIT + 1) && sections(&a.settings).secs[0] == crate::barcfg::Section { max: Some(280), fit: Fit::Shrink };
+                let own = a.sw_click_id(S_SEC_AUTO) && a.sw_click_id(S_SEC_LESS) && a.sw_click_id(S_SEC_FIT + 1) && sections(&a.settings).secs[0] == crate::barcfg::Section { name: String::new(), max: Some(280), fit: Fit::Shrink };
                 let spread = a.sw_click_id(S_SEC_ALIGN + 3) && crate::barcfg::align(&a.settings, crate::barcfg::Style::Notch) == crate::barcfg::Align::Spread;
                 a.sw_render();
                 out += &a.sw_snap("settings: taskbar, sections changed");
                 let asked = a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n + 1;
                 let reset = asked && a.sw_click_id(S_SEC_RESET) && sections(&a.settings).secs.len() == n && !a.settings.extra.contains_key("bar_sections");
                 a.sw_render();
-                // By hand: Start (row 1) below Search, then the second
-                // section's start (row 3) up before both.
+                // By hand: Start (row 1) below Search; then whole sections,
+                // the first one to the end (the list scrolls there) and the
+                // apps' to the front.
                 let name = |a: &App, k: usize| crate::barcfg::layout(&a.settings)[k].clone();
                 let start = name(a, 0);
                 let by_hand = a.sw_drag_row(1, 2) && name(a, 1) == start;
                 a.sw_render();
-                let breaks = a.sw_drag_row(3, 1) && name(a, 0).sec == 1 && sections(&a.settings).secs.len() == n;
-                out += &format!("{} Taskbar > Sections: rows and section starts drag with the mouse\n", if by_hand && breaks { "OK  " } else { "FAIL" });
+                for _ in 0..3 {
+                    a.sw_click_id(S_SEC_ADD);
+                }
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.list_scroll = 0.0;
+                }
+                a.sw_render();
+                let end = a.sw_drag_row(0, n + 2) && sections(&a.settings).items.last().is_some_and(|e| e.thing == start.thing && e.sec == n + 2);
+                a.sw_render();
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.list_scroll = 0.0;
+                }
+                a.sw_render();
+                let rows = crate::barcfg::rows(&sections(&a.settings));
+                let second = rows.iter().position(|r| *r == crate::barcfg::Row::Section(1)).unwrap_or(0);
+                let was = name(a, 0);
+                let front = a.sw_drag_row(second, 0) && name(a, 0).thing != was.thing && sections(&a.settings).secs.len() == n + 3;
+                out += &format!("{} Taskbar > Sections: things and whole sections drag with the mouse, past the end of what shows too\n", if by_hand && end && front { "OK  " } else { "FAIL" });
+                // Its name: typed, with Esc not kept, and moved by Alt+Down.
+                let label = |a: &App, k: usize| sections(&a.settings).secs[k].label(k);
+                let (up, down, enter, esc) = (VK_UP.0, VK_DOWN.0, VK_RETURN.0, VK_ESCAPE.0);
+                a.sw_click_id(S_SEC_NAME);
+                a.sw_keys(&[], "My \u{1F3B5} \u{D9A}\u{DD2}");
+                a.sw_render();
+                out += &a.sw_snap("settings: taskbar, naming a section");
+                a.sw_keys(&[(enter, false)], "");
+                let named = label(a, 0) == "My \u{1F3B5} \u{D9A}\u{DD2}";
+                a.sw_click_id(S_SEC_NAME);
+                a.sw_keys(&[], "no");
+                a.sw_keys(&[(esc, false)], "");
+                let kept = a.swin.is_some() && label(a, 0) == "My \u{1F3B5} \u{D9A}\u{DD2}";
+                a.sw_keys(&[(down, true)], "");
+                let keys = label(a, 1).starts_with("My") && label(a, 0) == "Section 1";
+                a.sw_keys(&[(up, true), (enter, false), (0x08, false), (enter, false)], "");
+                let unnamed = label(a, 0) == "Section 1" && !a.settings.extra["bar_sections"].contains("%n");
+                // Its first thing down one place, and up again.
+                let was = name(a, 0);
+                a.sw_keys(&[(down, false), (down, true)], "");
+                let later = name(a, 1) == was || name(a, 0).sec == 1;
+                a.sw_keys(&[(up, true)], "");
+                let back = name(a, 0) == was;
+                out += &format!("{} Taskbar > Sections: names, and moving with the keyboard\n", if named && kept && keys && unnamed && later && back { "OK  " } else { "FAIL" });
                 let moved = moved && more && own && spread && reset;
                 crate::barcfg::set_shown(&mut a.settings, "clock", false);
                 let hid = !crate::barcfg::order(&a.settings).iter().any(|x| x.0 == "clock" && x.1);
@@ -3042,6 +3083,42 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             if let Some(sw) = &a.swin {
                 write_raw(&sw.gfx, &dir.join(format!("{name}.raw")), None);
             }
+        }
+        // The Sections page while it's used, in dark, light and glass (only
+        // for looking at).
+        if std::env::var_os("NOOKLY_RENDER_SECTIONS").is_some() {
+            let was = a.settings.clone();
+            for theme in ["default", "paper", "glass"] {
+                a.settings = was.clone();
+                a.settings.theme = theme.into();
+                crate::barcfg::rename_section(&mut a.settings, 1, "My apps and everything I use");
+                a.sw_view(1, 0);
+                if let Some(sw) = a.swin.as_mut() {
+                    sw.bar_section = BAR_PARTS;
+                    sw.set_scale(scale);
+                    sw.list_scroll = 0.0;
+                }
+                a.sw_render();
+                let snap = |a: &App, name: &str| {
+                    if let Some(sw) = &a.swin {
+                        write_raw(&sw.gfx, &dir.join(format!("sec_{theme}_{name}.raw")), None);
+                    }
+                };
+                snap(&a, "plain");
+                a.sw_grab_row(3, 40.0);
+                snap(&a, "drag");
+                a.sw_keys(&[(VK_ESCAPE.0, false), (VK_DOWN.0, false), (VK_DOWN.0, false)], "");
+                snap(&a, "keys");
+                a.sw_click_id(S_SEC_NAME);
+                a.sw_render();
+                snap(&a, "name");
+                a.sw_keys(&[], "Start \u{1F3B5} \u{D9A}\u{DD2}\u{DBA}\u{DBD}\u{DD4}");
+                snap(&a, "typed");
+                a.sw_name_done(false);
+                a.sw_view(0, SEC_PANELS);
+                snap(&a, "notch");
+            }
+            a.settings = was;
         }
         a.close_settings();
         // Nookly's own installer, uninstaller, About and tray menu (with a

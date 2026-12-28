@@ -800,8 +800,6 @@ pub const A_DEMO: u32 = 990;
 const A_ITEM: u32 = 1000;
 /// + row index (Order page).
 const A_HANDLE: u32 = 2000;
-const A_UP: u32 = 3000;
-const A_DOWN: u32 = 4000;
 const A_SIZE: u32 = 5000;
 const A_LEFT: u32 = 6000;
 const A_RIGHT: u32 = 7000;
@@ -822,8 +820,6 @@ const ROW_H: f32 = 30.0;
 const ROW_GAP: f32 = 6.0;
 const CARD_H: f32 = 40.0;
 const GRIP: &str = "\u{E784}";
-const UP: &str = "\u{E70E}";
-const DOWN: &str = "\u{E70D}";
 const PAGES: [(&str, u32); 4] = [("Show", A_SHOW), ("Order", A_ORDER), ("Alerts", A_ALERTS), ("Place", A_PLACE)];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -871,6 +867,10 @@ pub struct Widgets {
     scroll: [f32; 2],
     max_scroll: [f32; 2],
     drag: Option<Drag>,
+    /// The row the keys are on (Order page).
+    row_at: Option<usize>,
+    /// How much of that list shows.
+    order_h: f32,
     /// Where a drag can land, from the last draw.
     targets: Vec<(Rect, Target)>,
     weather: Arc<Mutex<Option<WeatherNow>>>,
@@ -998,6 +998,8 @@ impl Widgets {
             scroll: [0.0; 2],
             max_scroll: [0.0; 2],
             drag: None,
+            row_at: None,
+            order_h: 0.0,
             targets: Vec::new(),
             weather: Arc::new(Mutex::new(None)),
             wifi: None,
@@ -1174,6 +1176,7 @@ impl Widgets {
     fn draw_order(&mut self, ui: &mut Ui, list: Rect) {
         let rows = self.layout.rows.clone();
         let content = (rows.len() as f32 + 1.0) * (ROW_H + ROW_GAP);
+        self.order_h = list.h;
         self.max_scroll[1] = (content - list.h).max(0.0);
         self.scroll[1] = self.scroll[1].clamp(0.0, self.max_scroll[1]);
         self.targets.clear();
@@ -1197,10 +1200,9 @@ impl Widgets {
             let grip_c = if ui.hovered(grip) { col::TEXT } else { col::FAINT };
             ui.icon(GRIP, grip, 12.0, grip_c);
             ui.hit(grip, A_HANDLE + k as u32);
-            let down = inner.cut_right(22.0, 0.0);
-            let up = inner.cut_right(22.0, 2.0);
-            ui.icon_btn(up, UP, A_UP + k as u32, 10.0, if k == 0 { col::FAINT } else { col::DIM }, None, "");
-            ui.icon_btn(down, DOWN, A_DOWN + k as u32, 10.0, if k + 1 == rows.len() { col::FAINT } else { col::DIM }, None, "");
+            if self.row_at == Some(k) {
+                ui.stroke_rr(rr.inset(0.75), 9.5, ACCENT, 1.5);
+            }
             let size = inner.cut_right(76.0, 6.0);
             ui.chip(size, if row.wide { "Both sides" } else { "One side" }, A_SIZE + k as u32, row.wide, ACCENT);
             if row.wide {
@@ -1377,8 +1379,6 @@ impl Module for Widgets {
             A_PLACE_FIELD => "Type a city, then press Enter",
             i if (A_ITEM..A_ITEM + 500).contains(&i) => "Show this on the closed notch (click again to remove it)",
             i if (A_HANDLE..A_HANDLE + 500).contains(&i) => "Drag to move this row",
-            i if (A_UP..A_UP + 500).contains(&i) => "Move this row up (higher priority)",
-            i if (A_DOWN..A_DOWN + 500).contains(&i) => "Move this row down",
             i if (A_SIZE..A_SIZE + 500).contains(&i) => "Both sides of the clock, or one side (two share a row)",
             i if (A_LEFT..A_LEFT + 500).contains(&i) || (A_RIGHT..A_RIGHT + 500).contains(&i) => "Drag onto another side, or between rows",
             i if (A_WHEN_L..A_WHEN_L + 1000).contains(&i) => "When to show it: always, only when it matters, or for a few seconds when it changes",
@@ -1637,6 +1637,7 @@ impl Module for Widgets {
             _ => return false,
         };
         self.drag = Some(Drag { what, x, y });
+        self.row_at = None;
         true
     }
 
@@ -1673,6 +1674,27 @@ impl Module for Widgets {
             }
             _ => return false,
         }
+        true
+    }
+
+    fn list_key(&mut self, vk: u16, alt: bool, ctx: &mut Ctx) -> bool {
+        let n = self.layout.rows.len();
+        if self.page != 1 || n == 0 || !matches!(vk, 0x26 | 0x28) {
+            return false;
+        }
+        let to = match self.row_at {
+            None => 0,
+            Some(k) if vk == 0x26 => k.min(n - 1).saturating_sub(1),
+            Some(k) => (k + 1).min(n - 1),
+        };
+        if let Some(k) = self.row_at.filter(|k| alt && *k < n && *k != to) {
+            self.layout.rows.swap(k, to);
+            self.save(ctx);
+        }
+        self.row_at = Some(to);
+        // In sight.
+        let y = to as f32 * (ROW_H + ROW_GAP);
+        self.scroll[1] = self.scroll[1].clamp((y + 2.0 * (ROW_H + ROW_GAP) - self.order_h).max(0.0), y);
         true
     }
 
@@ -1750,20 +1772,6 @@ impl Module for Widgets {
                 }
                 ctx.settings.layout = self.layout.clone();
                 ctx.settings.save();
-            }
-            i if (A_UP..A_UP + n).contains(&i) => {
-                let k = (i - A_UP) as usize;
-                if k > 0 {
-                    self.layout.rows.swap(k, k - 1);
-                    self.save(ctx);
-                }
-            }
-            i if (A_DOWN..A_DOWN + n).contains(&i) => {
-                let k = (i - A_DOWN) as usize;
-                if k + 1 < self.layout.rows.len() {
-                    self.layout.rows.swap(k, k + 1);
-                    self.save(ctx);
-                }
             }
             i if (A_SIZE..A_SIZE + n).contains(&i) => {
                 toggle_size(&mut self.layout.rows, (i - A_SIZE) as usize);
