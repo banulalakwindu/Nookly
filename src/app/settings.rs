@@ -1652,7 +1652,7 @@ impl App {
                     0 => {
                         group(&mut ui, &mut c, "Style");
                         for (k, four) in NotchStyle::ALL.chunks(4).enumerate() {
-                            let row = c.cut_top(76.0, if k == 0 { 8.0 } else { 14.0 });
+                            let row = c.cut_top(84.0, if k == 0 { 8.0 } else { 14.0 });
                             for (i, (cell, s)) in row.columns(4, 8.0).into_iter().zip(four).enumerate() {
                                 style_tile(&mut ui, cell, *s, st.style == *s, S_STYLE + (k * 4 + i) as u32);
                             }

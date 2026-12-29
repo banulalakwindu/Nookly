@@ -3132,6 +3132,19 @@ pub fn render_docs(dir: &std::path::Path) -> String {
                 write_raw(&sw.gfx, &dir.join(format!("{name}.raw")), None);
             }
         }
+        // The notch's own options for its styles away from the edge.
+        for (style, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Islands, "islands"), (NotchStyle::Bare, "bare")] {
+            let was = std::mem::replace(&mut a.settings.style, style);
+            a.sw_view(0, 0);
+            if let Some(sw) = a.swin.as_mut() {
+                sw.set_scale(scale);
+            }
+            a.sw_render();
+            if let Some(sw) = &a.swin {
+                write_raw(&sw.gfx, &dir.join(format!("settings_notch_{n}.raw")), None);
+            }
+            a.settings.style = was;
+        }
         // The Sections page while it's used, in dark, light and glass (only
         // for looking at).
         if std::env::var_os("NOOKLY_RENDER_SECTIONS").is_some() {
@@ -3303,6 +3316,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
         a.settings.edge = Edge::Top;
         a.anchor = CANVAS_W / 2.0;
         // The styles away from the edge.
+        let cur = a.cur;
         for (s, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Islands, "islands"), (NotchStyle::Bare, "bare")] {
             for (e, en) in [(Edge::Top, "top"), (Edge::Bottom, "bottom"), (Edge::Left, "left"), (Edge::Right, "right")] {
                 a.settings.edge = e;
@@ -3316,6 +3330,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
         a.settings.edge = Edge::Top;
         a.settings.style = base;
         a.sync_free();
+        a.cur = cur;
         a.scale = scale;
         a.canvas = (CANVAS_W, CANVAS_H);
         let _ = a.gfx.resize((CANVAS_W * scale) as i32, (CANVAS_H * scale) as i32);
@@ -4671,6 +4686,11 @@ impl App {
             16 => self.drag_leave(),
             17 => super::free::PLAIN.store(at != 0, std::sync::atomic::Ordering::Relaxed),
             18 => self.set_edge(Edge::ALL[at as usize % 4], false),
+            // A window comes under the notch (1), or none is (2).
+            19 => {
+                MAXIMIZED_OVERRIDE.store(at as _, std::sync::atomic::Ordering::Relaxed);
+                self.update_make_room();
+            }
             0 => self.expanded = false,
             1 => self.open_from_hover(),
             2 => {

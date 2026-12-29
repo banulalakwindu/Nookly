@@ -741,7 +741,7 @@ pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(crate::gfx::Rect, f32)]) {
                         let cut = (rad - (rad * rad - dy * dy).max(0.0).sqrt()).round() as i32;
                         let (a, b) = ((x0 + cut).min(x1), (x1 - cut).max(x0));
                         if a < b {
-                            px[(y * w + a) as usize..(y * w + b) as usize].fill(0x0300_0000);
+                            px[(y * w + a) as usize..(y * w + b) as usize].fill(0x0100_0000);
                         }
                     }
                 }
