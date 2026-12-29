@@ -157,7 +157,9 @@ pub fn seats(lens: &[f32], main: usize, c: f32, gap: f32, span: f32, pad: f32) -
     let left = if whole <= span - 2.0 * pad {
         (left - before).clamp(pad, span - pad - whole) + before
     } else {
-        left.clamp(pad.min((span - own) / 2.0).max(0.0), (span - pad - own).max((span - own) / 2.0))
+        // (Too big for the edge, it's in the middle of it.)
+        let mid = (span - own) / 2.0;
+        left.clamp(pad.min(mid), (span - pad - own).max(mid))
     };
     out[main] = Some(left + own / 2.0);
     let mut x = left;
