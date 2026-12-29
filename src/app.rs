@@ -3173,7 +3173,7 @@ impl App {
                 // Seconds on the clock: the narrow notches grow a little.
                 let sec = if self.settings.seconds { SECONDS_W } else { 0.0 };
                 let look = match self.look() {
-                    NotchStyle::Islands => return (self.clock_len(), if vertical { 40.0 } else { 34.0 }, 0.0),
+                    NotchStyle::Islands => return (self.clock_len(), if vertical { 46.0 } else { 34.0 }, 0.0),
                     NotchStyle::Floating | NotchStyle::Bare => NotchStyle::Full,
                     s => s,
                 };
@@ -3340,6 +3340,7 @@ impl App {
         let tick = std::mem::take(&mut self.tick_frame);
         let shows = if tick && key.is_some() { self.closed_key() } else { None };
         let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !self.glass_dirty && shows.is_some() && shows == self.closed_drawn));
+        same &= !(free && self.free.gone);
         if asked && same {
             // (Drawn now and then in any case.)
             self.closed_same += 1;

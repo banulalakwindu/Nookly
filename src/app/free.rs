@@ -115,6 +115,8 @@ pub struct Free {
     /// The shapes as laid out, and those melting away (until then).
     isles: Vec<Isle>,
     leaving: Vec<(Isle, f64)>,
+    /// One of them is gone: to be taken away.
+    pub(super) gone: bool,
     /// Drawn by the notch itself: (key, [middle along, length, depth], their
     /// speeds).
     springs: Vec<(u32, [f32; 3], [f32; 3])>,
@@ -126,6 +128,9 @@ pub struct Free {
     all: bool,
     /// Just out of "+N": nothing opens before this.
     calm: f64,
+    /// Much going on behind (text, a busy picture): Bare's text gets a
+    /// thicker backing.
+    busy: bool,
     /// Bright behind (Bare: dark text; Liquid Glass: light glass).
     looked: f64,
     /// (Tests.) The islands are the test's own.
@@ -364,7 +369,7 @@ impl App {
         let most = if self.free.all { usize::MAX } else { shape(&self.settings).most };
         let alert = self.free.items.last().filter(|i| i.0.is_empty()).cloned();
         let items: Vec<(String, ShownItem)> = self.free.items.iter().filter(|i| !i.0.is_empty()).cloned().collect();
-        let depth0 = if vertical { 40.0 } else { 34.0 };
+        let depth0 = if vertical { 46.0 } else { 34.0 };
         let clock = self.clock_len();
         let mut n = items.len().min(most);
         let mut lens: Vec<f32> = items.iter().take(n).map(|i| self.isle_len(&i.1)).collect();
@@ -414,7 +419,9 @@ impl App {
         let (isles, target) = self.free_layout();
         (self.cur, self.vel) = (target, (0.0, 0.0, 0.0));
         let still = reduce_motion(&self.settings);
+        let n = self.free.leaving.len();
         self.free.leaving.retain(|l| l.1 > t && !isles.iter().any(|i| i.key == l.0.key));
+        self.free.gone |= self.free.leaving.len() < n;
         if !still {
             let old: Vec<Isle> = self.free.isles.iter().filter(|o| !isles.iter().any(|i| i.key == o.key)).cloned().collect();
             self.free.leaving.extend(old.into_iter().map(|o| (o, t + MELT)));
@@ -479,7 +486,7 @@ impl App {
 
     pub(super) fn render_free(&mut self) {
         let t = self.t();
-        dlog("paint");
+        self.free.gone = false;
         let live = self.free_live();
         let main = self.main_rect();
         let (ox, oy, k) = (self.origin.0, self.origin.1, self.scale);
@@ -565,7 +572,9 @@ impl App {
         let mut px = self.gfx.pixels_in(x0, y0, w, h);
         let theme = self.gfx.theme;
         if bare {
-            comp::halo(&mut px, w as usize, h as usize, (1.5 * k).round().max(1.0) as usize, theme.bg.with_a(1.0));
+            // (A soft cloud wide enough to calm what's behind the text.)
+            let (r, gain, most) = if self.free.busy { (6.0, 12.0, 0.95) } else { (2.0, 3.0, 0.6) };
+            comp::halo_as(&mut px, w as usize, h as usize, (r * k).round().max(2.0) as usize, theme.bg.with_a(1.0), gain, most);
         }
         let s = shape(&self.settings);
         let look = comp::Look {
@@ -842,7 +851,9 @@ impl App {
         let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
         let r = RECT { left: (ox + r.x * k) as i32, top: (oy + r.y * k) as i32, right: (ox + r.r() * k) as i32, bottom: (oy + r.b() * k) as i32 };
         let Some(hwnd) = self.free.stage.as_ref().map(|s| s.hwnd) else { return };
-        if let Some((_, _, _, lum)) = crate::glass::capture_behind(hwnd, r) {
+        if let Some((lum, unrest)) = crate::glass::look_behind(hwnd, r) {
+            dlog(format!("behind: {lum:.2} {unrest:.1}"));
+            self.free.busy = unrest > 9.0;
             // (A little hysteresis: no flicker.)
             if lum > 0.62 {
                 self.glass_light = true;

@@ -87,8 +87,34 @@ pub fn probe(rects: &[RECT]) -> Option<u64> {
     Some(hash)
 }
 
+/// How bright it is behind the window (0..1), and how different neighbours
+/// are there (0 plain, over 9 or so text or a busy picture).
+pub fn look_behind(hwnd: HWND, r: RECT) -> Option<(f32, f32)> {
+    exclude_from_capture(hwnd, true);
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+    }
+    let b = grab(r);
+    exclude_from_capture(hwnd, false);
+    let (w, _, px) = b?;
+    let lum: Vec<f32> = px.chunks_exact(4).map(|p| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32).collect();
+    let (mut sum, mut n) = (0.0, 0);
+    for row in lum.chunks(w as usize) {
+        for p in row.windows(2) {
+            sum += (p[1] - p[0]).abs();
+            n += 1;
+        }
+    }
+    Some((lum.iter().sum::<f32>() / lum.len().max(1) as f32 / 255.0, sum / n.max(1) as f32))
+}
+
 /// Capture the screen rectangle `r` (pixels), scaled down and blurred.
 pub fn capture(r: RECT) -> Option<Backdrop> {
+    let (w, h, px) = grab(r)?;
+    Some(finish(w, h, px))
+}
+
+fn grab(r: RECT) -> Option<(u32, u32, Vec<u8>)> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w < 8 || h < 8 {
         return None;
@@ -132,7 +158,7 @@ pub fn capture(r: RECT) -> Option<Backdrop> {
         if !ok {
             return None;
         }
-        Some(finish(sw as u32, sh as u32, px))
+        Some((sw as u32, sh as u32, px))
     }
 }
 

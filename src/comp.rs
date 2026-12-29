@@ -423,7 +423,9 @@ impl Stage {
         }
         let mut k = 0;
         while k < self.blobs.len() {
-            if goals.iter().any(|g| g.key == self.blobs[k].goal.key) {
+            // (One that stands another way now is made again.)
+            let b = self.blobs[k].goal;
+            if goals.iter().any(|g| g.key == b.key && (g.closing || g.hold == b.hold && g.plain == b.plain)) {
                 k += 1;
             } else {
                 let b = self.blobs.remove(k);
@@ -475,7 +477,8 @@ impl Stage {
                 b.art.SetSize(Vector2 { X: g.w, Y: g.h })?;
                 aim_art(b, self.art_at)?;
                 if was.closing || fresh {
-                    self.fade(&b.props, 1.0, 1)?;
+                    // (Without a shape around it, it can't come with that.)
+                    self.fade_after(&b.props, 1.0, if g.plain && !still { 160 } else { 1 }, if g.plain && !still { 150 } else { 0 })?;
                 }
             }
         }
@@ -483,7 +486,12 @@ impl Stage {
     }
 
     fn fade(&self, props: &CompositionPropertySet, to: f32, ms: i64) -> Result<()> {
+        self.fade_after(props, to, ms, 0)
+    }
+
+    fn fade_after(&self, props: &CompositionPropertySet, to: f32, ms: i64, wait: i64) -> Result<()> {
         let a = self.s.c.CreateScalarKeyFrameAnimation()?;
+        a.SetDelayTime(TimeSpan { Duration: wait * 10_000 })?;
         a.InsertKeyFrame(1.0, to)?;
         a.SetDuration(TimeSpan { Duration: ms * 10_000 })?;
         props.StartAnimation(h!("a"), &a)
@@ -528,7 +536,7 @@ impl Stage {
             (h!("h"), g.from.1),
             (h!("b"), g.at.filter(|_| g.up == 0.5).unwrap_or(g.base)),
             (h!("u"), g.up),
-            (h!("a"), 1.0),
+            (h!("a"), if g.plain { 0.0 } else { 1.0 }),
             (h!("tw"), g.w),
             (h!("th"), g.h),
         ] {
@@ -751,6 +759,11 @@ pub fn catch_mouse(hwnd: HWND, r: RECT, parts: &[(crate::gfx::Rect, f32)]) {
 /// A soft edge around what's drawn (not the see-through cards), in `c`, so
 /// it's readable on any desktop. `px`: premultiplied BGRA; `r`: how far it reaches (pixels).
 pub fn halo(px: &mut [u8], w: usize, h: usize, r: usize, c: Color) {
+    halo_as(px, w, h, r, c, 1.9, 0.8);
+}
+
+/// The same, this strong (`most`: how solid it gets).
+pub fn halo_as(px: &mut [u8], w: usize, h: usize, r: usize, c: Color, gain: f32, most: f32) {
     if w == 0 || h == 0 || r == 0 {
         return;
     }
@@ -786,7 +799,7 @@ pub fn halo(px: &mut [u8], w: usize, h: usize, r: usize, c: Color) {
         if s == 0 || p[3] == 255 {
             continue;
         }
-        let k = (s as f32 / 255.0 * 1.9).min(0.8) * (1.0 - p[3] as f32 / 255.0);
+        let k = (s as f32 / 255.0 * gain).min(most) * (1.0 - p[3] as f32 / 255.0);
         for (v, c) in p.iter_mut().zip([c.b, c.g, c.r, 1.0]) {
             *v = (*v as f32 + c * k * 255.0).min(255.0) as u8;
         }
