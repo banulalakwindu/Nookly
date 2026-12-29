@@ -3334,12 +3334,12 @@ impl App {
             self.ptr = (p.x, p.y);
             self.ptr_at = t;
         }
-        // (Asleep for a while: in the new styles it lies still for good.)
-        let asleep = free && self.mood == Mood::Doze && t - self.mood_since > 20.0;
-        let key = self.mascot_key(t).map(|k| if asleep { [i32::MAX; 3] } else { k });
+        let key = self.mascot_key(t);
         let tick = std::mem::take(&mut self.tick_frame);
         let shows = if tick && key.is_some() { self.closed_key() } else { None };
-        let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !self.glass_dirty && shows.is_some() && shows == self.closed_drawn));
+        // (What's behind only matters to glass, and to Bare.)
+        let dirty = self.glass_dirty && self.looks_behind();
+        let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !dirty && shows.is_some() && shows == self.closed_drawn));
         same &= !(free && self.free.gone);
         if asked && same {
             // (Drawn now and then in any case.)
@@ -3495,6 +3495,10 @@ impl App {
         let m = ((p.x - self.origin.0) as f32 / self.scale, (p.y - self.origin.1) as f32 / self.scale);
         if self.mood == Mood::Clock {
             return Some([i32::MIN; 3]);
+        }
+        // (Asleep for a while: in the new styles it lies still.)
+        if self.is_free() && self.mood == Mood::Doze && t - self.mood_since > 20.0 {
+            return Some([i32::MAX; 3]);
         }
         crate::mascot::key(self.settings.mascot, self.mood, t, gaze(n.cx(), n.cy(), m, 300.0))
     }

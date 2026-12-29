@@ -843,8 +843,7 @@ impl App {
     /// Looked at when a window came, went or moved there, and as it opens;
     /// never just because time passes.
     fn look_behind_free(&mut self, t: f64) {
-        let need = self.free_theme() == "glass" || self.settings.style == NotchStyle::Bare;
-        if !need || !self.free_live() || self.hidden || !(self.glass_dirty || self.free.looked < 0.0) || t - self.free.looked < LOOK_EVERY {
+        if !self.looks_behind() || !self.free_live() || self.hidden || !(self.glass_dirty || self.free.looked < 0.0) || t - self.free.looked < LOOK_EVERY {
             return;
         }
         self.glass_dirty = false;
@@ -865,10 +864,14 @@ impl App {
         }
     }
 
+    /// It looks different over something else (glass, and Bare's text).
+    pub(super) fn looks_behind(&self) -> bool {
+        self.free_theme() == "glass" || self.settings.style == NotchStyle::Bare
+    }
+
     /// It was too soon to look: when to.
     pub(super) fn look_again(&self, t: f64) -> Option<f64> {
-        let need = self.free_theme() == "glass" || self.settings.style == NotchStyle::Bare;
-        (self.free_live() && need && self.glass_dirty && !self.hidden).then(|| (self.free.looked + LOOK_EVERY).max(t))
+        (self.free_live() && self.looks_behind() && self.glass_dirty && !self.hidden).then(|| (self.free.looked + LOOK_EVERY).max(t))
     }
 
     /// Something still melts away: a frame once it's gone.
