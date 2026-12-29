@@ -3316,7 +3316,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
         a.settings.edge = Edge::Top;
         a.anchor = CANVAS_W / 2.0;
         // The styles away from the edge.
-        let cur = a.cur;
+        let (cur, vel) = (a.cur, a.vel);
         for (s, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Islands, "islands"), (NotchStyle::Bare, "bare")] {
             for (e, en) in [(Edge::Top, "top"), (Edge::Bottom, "bottom"), (Edge::Left, "left"), (Edge::Right, "right")] {
                 a.settings.edge = e;
@@ -3330,7 +3330,7 @@ pub fn render_docs(dir: &std::path::Path) -> String {
         a.settings.edge = Edge::Top;
         a.settings.style = base;
         a.sync_free();
-        a.cur = cur;
+        (a.cur, a.vel) = (cur, vel);
         a.scale = scale;
         a.canvas = (CANVAS_W, CANVAS_H);
         let _ = a.gfx.resize((CANVAS_W * scale) as i32, (CANVAS_H * scale) as i32);
