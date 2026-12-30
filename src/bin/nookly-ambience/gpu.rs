@@ -7,8 +7,11 @@
 //! picture presents nothing. DWM is told of what changed in a few large
 //! rectangles, not many small ones: each rectangle costs the processor (the
 //! hundreds that snow or rain used to list were four fifths of all that
-//! Ambience cost it), while their area hardly does. The other levers are
-//! frame rate, how much of it can be seen, and pausing; see main.rs.
+//! Ambience cost it). The graphics card's part goes with the area of one box
+//! around them all, however few they are. (A composition surface has DWM
+//! take a few boxes by themselves, but then the whole picture is copied for
+//! each: tried, and no less work in all.) The other levers are frame rate,
+//! how much of it can be seen, and pausing; see main.rs.
 //!
 //! A tile's content is fingerprinted by the sprites on it. The swap chain
 //! takes turns between two buffers, so the one drawn into holds the frame
