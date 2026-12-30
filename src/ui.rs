@@ -119,6 +119,23 @@ impl<'a> Ui<'a> {
         self.hit_tip(r, id, tip);
     }
 
+    /// Nothing to show: a symbol, what's up in a few plain words, and the one
+    /// button that helps.
+    pub fn empty(&mut self, r: Rect, icon: &str, title: &str, sub: &str, button: Option<(&str, u32)>) {
+        let h: f32 = 26.0 + 6.0 + 18.0 + if sub.is_empty() { 0.0 } else { 17.0 } + if button.is_some() { 38.0 } else { 0.0 };
+        let mut c = r.centered(r.w, h.min(r.h));
+        self.icon(icon, c.cut_top(26.0, 6.0), 22.0, col::DIM);
+        self.text(title, c.cut_top(18.0, 0.0), 13.0, col::TEXT, Weight::Semi, Align::Center);
+        if !sub.is_empty() {
+            self.text(sub, c.cut_top(17.0, 0.0), 11.5, col::DIM, Weight::Regular, Align::Center);
+        }
+        if let Some((label, id)) = button {
+            c.cut_top(10.0, 0.0);
+            let w = self.measure(label, 12.0, Weight::Semi) + 32.0;
+            self.button(c.cut_top(28.0, 0.0).centered(w, 28.0), label, id);
+        }
+    }
+
     /// Thin progress bar. Registers a hit if `id` is given (for seek bars:
     /// `Module::action` receives the click's relative x in `rel.0`).
     pub fn progress(&mut self, r: Rect, frac: f32, fg: Color, id: Option<u32>) {

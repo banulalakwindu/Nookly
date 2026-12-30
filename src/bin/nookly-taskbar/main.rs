@@ -1684,7 +1684,8 @@ impl Bar {
         let now = Instant::now();
         let strip = self.strip();
         let generation = self.g().generation;
-        let mut grab = self.backdrop.is_none() || self.backdrop_gen != generation || now >= self.next_grab;
+        let live = !demo() && nookly_core::comp::Pane::possible();
+        let mut grab = self.backdrop.is_none() && !live || self.backdrop_gen != generation || now >= self.next_grab;
         if now >= self.next_probe {
             self.next_probe = now + std::time::Duration::from_millis(glass_ms() as u64);
             let above = self.past(strip);
@@ -1698,7 +1699,25 @@ impl Bar {
             return;
         }
         self.next_grab = now + std::time::Duration::from_secs(if glass_ms() > 1000 { 30 } else { 8 });
-        let got = if demo() { render::scene(strip) } else { glass::capture_behind(self.hwnd, strip) };
+        // The glass itself is live: only light or dark is to be found out.
+        if !demo() && nookly_core::comp::Pane::possible() {
+            let first = self.backdrop.is_none() && self.backdrop_gen != generation;
+            self.backdrop = None;
+            self.backdrop_gen = generation;
+            let Some((lum, _)) = glass::look_around(strip, &[strip]) else { return };
+            let light = if lum > 0.62 { true } else if lum < 0.5 { false } else { self.glass_light };
+            if first || light != self.glass_light {
+                self.dirty = true;
+            }
+            if light != self.glass_light {
+                self.glass_light = light;
+                if self.is_main() {
+                    want_faces(light, self.scale);
+                }
+            }
+            return;
+        }
+        let got = if demo() { render::scene(strip) } else { glass::capture_behind(strip, &[strip]) };
         if let Some((w, h, mut px, lum)) = got {
             let was = self.glass_light;
             if lum > 0.62 {
@@ -1755,7 +1774,8 @@ impl Bar {
             }
         } else if let Some(geo) = g.notch_geometry(body, RAD.min(body.h / 2.0), ear.min(body.h / 4.0), nookly_core::store::Edge::Bottom) {
             if theme.glass {
-                if let Some(bmp) = self.backdrop.clone() {
+                let live = !demo() && g.live_glass(&geo, 1e6, [body.x, body.y, body.w, body.h, RAD.min(body.h / 2.0), ear, 0.0]);
+                if let Some(bmp) = self.backdrop.clone().filter(|_| !live) {
                     g.image_in(&bmp, Rect::new(0.0, self.h - BAR_H, self.w, BAR_H), &geo);
                 }
             }
@@ -1818,7 +1838,7 @@ impl Bar {
         b.side = self.shape.side;
         let (sx, sy) = b.place(self.scale, bar_origin);
         // Liquid Glass: what's behind it (taken once it's shown in place).
-        if theme.glass && b.visible && b.backdrop.as_ref().is_none_or(|x| x.2 != b.gfx.generation) {
+        if theme.glass && b.visible && (demo() || !nookly_core::comp::Pane::possible()) && b.backdrop.as_ref().is_none_or(|x| x.2 != b.gfx.generation) {
             // All of where it's going as well as where it is: it's still
             // moving, and what it comes to rest on must have its picture too.
             let c = self.turn(b.reach());
@@ -1830,7 +1850,7 @@ impl Bar {
                 bottom: (bar_origin.1 + (c.b() * k).ceil() as i32).min(self.mon.bottom),
             };
             let c = Rect::new((r.left - bar_origin.0) as f32 / k, (r.top - bar_origin.1) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k);
-            let got = if demo() { render::scene(r) } else { glass::capture_behind(b.hwnd, r) };
+            let got = if demo() { render::scene(r) } else { glass::capture_behind(r, &[r]) };
             if let Some((w, h, mut px, _)) = got {
                 glass::tame(&mut px, self.glass_light);
                 if let Some(bmp) = b.gfx.make_bitmap(w, h, &px) {

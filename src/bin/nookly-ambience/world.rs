@@ -716,6 +716,8 @@ pub enum Wind {
 
 /// How deep snow and sand lie at most (px at 96 dpi).
 const SNOW_DEEP: f32 = 14.0;
+/// How long a petal or leaf that has lain long enough takes to fade (seconds).
+const FADE: f32 = 4.0;
 const SAND_DEEP: f32 = 10.0;
 /// How steep wet sand stands (px a column: 45 degrees; dry sand 33).
 const WET_SLOPE: f32 = 2.0;
@@ -873,7 +875,7 @@ pub struct World {
 impl World {
     pub fn new(counts: Counts, w: f32, h: f32, scale: f32, opt: Options) -> World {
         let steady = counts.total();
-        let n = steady + counts.snow / 2 + counts.rain * 4 + counts.petals + counts.leaves + counts.sand / 2 + 160;
+        let n = steady + counts.snow / 2 + counts.rain * 4 + (counts.petals + counts.leaves) * 2 + counts.sand / 2 + 160;
         let mut wd = World {
             w,
             h,
@@ -952,6 +954,15 @@ impl World {
                 let new: Vec<usize> = (0..wd.steady).filter(|&i| wd.kind[i] == kind).collect();
                 for (i, k) in old.zip(new) {
                     wd.take_from(k, &self, i);
+                }
+            }
+            // (And the petals and leaves lying about.)
+            for i in (self.steady..self.x.len()).filter(|&i| self.alive[i] && self.rest[i]) {
+                if (0..wd.steady).any(|k| wd.kind[k] == self.kind[i]) {
+                    let Some(k) = wd.free.pop() else { break };
+                    wd.take_from(k as usize, &self, i);
+                    wd.kind[k as usize] = self.kind[i];
+                    wd.alive[k as usize] = true;
                 }
             }
             wd
@@ -1630,7 +1641,8 @@ impl World {
         let (x, y) = (self.x[i], self.y[i]);
         let dx = (p.span.0 + p.round - x).max(x - (p.span.1 - p.round));
         let dy = p.y as f32 + p.round - y;
-        dx > 0.0 && dy > 0.0 && dx <= p.round && dy <= p.round * 3.0 && dx * dx + dy * dy >= p.round * p.round
+        // (A hair inside still counts: one fluttering off it isn't hidden.)
+        dx > 0.0 && dy > 0.0 && dx <= p.round && dy <= p.round * 3.0 && dx * dx + dy * dy >= (p.round - 1.0).max(0.0).powi(2)
     }
 
     /// A petal or leaf slipping off an edge's end, round its corner, from
@@ -1931,6 +1943,45 @@ impl World {
         } else {
             self.rng.range(40.0, 90.0)
         };
+    }
+
+    /// One of the kept-falling slots has come to rest: what lies there takes a
+    /// slot of its own, and a new one falls in its place. (Else, with all of
+    /// them lying on the taskbar, nothing fell until they had faded.) With
+    /// enough lying about, the one longest there starts to fade.
+    fn lies(&mut self, i: usize) {
+        let kind = self.kind[i];
+        let most = if kind == Kind::Petal { self.counts.petals } else { self.counts.leaves };
+        let (mut lying, mut oldest, mut fading, mut faintest) = (0, None, 0, None);
+        for k in 0..self.x.len() {
+            if k == i || !self.alive[k] || !self.rest[k] || self.kind[k] != kind {
+                continue;
+            }
+            let (count, first) = if self.life[k] > FADE { (&mut lying, &mut oldest) } else { (&mut fading, &mut faintest) };
+            *count += 1;
+            if first.is_none_or(|o: usize| self.life[k] < self.life[o]) {
+                *first = Some(k);
+            }
+        }
+        if let Some(o) = oldest.filter(|_| lying >= most) {
+            self.life[o] = FADE;
+        }
+        // (A storm lifts and drops them faster than they fade.)
+        if let Some(o) = faintest.filter(|&o| fading > most && o >= self.steady) {
+            self.rest[o] = false;
+            self.kill(o);
+        }
+        if i >= self.steady {
+            return;
+        }
+        if let Some(k) = self.free.pop() {
+            let k = k as usize;
+            macro_rules! same {
+                ($($f:ident),*) => { $(self.$f[k] = self.$f[i];)* };
+            }
+            same!(kind, x, y, vx, vy, size, phase, rot, term, life, z, hue, alive, rest, hug_x, hug_end, hug_out, hug_owner, hug_off, hug_left, roll, lump);
+        }
+        self.spawn_top(i);
     }
 
     /// Water on the edges: it spreads (levelling out), dries slowly, melts
@@ -2533,6 +2584,9 @@ impl World {
             if !self.rest[i] && self.roll[i].is_nan() {
                 self.y[i] += 2.0;
             }
+            if self.rest[i] {
+                self.lies(i);
+            }
         }
         for (owner, x, y, vx, hard) in hits {
             self.splash(owner, x, y, vx, hard);
@@ -2650,7 +2704,7 @@ impl World {
                     let leaf = self.kind[i] == Kind::Leaf;
                     // Fading out at the end of its rest.
                     let alpha = if self.rest[i] {
-                        (self.life[i] / 4.0).clamp(0.0, 1.0) * 0.95
+                        (self.life[i] / FADE).clamp(0.0, 1.0) * 0.95
                     } else {
                         0.95
                     };
@@ -2838,7 +2892,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledges::Win;
+    use crate::ledges::{Ledge, Win};
     use windows::Win32::Foundation::RECT;
 
     fn opt(wind: Wind) -> Options {
@@ -3157,9 +3211,9 @@ mod tests {
             let mean = |wind| {
                 let mut w = world(bits, wind);
                 run(&mut w, &s, 60.0);
-                let at: Vec<f32> = (0..w.steady).filter(|&i| w.rest[i]).map(|i| w.hug_off[i]).collect();
+                let at: Vec<f32> = (0..w.x.len()).filter(|&i| w.alive[i] && w.rest[i]).map(|i| w.hug_off[i]).collect();
                 assert!(!at.is_empty());
-                let i = (0..w.steady).find(|&i| w.rest[i] && w.hug_off[i] < 700.0 && w.life[i] > 6.0).unwrap();
+                let i = (0..w.x.len()).find(|&i| w.alive[i] && w.rest[i] && w.hug_off[i] < 700.0 && w.life[i] > 6.0).unwrap();
                 let x = w.x[i];
                 run(&mut w, &s, 5.0);
                 w.x[i] - x
@@ -3214,8 +3268,8 @@ mod tests {
         let mut w = world(0b1001, Wind::Still);
         run(&mut w, &s, 90.0);
         let p = &w.piles[&1];
-        assert!((0..w.steady).any(|i| w.rest[i] && w.hug_left[i] > 1.0));
-        assert!((0..w.steady).any(|i| w.rest[i] && p.height(w.x[i]) > w.hug_left[i] + 1.0));
+        assert!((0..w.x.len()).any(|i| w.alive[i] && w.rest[i] && w.hug_left[i] > 1.0));
+        assert!((0..w.x.len()).any(|i| w.alive[i] && w.rest[i] && p.height(w.x[i]) > w.hug_left[i] + 1.0));
     }
 
     #[test]
@@ -3224,9 +3278,9 @@ mod tests {
         for bits in [0b100, 0b1000, 0b1100] {
             let mut w = world(bits, Wind::Still);
             run(&mut w, &s, 60.0);
-            let n = |w: &World| (0..w.steady).filter(|&i| w.rest[i] && (250.0..700.0).contains(&w.hug_off[i])).count();
+            let n = |w: &World| (0..w.x.len()).filter(|&i| w.alive[i] && w.rest[i] && (250.0..700.0).contains(&w.hug_off[i])).count();
             let (before, mut rolled) = (n(&w), 0);
-            sweep(&mut w, &s, 540.0, 1310.0, 500.0, false, |w| rolled = rolled.max((0..w.steady).filter(|&i| !w.roll[i].is_nan() || (1280.0..1330.0).contains(&w.x[i]) && (398.0..460.0).contains(&w.y[i])).count()));
+            sweep(&mut w, &s, 540.0, 1310.0, 500.0, false, |w| rolled = rolled.max((0..w.x.len()).filter(|&i| w.alive[i]).filter(|&i| !w.roll[i].is_nan() || (1280.0..1330.0).contains(&w.x[i]) && (398.0..460.0).contains(&w.y[i])).count()));
             println!("mix {bits:b}: {before} lying, {} after, {rolled} over the corner at once", n(&w));
             assert!(before > 3 && n(&w) <= before / 3 && rolled > 0);
         }
@@ -3480,6 +3534,39 @@ mod tests {
                     for _ in 0..12 {
                         w.step(1.0 / 60.0, &s);
                     }
+                }
+            }
+        }
+    }
+
+    /// Whatever has settled, along the whole bottom (the taskbar) or on a
+    /// window: as much keeps falling, second after second.
+    #[test]
+    fn it_never_stops_falling() {
+        let bar = Ledge { owner: 9, x0: 0, x1: 1920, y: 1032, depth: 0.0 };
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let win = |owner, rect| Win { owner, rect, holds: true, clear: false, round: 8.0 };
+        let scenes = [
+            ("bar", Scene::build(1920, 1080, &[], &[bar])),
+            ("no bar", Scene::build(1920, 1080, &[], &[])),
+            ("wide window high up", Scene::build(1920, 1080, &[win(1, r(-9, 300, 1929, 1000))], &[bar])),
+        ];
+        for (at, s) in &scenes {
+            for (k, kind) in KINDS.into_iter().enumerate() {
+                for wind in [Wind::Still, Wind::Breeze(1.0), Wind::Storm] {
+                    let mut w = world(1 << k, wind);
+                    run(&mut w, s, 20.0);
+                    let (mut least, mut sum, mut lying) = (usize::MAX, 0, 0);
+                    for _ in 0..300 {
+                        run(&mut w, s, 1.0);
+                        let n = (0..w.x.len()).filter(|&i| w.alive[i] && w.kind[i] == kind && !w.rest[i] && w.y[i] > -60.0).count();
+                        least = least.min(n);
+                        sum += n;
+                        lying = lying.max((0..w.x.len()).filter(|&i| w.alive[i] && w.rest[i]).count());
+                    }
+                    println!("{at}, {kind:?} {wind:?}: falling {} on average, never under {least}; at most {lying} lying", sum / 300);
+                    assert!(least * 2 > sum / 300 && sum / 300 > w.steady / 2, "{at}, {kind:?} {wind:?}: {least} of {}", w.steady);
+                    assert!(lying <= w.steady * 2 + 10, "{at}, {kind:?}: {lying} lying");
                 }
             }
         }

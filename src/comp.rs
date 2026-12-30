@@ -20,7 +20,7 @@ use windows::UI::Color as UiColor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::CLSID_D2D1Saturation;
+use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Saturation, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
@@ -133,6 +133,9 @@ fn single(v: f32) -> Result<IReference<f32>> {
     PropertyValue::CreateSingle(v)?.cast()
 }
 
+/// Tests and pictures: what's behind is made up, so no live glass.
+pub static MADE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Trying the bar out as if the compositor couldn't be had.
 pub static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -142,11 +145,11 @@ struct Shared {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     graphics: CompositionGraphicsDevice,
-    _queue: DispatcherQueueController,
 }
 
 thread_local! {
     /// (None inside: it couldn't start, and isn't tried again.)
+    static ONE: std::cell::RefCell<Option<Option<(Compositor, DispatcherQueueController)>>> = const { std::cell::RefCell::new(None) };
     static SHARED: std::cell::RefCell<Option<Option<std::rc::Rc<Shared>>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -167,21 +170,35 @@ fn shared() -> Option<std::rc::Rc<Shared>> {
     })
 }
 
+/// The thread's compositor (stages and panes share it).
+fn compositor() -> Result<Compositor> {
+    let make = || -> Result<(Compositor, DispatcherQueueController)> {
+        let queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?
+        };
+        Ok((Compositor::new()?, queue))
+    };
+    ONE.with(|o| {
+        let mut o = o.borrow_mut();
+        let got = o.get_or_insert_with(|| make().inspect_err(|e| note(&format!("no compositor: {e}"))).ok());
+        got.as_ref().map(|x| x.0.clone()).ok_or(Error::empty())
+    })
+}
+
 fn make_shared() -> Result<Shared> {
     unsafe {
-        let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
-            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-            threadType: DQTYPE_THREAD_CURRENT,
-            apartmentType: DQTAT_COM_NONE,
-        })?;
-        let c = Compositor::new()?;
+        let c = compositor()?;
         let (mut d3d, mut ctx) = (None, None);
         // (Painted without the GPU: the pictures are small, and a device on
         // it costs megabytes.)
         D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, Some(&mut ctx))?;
         let (device, ctx) = (d3d.ok_or(Error::empty())?, ctx.ok_or(Error::empty())?);
         let graphics = c.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-        Ok(Shared { c, device, ctx, graphics, _queue: queue })
+        Ok(Shared { c, device, ctx, graphics })
     }
 }
 
@@ -754,11 +771,7 @@ impl Stage {
             };
             if l.glass {
                 // What's behind the window, blurred by DWM and always live.
-                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                let fx: IGraphicsEffect = Effect { id: CLSID_D2D1Saturation, value: 1.35, source: src.cast()? }.into();
-                let b = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                b.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
-                layer(&b.cast()?)?;
+                layer(&behind_brush(c)?)?;
             }
             layer(&c.CreateColorBrushWithColor(ui(l.fill))?.cast()?)?;
             if l.glass {
@@ -820,6 +833,269 @@ impl Stage {
         if g.flat { self.root.Children()?.InsertAtBottom(&root)? } else { self.root.Children()?.InsertAtTop(&root)? }
         // (Not on its way yet: `go` sends it.)
         Ok(Blob { goal: Goal { x: f32::NAN, ..g }, props, root, art, brush, body, glow: None })
+    }
+}
+
+/// What's behind a window, blurred by DWM and always live, a little more
+/// colourful.
+fn behind_brush(c: &Compositor) -> Result<CompositionBrush> {
+    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+    let fx: IGraphicsEffect = Effect { id: CLSID_D2D1Saturation, value: 1.35, source: src.cast()? }.into();
+    let b = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+    b.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
+    b.cast()
+}
+
+/// A Direct2D shape for the compositor to cut with.
+#[implement(windows::Graphics::IGeometrySource2D, IGeometrySource2DInterop)]
+struct Outline(ID2D1Geometry);
+impl windows::Graphics::IGeometrySource2D_Impl for Outline_Impl {}
+impl IGeometrySource2DInterop_Impl for Outline_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+    fn TryGetGeometryUsingFactory(&self, _: Ref<ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// Live glass for a window that draws its shape itself: a click-through
+/// window right under it that shows what's behind the two, blurred, inside
+/// that shape. Nothing has to be grabbed off the screen, so no window ever
+/// has to be left out of captures. It goes wherever its window goes.
+///
+/// A new shape is sent off only when the thread it was made on comes back to
+/// its messages. For the glass to be there with the picture on top of it,
+/// not a frame later, the panes live on a small thread of their own.
+pub struct Pane {
+    hwnd: HWND,
+    over: HWND,
+    key: [i32; 9],
+}
+
+/// What the panes' thread keeps of one.
+struct Held {
+    c: Compositor,
+    _target: DesktopWindowTarget,
+    glass: SpriteVisual,
+}
+
+thread_local! {
+    static PANES: std::cell::RefCell<std::collections::HashMap<isize, Held>> = std::cell::RefCell::default();
+}
+
+/// For handing something to the panes' thread, while this one waits.
+struct Hand<T>(T);
+// Safe: Direct2D's factory is made for more than one thread (gfx.rs), and
+// the rest are window handles.
+unsafe impl<T> Send for Hand<T> {}
+impl<T> Hand<T> {
+    fn take(self) -> T {
+        self.0
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct PaneThread {
+    id: u32,
+    jobs: std::sync::mpsc::Sender<Job>,
+}
+
+/// The panes' thread; started with the first one. None: it can't be.
+fn pane_thread() -> Option<&'static PaneThread> {
+    static THREAD: std::sync::OnceLock<Option<PaneThread>> = std::sync::OnceLock::new();
+    THREAD
+        .get_or_init(|| {
+            let (jobs, todo) = std::sync::mpsc::channel::<Job>();
+            let (tell, told) = std::sync::mpsc::channel();
+            let run = move || unsafe {
+                use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let mut m = MSG::default();
+                // (So that it has a message queue before anyone posts to it.)
+                let _ = PeekMessageW(&mut m, None, WM_USER, WM_USER, PM_NOREMOVE);
+                let ok = compositor().is_ok();
+                let _ = tell.send(ok.then(|| windows::Win32::System::Threading::GetCurrentThreadId()));
+                while ok && GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                    if m.hwnd.is_invalid() && m.message == WM_APP {
+                        while let Ok(job) = todo.try_recv() {
+                            job();
+                        }
+                    } else {
+                        DispatchMessageW(&m);
+                    }
+                }
+            };
+            std::thread::Builder::new().name("glass".into()).stack_size(256 * 1024).spawn(run).ok()?;
+            told.recv().ok().flatten().map(|id| PaneThread { id, jobs })
+        })
+        .as_ref()
+}
+
+/// Have the panes' thread do something, and wait for it (not forever).
+fn on_pane_thread<T: 'static>(job: impl FnOnce() -> T + 'static) -> Option<T> {
+    let th = pane_thread()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    let job = Hand((job, tell));
+    let job: Job = Box::new(move || {
+        let (job, tell) = job.take();
+        let _ = tell.send(Hand(job()));
+    });
+    th.jobs.send(job).ok()?;
+    // Safe: only wakes the thread up.
+    unsafe { PostThreadMessageW(th.id, WM_APP, WPARAM(0), LPARAM(0)).ok()? };
+    told.recv_timeout(std::time::Duration::from_millis(500)).ok().map(|h| h.take())
+}
+
+/// (Its window's user data: there's a shape to show.)
+unsafe fn follow(over: HWND, pane: HWND) {
+    unsafe {
+        let on = GetWindowLongPtrW(pane, GWLP_USERDATA) != 0 && IsWindowVisible(over).as_bool() && !IsIconic(over).as_bool();
+        let mut r = RECT::default();
+        let _ = GetWindowRect(over, &mut r);
+        if !on {
+            if IsWindowVisible(pane).as_bool() {
+                let _ = ShowWindow(pane, SW_HIDE);
+            }
+            return;
+        }
+        let mut at = RECT::default();
+        let _ = GetWindowRect(pane, &mut at);
+        if at != r || !IsWindowVisible(pane).as_bool() || GetWindow(over, GW_HWNDNEXT).ok() != Some(pane) {
+            let _ = SetWindowPos(pane, Some(over), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+        }
+    }
+}
+
+unsafe extern "system" fn over_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, pane: usize) -> LRESULT {
+    unsafe {
+        let r = windows::Win32::UI::Shell::DefSubclassProc(h, m, w, l);
+        if m == WM_WINDOWPOSCHANGED {
+            follow(h, HWND(pane as *mut _));
+        }
+        r
+    }
+}
+
+const PANE_ID: usize = 0x4e4b;
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        // Safe: our own window, and our own subclass of the other.
+        unsafe {
+            let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(self.over, Some(over_proc), PANE_ID);
+        }
+        let h = self.hwnd;
+        on_pane_thread(move || unsafe {
+            PANES.with(|p| p.borrow_mut().remove(&(h.0 as isize)));
+            let _ = DestroyWindow(h);
+        });
+    }
+}
+
+impl Pane {
+    /// Can there be one? (Not in tests, whose pictures have a made-up
+    /// background, and not before Windows 11.)
+    pub fn possible() -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        live_glass() && !PLAIN.load(Relaxed) && !MADE_UP.load(Relaxed) && pane_thread().is_some()
+    }
+
+    pub fn new(over: HWND) -> Option<Pane> {
+        register();
+        let hwnd = on_pane_thread(|| Self::make().inspect_err(|e| note(&format!("no pane: {e}"))).ok())??;
+        let p = Pane { hwnd, over, key: [i32::MIN; 9] };
+        // Safe: the pane is taken off again before it goes.
+        let ok = unsafe { windows::Win32::UI::Shell::SetWindowSubclass(over, Some(over_proc), PANE_ID, hwnd.0 as usize) };
+        ok.as_bool().then_some(p)
+    }
+
+    /// (On the panes' thread.)
+    fn make() -> Result<HWND> {
+        let c = compositor()?;
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS, w!(""), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinst.into()), None)?;
+            crate::shell::keep_in_peek(hwnd);
+            let on = BOOL(1);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
+            let made = (|| {
+                let target = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)?;
+                let glass = c.CreateSpriteVisual()?;
+                glass.SetBrush(&behind_brush(&c)?)?;
+                target.SetRoot(&glass)?;
+                Ok((target, glass))
+            })();
+            match made {
+                Ok((target, glass)) => {
+                    PANES.with(|p| p.borrow_mut().insert(hwnd.0 as isize, Held { c, _target: target, glass }));
+                    Ok(hwnd)
+                }
+                Err(e) => {
+                    let _ = DestroyWindow(hwnd);
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    pub fn is_over(&self, h: HWND) -> bool {
+        self.over == h
+    }
+
+    /// The shape to show (in its window's units, `scale` pixels each), down
+    /// to `base`; None: nothing. `key` tells one shape from another.
+    pub fn show(&mut self, shape: Option<(&ID2D1PathGeometry, f32, f32)>, key: [i32; 9]) {
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, shape.is_some() as isize);
+        }
+        if let Some((geo, scale, base)) = shape {
+            if key != self.key {
+                let (h, geo) = (self.hwnd.0 as isize, geo.clone());
+                let done = on_pane_thread(move || {
+                    PANES.with(|p| {
+                        let p = p.borrow();
+                        let Some(p) = p.get(&h) else { return };
+                        if let Err(e) = p.cut(&geo, scale, base) {
+                            note(&format!("the pane's shape: {e}"));
+                        }
+                    })
+                });
+                if done.is_some() {
+                    self.key = key;
+                }
+            }
+        }
+        unsafe { follow(self.over, self.hwnd) }
+    }
+}
+
+impl Held {
+    fn cut(&self, geo: &ID2D1PathGeometry, scale: f32, base: f32) -> Result<()> {
+        let source: windows::Graphics::IGeometrySource2D = Outline(geo.cast()?).into();
+        let clip = self.c.CreateGeometricClipWithGeometry(&self.c.CreatePathGeometryWithPath(&CompositionPath::Create(&source)?)?)?;
+        clip.SetScale(Vector2 { X: scale, Y: scale })?;
+        self.glass.SetClip(&clip)?;
+        self.glass.SetSize(Vector2 { X: 16384.0, Y: (base * scale).clamp(0.0, 16384.0) })?;
+        // Sent off now, which takes a turn of this thread's messages, so
+        // that it's on its way before the picture on top is. (Not waited for
+        // until it shows: that takes a frame, and the picture would come
+        // one later.)
+        let sent = self.c.RequestCommitAsync()?;
+        let mut m = MSG::default();
+        for _ in 0..4 {
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, WM_APP - 1, PM_REMOVE).as_bool() || PeekMessageW(&mut m, None, WM_APP + 1, u32::MAX, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            if sent.Status()?.0 != 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        Ok(())
     }
 }
 

@@ -747,7 +747,10 @@ impl Agents {
         match link {
             Link::Missing => {
                 ui.fill_rr(r, 13.0, col::BTN);
-                ui.text(&format!("{name}: not installed"), r.inset_xy(10.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Center);
+                // (Its name alone where there's no room for more.)
+                let long = format!("{name}: not installed");
+                let text = if ui.measure(&long, 11.0, Weight::Regular) > r.w - 20.0 { name } else { &long };
+                ui.text(text, r.inset_xy(10.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Center);
                 ui.hit_tip(r, id, "Install it, then connect it here");
             }
             _ => ui.toggle(r, name, link == Link::On, id, ACCENT),

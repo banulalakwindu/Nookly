@@ -506,6 +506,35 @@ impl Module for Meetings {
             }
         }
     }
+    /// Its island's card.
+    fn full_size(&self, id: &str) -> Option<(f32, f32)> {
+        (id == "meeting").then(|| (380.0, if self.next.as_ref().is_some_and(|e| e.link.is_some()) { 124.0 } else { 76.0 }))
+    }
+    fn draw_full(&mut self, _id: &str, ui: &mut Ui, r: Rect) {
+        let mut r = r.inset(16.0);
+        let Some(e) = self.next.clone() else {
+            return ui.text("No meeting soon", r, 13.0, col::DIM, Weight::Semi, Align::Center);
+        };
+        let mut row = r.cut_top(44.0, 0.0);
+        let ic = row.cut_left(40.0, 12.0).centered(40.0, 40.0);
+        ui.circle(ic.cx(), ic.cy(), 20.0, C_MEET.with_a(0.18));
+        ui.icon("\u{E8F2}", ic, 17.0, C_MEET);
+        row.w -= crate::fullviews::CORNER.get();
+        let mut row = row.centered(row.w, 38.0);
+        ui.text(&e.title, row.cut_top(21.0, 0.0), 14.0, col::TEXT, Weight::Semi, Align::Left);
+        let at = |t: f64| {
+            let (_, _, _, m) = crate::time::local_time(t);
+            crate::time::clock_full(m / 60, m % 60)
+        };
+        let when = if e.start <= unix_now() { "Now".to_string() } else { format!("In {}", mins_text(e.start - unix_now())) };
+        ui.text(&format!("{when}  \u{00B7}  {} \u{2013} {}", at(e.start), at(e.end)), row, 12.0, col::DIM, Weight::Regular, Align::Left);
+        if e.link.is_some() {
+            ui.button_accent(r.cut_bottom(30.0, 0.0), "Join", A_JOIN, C_MEET);
+        }
+    }
+    fn full_action(&mut self, _id: &str, hit: u32, ctx: &mut Ctx) {
+        self.action(hit, (0.0, 0.0), ctx);
+    }
     fn live(&self) -> Option<u8> {
         self.next.as_ref().map(|e| if e.start <= unix_now() { 60 } else { 52 })
     }

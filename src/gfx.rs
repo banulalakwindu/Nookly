@@ -142,6 +142,8 @@ pub mod col {
     pub const DIM: Color = hex(0x9A9AA0);
     pub const FAINT: Color = hex(0x5A5A60);
     pub const BTN: Color = hex(0xFFFFFF).with_a(0.09);
+    /// White on something coloured: the same in every theme.
+    pub const ON_COLOR: Color = hex(0xFCFCFC);
     pub const BTN_HOVER: Color = hex(0xFFFFFF).with_a(0.17);
     pub const ACCENT: Color = hex(0xFF9F0A);
     pub const GREEN: Color = hex(0x30D158);
@@ -359,6 +361,10 @@ pub struct Gfx {
     /// What's on the screen (the pixels last presented), where, and when.
     shown: Vec<u8>,
     shown_at: Option<(isize, i32, i32, std::time::Instant)>,
+    /// Liquid Glass: the live glass under the window, and its shape in this
+    /// frame (with how far down it goes, and what tells it from another).
+    pane: Option<crate::comp::Pane>,
+    pane_shape: Option<(ID2D1PathGeometry, f32, [i32; 9])>,
 }
 
 /// A piece of text, laid out.
@@ -443,7 +449,7 @@ fn shared_factory() -> Result<ID2D1Factory> {
     FACTORY.with(|f| {
         let mut f = f.borrow_mut();
         if f.is_none() {
-            *f = Some(unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? });
+            *f = Some(unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? });
         }
         f.clone().ok_or_else(|| E_FAIL.into())
     })
@@ -511,6 +517,8 @@ impl Gfx {
                 soft,
                 shown: Vec::new(),
                 shown_at: None,
+                pane: None,
+                pane_shape: None,
             };
             g.resize(pw, ph)?;
             Ok(g)
@@ -664,6 +672,7 @@ impl Gfx {
                 }
                 return;
             }
+            self.sync_pane(hwnd);
             // Only what changed is sent to the screen: Windows puts that part
             // together again and nothing else. The same picture: nothing is
             // sent at all. (All of it when the window is elsewhere than it
@@ -808,6 +817,8 @@ impl Gfx {
             with(t.over)
         } else if is(hex(0x2A2A2E)) {
             with(t.tip)
+        } else if is(col::ON_COLOR) {
+            c
         } else if t.tint < 1.0 {
             Color { r: c.r * t.tint, g: c.g * t.tint, b: c.b * t.tint, a: c.a }
         } else {
@@ -1348,6 +1359,40 @@ impl Gfx {
             self.rt
                 .CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(bgra.as_ptr() as _), w * 4, &props)
                 .ok()
+        }
+    }
+
+    /// Liquid Glass: what's behind the window shows in this shape (no
+    /// further down than `base`), live, in this frame. `like`: the numbers
+    /// it was made of. False: it can't here, and a picture has to do.
+    pub fn live_glass(&mut self, geo: &ID2D1PathGeometry, base: f32, like: [f32; 7]) -> bool {
+        if !crate::comp::Pane::possible() {
+            return false;
+        }
+        let n = |v: f32| (v * 16.0).round() as i32;
+        let l = like.map(n);
+        self.pane_shape = Some((geo.clone(), base, [l[0], l[1], l[2], l[3], l[4], l[5], l[6], n(self.scale), n(base.min(1e6))]));
+        true
+    }
+
+    /// Put the glass under the window as this frame has it, or take it away.
+    fn sync_pane(&mut self, hwnd: HWND) {
+        let shape = self.pane_shape.take();
+        if shape.is_none() && self.pane.is_none() {
+            return;
+        }
+        if self.pane.as_ref().is_some_and(|p| !p.is_over(hwnd)) || (shape.is_none() && !self.theme.glass) {
+            self.pane = None;
+        }
+        if shape.is_some() && self.pane.is_none() {
+            self.pane = crate::comp::Pane::new(hwnd);
+        }
+        let scale = self.scale;
+        if let Some(p) = &mut self.pane {
+            match &shape {
+                Some((g, base, key)) => p.show(Some((g, scale, *base)), *key),
+                None => p.show(None, [0; 9]),
+            }
         }
     }
 

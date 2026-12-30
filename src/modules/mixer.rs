@@ -13,6 +13,7 @@ use crate::ui::Ui;
 
 const A_SLIDE: u32 = 100; // + row (0 = master)
 const A_MUTE: u32 = 200; // + row
+const A_SETTINGS: u32 = 300;
 const C_MIX: Color = Color { r: 0.55, g: 0.85, b: 0.75, a: 1.0 };
 const ROW_H: f32 = 30.0;
 
@@ -123,7 +124,8 @@ impl Module for Mixer {
     }
     fn size(&self) -> (f32, f32) {
         // As tall as the rows (up to 7, then it scrolls).
-        (500.0, (self.rows.len().clamp(1, 7) as f32 * ROW_H - 4.0).max(ROW_H))
+        // (Or as what it says when there's nothing to set.)
+        (500.0, if self.rows.is_empty() { 96.0 } else { (self.rows.len().min(7) as f32 * ROW_H - 4.0).max(ROW_H) })
     }
     fn fit_height(&self) -> bool {
         true
@@ -149,7 +151,7 @@ impl Module for Mixer {
         }
         self.seen_at = now;
         if self.rows.is_empty() {
-            ui.text("No sound device found", r, 12.0, col::DIM, Weight::Regular, Align::Center);
+            ui.empty(r, glyph::MUTE, "No sound device found", "", Some(("Sound settings", A_SETTINGS)));
             return;
         }
         let total = self.rows.len() as f32 * ROW_H;
@@ -181,6 +183,7 @@ impl Module for Mixer {
         match id {
             i if (A_SLIDE..A_SLIDE + 64).contains(&i) => self.set((i - A_SLIDE) as usize, rel.0),
             i if (A_MUTE..A_MUTE + 64).contains(&i) => self.toggle_mute((i - A_MUTE) as usize),
+            A_SETTINGS => crate::app::open_later("ms-settings:sound"),
             _ => {}
         }
     }
@@ -215,6 +218,7 @@ impl Module for Mixer {
         match id {
             i if (A_SLIDE..A_SLIDE + 64).contains(&i) => "Click or drag to set the volume",
             i if (A_MUTE..A_MUTE + 64).contains(&i) => "Mute or unmute",
+            A_SETTINGS => "Open Windows' sound settings",
             _ => "",
         }
     }

@@ -1,15 +1,14 @@
-//! The Liquid Glass theme's backdrop: what is behind the notch, captured
-//! small and blurred. The notch itself is left out of captures while that
-//! theme is on (`SetWindowDisplayAffinity`), so it can see through itself;
-//! the same flag keeps it out of screenshots and screen sharing then.
+//! The Liquid Glass theme: what is behind a window, for where Windows can't
+//! blur it live (comp.rs does that, on Windows 11), and how bright it is
+//! there. A window is never excluded from capture for it, not even for one
+//! grab: screen recorders refuse to start then. So what the window itself
+//! covers isn't known, and is filled in from what's around it.
 //!
-//! Cheap by design: one GDI capture, scaled down 4x by the GPU-less
-//! HALFTONE stretch, then a three-pass box blur on the small image; at most
-//! ten times a second while the notch animates, about once a second at rest.
+//! Cheap by design: one small GDI capture, scaled down 4x, then a three-pass
+//! box blur on the small image.
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 /// Captured pixels: (width, height, premultiplied BGRA, average luminance).
 pub type Backdrop = (u32, u32, Vec<u8>, f32);
@@ -17,25 +16,98 @@ pub type Backdrop = (u32, u32, Vec<u8>, f32);
 /// Shrink factor of the capture (and so of the blur's cost).
 const DOWN: i32 = 4;
 
-/// Keep the notch out of screen captures (Liquid Glass on) or not.
-/// Grab what's behind the notch with the notch itself left out, only for
-/// that moment: screen recorders refuse to start while any window stays
-/// excluded from capture, so it never does for longer than one grab.
-pub fn capture_behind(hwnd: HWND, r: RECT) -> Option<Backdrop> {
-    exclude_from_capture(hwnd, true);
-    // Let the desktop compose once without the notch.
-    unsafe {
-        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-    }
-    let b = capture(r);
-    exclude_from_capture(hwnd, false);
-    b
+/// What's around the parts looked at (pixels).
+const AROUND: i32 = 48;
+
+fn grown(r: RECT, by: i32) -> RECT {
+    let all = desktop();
+    RECT { left: (r.left - by).max(all.left.min(r.left)), top: (r.top - by).max(all.top.min(r.top)), right: (r.right + by).min(all.right.max(r.right)), bottom: (r.bottom + by).min(all.bottom.max(r.bottom)) }
 }
 
-pub fn exclude_from_capture(hwnd: HWND, on: bool) {
+/// All the screens.
+fn desktop() -> RECT {
+    use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
     }
+}
+
+/// Grab what's behind `r`, as far as it can be told with windows of ours
+/// over the `covers`: there it's made of what's around them. None: they
+/// cover all there is to see.
+pub fn capture_behind(r: RECT, covers: &[RECT]) -> Option<Backdrop> {
+    let from = grown(r, AROUND);
+    let (w, h, mut px) = grab(from)?;
+    let all = desktop();
+    let (kx, ky) = ((from.right - from.left) as f32 / w as f32, (from.bottom - from.top) as f32 / h as f32);
+    let known: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (from.left + ((i % w) as f32 * kx) as i32, from.top + ((i / w) as f32 * ky) as i32);
+            // (A cell is a few pixels: those half covered don't count.)
+            let on = |c: &RECT, m: i32| x > c.left - m - DOWN && x < c.right + m && y > c.top - m - DOWN && y < c.bottom + m;
+            on(&all, -1) && !covers.iter().any(|c| on(c, 4))
+        })
+        .collect();
+    if !fill_in(&mut px, &known, w as usize, h as usize) {
+        return None;
+    }
+    let (w, h, px, _, _) = part(&(w, h, px, 0.0), from, r)?;
+    Some(finish(w, h, px))
+}
+
+/// Give the pixels that aren't known the colours of the ones around them.
+/// False: none is known.
+fn fill_in(px: &mut [u8], known: &[bool], w: usize, h: usize) -> bool {
+    if known.iter().all(|k| *k) {
+        return true;
+    }
+    if !known.iter().any(|k| *k) {
+        return false;
+    }
+    if w <= 1 && h <= 1 {
+        return true;
+    }
+    // Half the size, from what's known; that filled in; and back.
+    let (sw, sh) = (w.div_ceil(2), h.div_ceil(2));
+    let (mut small, mut has) = (vec![0u8; sw * sh * 4], vec![false; sw * sh]);
+    for y in 0..sh {
+        for x in 0..sw {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (u, v) = (x * 2 + a, y * 2 + b);
+                if u < w && v < h && known[v * w + u] {
+                    for c in 0..4 {
+                        sum[c] += px[(v * w + u) * 4 + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                has[y * sw + x] = true;
+                for c in 0..4 {
+                    small[(y * sw + x) * 4 + c] = (sum[c] / n) as u8;
+                }
+            }
+        }
+    }
+    fill_in(&mut small, &has, sw, sh);
+    for y in 0..h {
+        for x in 0..w {
+            if !known[y * w + x] {
+                // (Between the four nearest: no blocks.)
+                let (fx, fy) = ((x as f32 / 2.0 - 0.25).max(0.0), (y as f32 / 2.0 - 0.25).max(0.0));
+                let (x0, y0) = (fx as usize, fy as usize);
+                let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+                let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                for c in 0..4 {
+                    let at = |x: usize, y: usize| small[(y * sw + x) * 4 + c] as f32;
+                    px[(y * w + x) * 4 + c] = ((at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx) * (1.0 - ty) + (at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx) * ty) as u8;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// A fingerprint of a few small screen rectangles (pixels), coarse enough
@@ -87,31 +159,44 @@ pub fn probe(rects: &[RECT]) -> Option<u64> {
     Some(hash)
 }
 
-/// How bright it is behind the window (0..1), and how different neighbours
-/// are there (0 plain, over 9 or so text or a busy picture).
-pub fn look_behind(hwnd: HWND, r: RECT) -> Option<(f32, f32)> {
-    exclude_from_capture(hwnd, true);
-    unsafe {
-        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-    }
-    let b = grab(r);
-    exclude_from_capture(hwnd, false);
-    let (w, _, px) = b?;
-    let lum: Vec<f32> = px.chunks_exact(4).map(|p| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32).collect();
-    let (mut sum, mut n) = (0.0, 0);
-    for row in lum.chunks(w as usize) {
-        for p in row.windows(2) {
-            sum += (p[1] - p[0]).abs();
-            n += 1;
+/// How bright it is around `r` (0..1), which is as good as behind it, and
+/// how different neighbours are there (0 plain, over 9 or so text or a busy
+/// picture). `covers`: windows of ours there, which don't count.
+pub fn look_around(r: RECT, covers: &[RECT]) -> Option<(f32, f32)> {
+    const GAP: i32 = 6;
+    const WIDE: i32 = 28;
+    let all = desktop();
+    let (l, t, rt, b) = (r.left - GAP, r.top - GAP, r.right + GAP, r.bottom + GAP);
+    let sides = [
+        RECT { left: l, top: t - WIDE, right: rt, bottom: t },
+        RECT { left: l, top: b, right: rt, bottom: b + WIDE },
+        RECT { left: l - WIDE, top: r.top, right: l, bottom: r.bottom },
+        RECT { left: rt, top: r.top, right: rt + WIDE, bottom: r.bottom },
+    ];
+    let (mut lum, mut n, mut rough, mut pairs) = (0.0, 0, 0.0, 0);
+    for s in sides {
+        let s = RECT { left: s.left.max(all.left), top: s.top.max(all.top), right: s.right.min(all.right), bottom: s.bottom.min(all.bottom) };
+        let Some((w, h, px)) = grab(s) else { continue };
+        let (kx, ky) = ((s.right - s.left) as f32 / w as f32, (s.bottom - s.top) as f32 / h as f32);
+        for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
+            let mut last = None;
+            for (x, p) in row.chunks_exact(4).enumerate() {
+                let (sx, sy) = (s.left + (x as f32 * kx) as i32, s.top + (y as f32 * ky) as i32);
+                if covers.iter().any(|c| sx > c.left - DOWN - 2 && sx < c.right + 2 && sy > c.top - DOWN - 2 && sy < c.bottom + 2) {
+                    last = None;
+                    continue;
+                }
+                let v = 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32;
+                lum += v;
+                n += 1;
+                if let Some(was) = last.replace(v) {
+                    rough += f32::abs(v - was);
+                    pairs += 1;
+                }
+            }
         }
     }
-    Some((lum.iter().sum::<f32>() / lum.len().max(1) as f32 / 255.0, sum / n.max(1) as f32))
-}
-
-/// Capture the screen rectangle `r` (pixels), scaled down and blurred.
-pub fn capture(r: RECT) -> Option<Backdrop> {
-    let (w, h, px) = grab(r)?;
-    Some(finish(w, h, px))
+    (n > 0).then(|| (lum / n as f32 / 255.0, rough / pairs.max(1) as f32))
 }
 
 fn grab(r: RECT) -> Option<(u32, u32, Vec<u8>)> {
@@ -295,6 +380,24 @@ mod tests {
         assert_eq!((w, h, at.left, at.top, at.right, at.bottom), (3, 2, 0, 4, 12, 12));
         assert_eq!(out.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(), [12, 13, 14, 22, 23, 24]);
         assert!(part(&(10, 5, vec![0; 200], 0.0), from, RECT { left: 90, top: 5, right: 99, bottom: 12 }).is_none());
+    }
+
+    #[test]
+    fn fills_in_from_around() {
+        // Dark on the left, bright on the right, and a window over the middle.
+        let (w, h) = (40usize, 12usize);
+        let mut px: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 20 { [20, 20, 20, 255] } else { [220, 220, 220, 255] }).collect();
+        let known: Vec<bool> = (0..w * h).map(|i| !(8..32).contains(&(i % w)) || i / w > 9).collect();
+        for (p, k) in px.chunks_exact_mut(4).zip(&known) {
+            if !k {
+                p.copy_from_slice(&[255, 0, 255, 255]);
+            }
+        }
+        assert!(super::fill_in(&mut px, &known, w, h));
+        let at = |x: usize, y: usize| px[(y * w + x) * 4 + 1];
+        assert!(at(9, 5) < 90 && at(30, 5) > 150, "{} {}", at(9, 5), at(30, 5));
+        assert!((0..w * h).all(|i| px[i * 4].abs_diff(px[i * 4 + 1]) < 3), "nothing of the window's own colour");
+        assert!(!super::fill_in(&mut px, &vec![false; w * h], w, h));
     }
 
     #[test]

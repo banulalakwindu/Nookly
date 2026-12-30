@@ -193,6 +193,29 @@ impl Module for Downloads {
             _ => {}
         }
     }
+    /// Its island's card.
+    fn full_size(&self, id: &str) -> Option<(f32, f32)> {
+        (id == "downloads").then_some((380.0, 124.0))
+    }
+    fn draw_full(&mut self, _id: &str, ui: &mut Ui, r: Rect) {
+        let mut r = r.inset(16.0);
+        if self.shown.is_none() {
+            return ui.empty(r, "\u{E896}", "No new download", "", None);
+        }
+        let mut row = r.cut_top(44.0, 0.0);
+        let ic = row.cut_left(40.0, 12.0).centered(40.0, 40.0);
+        ui.circle(ic.cx(), ic.cy(), 20.0, C_DL.with_a(0.18));
+        ui.icon("\u{E896}", ic, 17.0, C_DL);
+        let mut row = row.centered(row.w, 38.0);
+        ui.text(&self.name(), row.cut_top(21.0, 0.0), 14.0, col::TEXT, Weight::Semi, Align::Left);
+        ui.text("Downloaded", row, 12.0, col::DIM, Weight::Regular, Align::Left);
+        let cols = r.cut_bottom(30.0, 0.0).columns(2, 8.0);
+        ui.button_accent(cols[0], "Open", A_OPEN, C_DL);
+        ui.button(cols[1], "Show in folder", A_FOLDER);
+    }
+    fn full_action(&mut self, _id: &str, hit: u32, ctx: &mut Ctx) {
+        self.action(hit, (0.0, 0.0), ctx);
+    }
     fn live(&self) -> Option<u8> {
         self.shown.as_ref().map(|_| 30)
     }

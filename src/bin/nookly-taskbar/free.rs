@@ -860,8 +860,7 @@ impl Bar {
             return;
         }
         self.probe = p;
-        let Some(hwnd) = self.free.stage.as_ref().map(|s| s.hwnd) else { return };
-        let Some((_, _, _, lum)) = glass::capture_behind(hwnd, strip) else { return };
+        let Some((lum, _)) = glass::look_around(strip, &[strip]) else { return };
         let light = if lum > 0.62 { true } else if lum < 0.5 { false } else { self.glass_light };
         if light != self.glass_light {
             self.glass_light = light;

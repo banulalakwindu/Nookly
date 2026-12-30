@@ -89,6 +89,10 @@ enum What {
     Clock,
     Item(ShownItem),
     More(usize),
+    /// A short alert: a symbol, a bar or a word, and the value.
+    Pill(Widget),
+    /// What's in use: the microphone, the camera.
+    Dots(Vec<Color>),
     Panel,
     Toast,
     Line,
@@ -101,6 +105,58 @@ struct Isle {
     what: What,
     /// No background.
     plain: bool,
+    /// How far below the row it hangs (0: it's in it).
+    off: f32,
+}
+
+/// What an island opens: its own view alone, without the other panels.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Card {
+    key: u32,
+    pub(super) id: String,
+    pub(super) src: FullSrc,
+    pub(super) module: usize,
+}
+
+/// A card's margins, and the row with its name.
+const CARD_PAD: f32 = 16.0;
+const CARD_HEAD: f32 = 24.0;
+/// The alerts short enough to be a pill in the row.
+const PILLS: [&str; 10] = ["volume", "brightness", "power", "net", "caps", "lang", "bt", "copy", "notes", "privacy"];
+
+/// A short alert as a pill: its word (`label`), its value, and what's left
+/// of that on a side edge (`short`). None: it has more to say than that.
+pub(super) fn pill(t: &Toast) -> Option<Widget> {
+    if !PILLS.contains(&t.key) || !t.actions.is_empty() {
+        return None;
+    }
+    let (label, value, short) = match t.key {
+        "volume" if t.sub == "Muted" => ("", "Muted", "Off"),
+        "volume" | "brightness" if !t.right.is_empty() => ("", t.right.as_str(), t.right.as_str()),
+        "brightness" => ("Brightness", "Can't be changed", "\u{2013}"),
+        "power" => (t.title.as_str(), t.right.as_str(), t.right.as_str()),
+        "caps" => (t.title.as_str(), t.sub.as_str(), t.sub.as_str()),
+        "lang" => (t.title.as_str(), t.right.as_str(), t.right.as_str()),
+        "bt" => (t.title.as_str(), t.sub.as_str(), if t.sub == "Connected" { "On" } else { "Off" }),
+        _ => ("", t.title.as_str(), ""),
+    };
+    let mut w = Widget::new("alert", "Alert", t.icon, t.color, value).label(label).short(short);
+    // (A bar for a level you set; the battery's is its percentage.)
+    if let Some(p) = t.progress.filter(|_| matches!(t.key, "volume" | "brightness")) {
+        w = w.ring(p);
+    }
+    Some(w)
+}
+
+/// The panel nearest to what an item shows (by its title; empty: none).
+pub(super) fn near_panel(id: &str) -> &'static str {
+    match id {
+        "cpu" | "ram" | "net" | "system" | "uptime" | "disk" => "System Monitor",
+        "wifi" | "bluetooth" | "mic" => "Toggles",
+        "battery" => "Health",
+        "meeting" => "Calendar",
+        _ => crate::barcfg::panel_for(id).unwrap_or(""),
+    }
 }
 
 /// What the notch keeps for these styles.
@@ -123,8 +179,16 @@ pub struct Free {
     springs: Vec<(u32, [f32; 3], [f32; 3])>,
     /// Islands: what runs, in your order, with its id.
     items: Vec<(String, ShownItem)>,
-    /// The island the panel grew out of, and its middle along the edge.
-    open: Option<(u32, f32)>,
+    /// The card that's open (None with the notch open: all the panels).
+    pub(super) card: Option<Card>,
+    /// The middle of the island it hangs from.
+    mid: f32,
+    /// How long the clock's island was when it was last closed.
+    clock_w: f32,
+    /// The side of the clock each island is on (true: right, or below).
+    sides: Vec<(String, bool)>,
+    /// How wide what each live activity shows is (by its module).
+    live_w: Vec<(usize, f32)>,
     /// Resting on "+N": all of them.
     all: bool,
     /// Just out of "+N": nothing opens before this.
@@ -182,13 +246,31 @@ pub fn seats(lens: &[f32], main: usize, c: f32, gap: f32, span: f32, pad: f32) -
     out
 }
 
-/// Around the clock (`None`), the first on its right, the next on its left,
-/// and so on outward: so none changes sides when another comes or goes
-/// behind it. "+N" (`more`) is at the right end.
-pub fn around(n: usize, more: bool) -> Vec<Option<usize>> {
-    let left = (0..n).filter(|k| k % 2 == 1).rev().map(Some);
-    let right = (0..n).filter(|k| k % 2 == 0).map(Some);
-    left.chain([None]).chain(right).chain(more.then_some(Some(usize::MAX))).collect()
+/// Which side of the clock each one goes (true: right), so that both are as
+/// long as their lengths allow. One that's there already (`was`) stays on its
+/// side, unless that leaves the row lopsided; a new one goes on the shorter.
+pub fn balance(lens: &[f32], was: &[Option<bool>]) -> Vec<bool> {
+    let sum = |s: &[bool]| lens.iter().zip(s).map(|(l, r)| if *r { *l } else { -*l }).sum::<f32>();
+    let known = |k: usize| was.get(k).copied().flatten();
+    let mut d: f32 = (0..lens.len()).filter_map(|k| known(k).map(|r| if r { lens[k] } else { -lens[k] })).sum();
+    let keep: Vec<bool> = (0..lens.len())
+        .map(|k| {
+            known(k).unwrap_or_else(|| {
+                let right = d <= 0.0;
+                d += if right { lens[k] } else { -lens[k] };
+                right
+            })
+        })
+        .collect();
+    let bear = if was.iter().any(Option::is_some) { 48.0 } else { 4.0 };
+    if lens.len() < 2 || lens.len() > 10 || sum(&keep).abs() <= bear {
+        return keep;
+    }
+    // (Of the evenest, the one that moves the fewest.)
+    let moved = |s: &[bool]| s.iter().zip(&keep).filter(|(a, b)| a != b).count() as f32;
+    let cost = |s: &[bool]| sum(s).abs() + 6.0 * moved(s);
+    let best = (0..1u32 << lens.len()).map(|m| (0..lens.len()).map(|k| m >> k & 1 == 1).collect::<Vec<bool>>()).min_by(|a, b| cost(a).total_cmp(&cost(b)));
+    best.filter(|b| sum(b).abs() + bear < sum(&keep).abs() || bear < 10.0).unwrap_or(keep)
 }
 
 impl App {
@@ -214,9 +296,11 @@ impl App {
             return (CANVAS_W, CANVAS_H);
         }
         let deep = self.edge_gap();
+        // (Islands: the cards hang below the row.)
+        let below = shape(&self.settings).between + SHADE;
         let (w, h) = match (self.settings.style, self.edge().vertical()) {
-            (NotchStyle::Islands, false) => (1160.0, CANVAS_H + deep),
-            (NotchStyle::Islands, true) => (CANVAS_W, 760.0),
+            (NotchStyle::Islands, false) => (1160.0, CANVAS_H + deep + 34.0 + below),
+            (NotchStyle::Islands, true) => (CANVAS_W + deep + 46.0 + below, 760.0),
             (_, false) => (CANVAS_W, CANVAS_H + deep),
             (_, true) => (CANVAS_W, CANVAS_H + 2.0 * SHADE),
         };
@@ -322,15 +406,34 @@ impl App {
             return 62.0;
         }
         match it {
-            ShownItem::Live(_) => 94.0,
+            ShownItem::Live(m) => self.free.live_w.iter().find(|l| l.0 == *m).map_or(84.0, |l| (l.1 + 27.0).ceil().clamp(56.0, 150.0)),
             ShownItem::W(w, _) => (24.0 + 23.0 + self.gfx.measure(&w.value, 13.0, Weight::Semi)).ceil().clamp(48.0, 150.0),
         }
     }
 
+    fn pill_len(&mut self, w: &Widget) -> f32 {
+        if self.edge().vertical() {
+            return if w.short.is_empty() { 40.0 } else { 62.0 };
+        }
+        let value = self.gfx.measure(&w.value, 13.0, Weight::Semi);
+        let word = match w.ring {
+            Some(_) => 60.0,
+            None if w.label.is_empty() => 0.0,
+            None => self.gfx.measure(&w.label, 13.0, Weight::Regular).min(130.0) + 7.0,
+        };
+        // (As wide for 5% as for 100%: it doesn't twitch as you turn it.)
+        let value = if w.ring.is_some() { value.max(self.gfx.measure("100%", 13.0, Weight::Semi)) } else { value };
+        (24.0 + 24.0 + word + value).ceil().clamp(48.0, 280.0)
+    }
+
     /// A shape `along` x `depth` around `c` on the edge, off it by the gap.
     pub(super) fn free_rect(&self, c: f32, along: f32, depth: f32) -> Rect {
+        self.free_rect_off(c, along, depth, 0.0)
+    }
+
+    fn free_rect_off(&self, c: f32, along: f32, depth: f32, off: f32) -> Rect {
         let (cw, ch) = self.canvas;
-        let g = self.edge_gap();
+        let g = self.edge_gap() + off;
         match self.edge() {
             Edge::Top => Rect::new(c - along / 2.0, g, along, depth),
             Edge::Bottom => Rect::new(c - along / 2.0, ch - g - depth, along, depth),
@@ -341,85 +444,303 @@ impl App {
 
     /// Where everything goes now; and the size of the main one.
     fn free_layout(&mut self) -> (Vec<Isle>, (f32, f32, f32)) {
+        if self.has_isles() {
+            // (While it's open too: the islands stay, and stay true.)
+            if self.mode() != Mode::Collapsed {
+                self.refresh_shown();
+            }
+            self.check_card();
+        }
         let target = self.target();
         let (along, depth, _) = target;
         let mode = self.mode();
-        // (Islands: an alert is an island of its own, beside the clock.)
-        let closed = mode == Mode::Collapsed || mode == Mode::Toast && self.has_isles();
+        let closed = mode == Mode::Collapsed;
         let bare = self.settings.style == NotchStyle::Bare;
         let vertical = self.edge().vertical();
         let span = if vertical { self.canvas.1 } else { self.canvas.0 };
-        if closed {
-            self.free.open = None;
-        }
-        if mode == Mode::Collapsed && self.look() == NotchStyle::Pill {
+        if closed && self.look() == NotchStyle::Pill {
             // Stepping aside: a thin line.
             let r = self.free_rect(self.anchor, along, 5.0);
-            return (vec![Isle { key: if bare { LINE } else { CLOCK }, rect: r, what: What::Line, plain: bare }], target);
+            return (vec![Isle { key: if bare { LINE } else { CLOCK }, rect: r, what: What::Line, plain: bare, off: 0.0 }], target);
         }
-        let main = match mode {
-            Mode::Expanded => What::Panel,
-            Mode::Toast => What::Toast,
-            Mode::Collapsed if self.has_isles() => What::Clock,
-            Mode::Collapsed => What::Closed,
-        };
+        let seat = |along: f32, c: f32| c.clamp(along / 2.0 + SHADE, (span - along / 2.0 - SHADE).max(along / 2.0 + SHADE));
         if !self.has_isles() {
-            let c = self.anchor.clamp(along / 2.0 + SHADE, (span - along / 2.0 - SHADE).max(along / 2.0 + SHADE));
+            let what = match mode {
+                Mode::Expanded => What::Panel,
+                Mode::Toast => What::Toast,
+                Mode::Collapsed => What::Closed,
+            };
             // (Bare opens into a shape of its own.)
             let key = if bare && !closed { PANEL } else { CLOCK };
-            return (vec![Isle { key, rect: self.free_rect(c, along, depth), what: main, plain: bare && closed }], target);
+            return (vec![Isle { key, rect: self.free_rect(seat(along, self.anchor), along, depth), what, plain: bare && closed, off: 0.0 }], target);
         }
-        // The islands: which, and how long each is.
-        let most = if self.free.all { usize::MAX } else { shape(&self.settings).most };
-        let small = self.free.items.last().filter(|i| i.0.is_empty()).cloned();
-        let alert = match small {
-            _ if mode == Mode::Toast => Some((TOAST, What::Toast, along, depth)),
-            Some(a) if closed => Some((ALERT, What::Item(a.1.clone()), self.isle_len(&a.1), if vertical { 46.0 } else { 34.0 })),
-            _ => None,
-        };
-        let items: Vec<(String, ShownItem)> = self.free.items.iter().filter(|i| !i.0.is_empty()).cloned().collect();
         let depth0 = if vertical { 46.0 } else { 34.0 };
-        let clock = self.clock_len();
-        // (An alert takes the last one's place when there are as many as you
-        // let it have; never the clock's.)
-        let usual = items.len().min(most);
-        let mut n = usual.min(if alert.is_some() { most - 1 } else { most });
-        let more = items.len() > usual;
-        let mut lens: Vec<f32> = items.iter().take(n).map(|i| self.isle_len(&i.1)).collect();
-        let gap = shape(&self.settings).between;
-        let extra = alert.as_ref().map_or(0.0, |a| a.2).max(160.0);
-        while n > usize::from(alert.is_none()) && closed && lens.iter().sum::<f32>() + clock + gap * (n + 2) as f32 + extra > span - 2.0 * SHADE {
-            n -= 1;
-            lens.pop();
-        }
-        let hidden = items.len() - n;
-        let mut row: Vec<(u32, What, f32, f32)> = Vec::new();
-        for s in around(n, hidden > 0 && (more || alert.is_none())) {
-            row.push(match s {
-                None => (CLOCK, What::Clock, clock, depth0),
-                Some(usize::MAX) => (MORE_ISLE, What::More(hidden), if vertical { 34.0 } else { 40.0 }, depth0),
-                Some(k) => (key_of(&items[k].0), What::Item(items[k].1.clone()), lens[k], depth0),
-            });
-        }
-        row.extend(alert);
-        let mut at = row.iter().position(|r| r.0 == CLOCK).unwrap_or(0);
-        let mut c = self.anchor;
-        if !closed {
-            let (key, oc) = self.free.open.unwrap_or((CLOCK, self.anchor));
-            if let Some(k) = row.iter().position(|r| r.0 == key) {
-                at = k;
+        let mut isles = self.isles_row(span, depth0);
+        // A card, all the panels or an alert with more to say: below the
+        // row, under what it belongs to. The row stays as it is.
+        let hangs = match mode {
+            Mode::Expanded => Some((PANEL, What::Panel, self.free.card.as_ref().map_or(CLOCK, |c| c.key))),
+            Mode::Toast => Some((TOAST, What::Toast, CLOCK)),
+            Mode::Collapsed => None,
+        };
+        if let Some((key, what, under)) = hangs {
+            // (Its island is under "+N" now: it stays where it was.)
+            if let Some(i) = isles.iter().find(|i| i.key == under) {
+                self.free.mid = if vertical { i.rect.cy() } else { i.rect.cx() };
             }
-            c = oc;
-            (row[at].1, row[at].2, row[at].3) = (main, along, depth);
+            let off = depth0 + shape(&self.settings).between;
+            isles.push(Isle { key, rect: self.free_rect_off(seat(along, self.free.mid), along, depth, off), what, plain: false, off });
         }
-        let lens: Vec<f32> = row.iter().map(|r| r.2).collect();
-        let seats = seats(&lens, at, c, gap, span, SHADE);
-        let isles = row
-            .into_iter()
-            .zip(seats)
-            .filter_map(|((key, what, len, deep), c)| Some(Isle { key, rect: self.free_rect(c?, len, deep), what, plain: false }))
-            .collect();
         (isles, target)
+    }
+
+    /// The clock, exactly at its place, and the islands on both sides of it.
+    fn isles_row(&mut self, span: f32, depth: f32) -> Vec<Isle> {
+        let vertical = self.edge().vertical();
+        let gap = shape(&self.settings).between;
+        let most = if self.free.all { usize::MAX } else { shape(&self.settings).most };
+        let items: Vec<(String, ShownItem)> = self.free.items.iter().filter(|i| !i.0.is_empty()).cloned().collect();
+        let alert = self.free.items.iter().find(|i| i.0.is_empty()).and_then(|i| if let ShownItem::W(w, _) = &i.1 { Some(w.clone()) } else { None });
+        let alert = alert.map(|w| (ALERT, String::new(), self.pill_len(&w), What::Pill(w)));
+        let dots = self.indicators();
+        let dots = (!dots.is_empty()).then(|| (DOTS, ".".to_string(), dots.len() as f32 * 13.0 + 15.0, What::Dots(dots)));
+        // (The mascot goes when something opens: the clock keeps the room it
+        // had, or the row would move under the mouse.)
+        let mut clock = self.clock_len();
+        if self.mode() == Mode::Collapsed {
+            self.free.clock_w = clock;
+        } else if !vertical && self.free.clock_w > 0.0 {
+            clock = self.free.clock_w;
+        }
+        let mut lens: Vec<f32> = items.iter().take(most).map(|i| self.isle_len(&i.1)).collect();
+        // As many as there's room for (beside a full screen width, that's
+        // all of them), the rest behind "+N".
+        let usual = shape(&self.settings).most;
+        let list = loop {
+            let hidden = items.len() - lens.len();
+            let mut v: Vec<(u32, String, f32, What)> = lens.iter().zip(&items).map(|(l, i)| (key_of(&i.0), i.0.clone(), *l, What::Item(i.1.clone()))).collect();
+            if hidden > 0 {
+                // (Among those that always stay: it doesn't change sides as
+                // it opens and closes.)
+                v.insert(usual.min(v.len()), (MORE_ISLE, "+".into(), if vertical { 34.0 } else { 40.0 }, What::More(hidden)));
+            }
+            v.extend(dots.clone());
+            let long = v.iter().map(|i| i.2 + gap).sum::<f32>() + clock + alert.as_ref().map_or(0.0, |a| a.2 + gap);
+            if long <= span - 2.0 * SHADE || lens.pop().is_none() {
+                break v;
+            }
+        };
+        let was = |id: &str, a: &App| a.free.sides.iter().find(|s| s.0 == id).map(|s| s.1);
+        let known: Vec<Option<bool>> = list.iter().map(|i| was(&i.1, self)).collect();
+        let long: Vec<f32> = list.iter().map(|i| i.2 + gap).collect();
+        let mut sides = balance(&long, &known);
+        let mut list = list;
+        // An alert goes outside, on the shorter side: nothing else moves.
+        if let Some(a) = alert {
+            let d: f32 = long.iter().zip(&sides).map(|(l, r)| if *r { *l } else { -*l }).sum();
+            sides.push(was("", self).unwrap_or(d <= 0.0));
+            list.push(a);
+        }
+        self.free.sides = list.iter().zip(&sides).map(|(i, s)| (i.1.clone(), *s)).collect();
+        let mut row: Vec<(u32, f32, What)> = Vec::with_capacity(list.len() + 1);
+        for (i, _) in list.iter().zip(&sides).filter(|x| !*x.1).rev() {
+            row.push((i.0, i.2, i.3.clone()));
+        }
+        let at = row.len();
+        row.push((CLOCK, clock, What::Clock));
+        for (i, _) in list.iter().zip(&sides).filter(|x| *x.1) {
+            row.push((i.0, i.2, i.3.clone()));
+        }
+        let lens: Vec<f32> = row.iter().map(|r| r.1).collect();
+        let seats = seats(&lens, at, self.anchor, gap, span, SHADE);
+        row.into_iter().zip(seats).filter_map(|((key, len, what), c)| Some(Isle { key, rect: self.free_rect(c?, len, depth), what, plain: false, off: 0.0 })).collect()
+    }
+
+    // ------------------------------------------------------------ the cards
+
+    /// The open card, while that's what the notch shows.
+    pub(super) fn card(&self) -> Option<&Card> {
+        self.free.card.as_ref().filter(|_| self.mode() == Mode::Expanded && self.has_isles() && self.onboarding.is_none() && !self.drag_files)
+    }
+
+    /// Closed, or its island is gone (switched off, or it ended while the
+    /// mouse is elsewhere): no card.
+    fn check_card(&mut self) {
+        let Some(c) = &self.free.card else { return };
+        if self.mode() != Mode::Expanded {
+            self.free.card = None;
+            return;
+        }
+        let there = self.free.items.iter().any(|i| i.0 == c.id);
+        let off = !self.settings.layout.contains(&c.id) && !there;
+        if off || !there && !self.hover && self.keyboard.is_none() {
+            self.free.card = None;
+            self.expanded = false;
+            if self.keyboard.is_some() {
+                self.release_keyboard();
+            }
+        }
+    }
+
+    /// Where an item's own view comes from: the feature itself, its panel,
+    /// or a view made for the widget (the taskbar's bubbles show the same).
+    fn view_for(&self, id: &str, it: &ShownItem) -> Option<(FullSrc, usize)> {
+        let own = self.modules.iter().position(|m| m.full_size(id).is_some());
+        let panel = |m: usize| (m < self.modules.len() && self.modules[m].has_tab() && self.modules[m].title() != "Widgets").then_some((FullSrc::Panel, m));
+        match it {
+            ShownItem::Live(m) => own.map(|m| (FullSrc::Module, m)).or(panel(*m)),
+            ShownItem::W(_, m) => match crate::barcfg::panel_for(id) {
+                Some(t) => self.modules.iter().position(|m| m.title() == t).map(|m| (FullSrc::Panel, m)),
+                None => own.map(|m| (FullSrc::Module, m)).or(crate::fullviews::size(id).map(|_| (FullSrc::BuiltIn, 0))).or(panel(*m)),
+            },
+        }
+    }
+
+    /// The panel its button opens in the full notch, if that's on.
+    fn card_panel(&self, c: &Card) -> Option<usize> {
+        let title = if c.src == FullSrc::Panel { self.modules[c.module].title() } else { near_panel(&c.id) };
+        self.tab_list().into_iter().find(|&i| self.modules[i].title() == title)
+    }
+
+    /// How big the open card is (upright).
+    pub(super) fn card_size(&self) -> Option<(f32, f32)> {
+        let c = self.card()?;
+        Some(match c.src {
+            FullSrc::Panel => {
+                let (w, h) = self.modules[c.module].size();
+                // (The widest ones have a little more room in the notch.)
+                let w = if w >= crate::modules::PANEL.0 { w.max(580.0) } else { w };
+                ((w + 2.0 * CARD_PAD).min(CANVAS_W - 40.0), h.clamp(40.0, TALL_PANEL) + 10.0 + CARD_HEAD + 8.0 + 14.0)
+            }
+            FullSrc::Module => self.modules[c.module].full_size(&c.id).unwrap_or((360.0, 180.0)),
+            FullSrc::BuiltIn => crate::fullviews::size(&c.id).unwrap_or((360.0, 180.0)),
+        })
+    }
+
+    fn draw_card(&mut self, r: Rect, t: f64) {
+        let Some(c) = self.card().cloned() else { return };
+        let to = self.card_panel(&c);
+        let mouse = self.mouse;
+        let base = self.gfx.alpha;
+        self.gfx.alpha = base * self.switch_alpha(t);
+        let button = Rect::new(r.r() - 12.0 - CARD_HEAD, r.y + 10.0, CARD_HEAD, CARD_HEAD);
+        match c.src {
+            FullSrc::Panel => {
+                let m = &self.modules[c.module];
+                let (icon, tint, name) = (m.icon(), m.accent(), panel_name(m.title()));
+                let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: c.module, mouse, t };
+                let mut head = Rect::new(r.x + CARD_PAD, button.y, button.x - r.x - CARD_PAD - 8.0, CARD_HEAD);
+                ui.icon(icon, head.cut_left(18.0, 8.0), 14.0, tint);
+                ui.text(name, head, 13.0, col::TEXT, Weight::Semi, Align::Left);
+                let top = 10.0 + CARD_HEAD + 8.0;
+                self.modules[c.module].draw(&mut ui, Rect::new(r.x + CARD_PAD, r.y + top, r.w - 2.0 * CARD_PAD, r.h - top - 14.0));
+            }
+            src => {
+                let values = if src == FullSrc::BuiltIn {
+                    self.face_info.refresh(crate::time::unix_now());
+                    self.notch_items().1.into_iter().map(|x| x.0).collect()
+                } else {
+                    Vec::new()
+                };
+                // (Room for the button, at the end of its first row.)
+                crate::fullviews::CORNER.set(if to.is_some() { CARD_HEAD + 4.0 } else { 0.0 });
+                let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: CARD_HIT, mouse, t };
+                if src == FullSrc::Module {
+                    self.modules[c.module].draw_full(&c.id, &mut ui, r);
+                } else {
+                    crate::fullviews::draw(&mut ui, r, &c.id, &self.face_info, &values, &self.settings);
+                }
+                crate::fullviews::CORNER.set(0.0);
+            }
+        }
+        if to.is_some() {
+            let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: APP_HIT, mouse, t };
+            ui.icon_btn(button, "\u{E740}", OPEN_FULL, 11.0, col::DIM, None, "Open in the full notch");
+        }
+        self.gfx.alpha = base;
+    }
+
+    /// A click in a card whose view isn't a panel.
+    pub(super) fn card_click(&mut self, hit: u32) {
+        let Some(c) = self.card().cloned() else { return };
+        if c.src == FullSrc::Module {
+            self.call(c.module, |m, ctx| m.full_action(&c.id, hit, ctx));
+            return;
+        }
+        match crate::fullviews::action(&c.id, hit, &mut self.settings) {
+            crate::fullviews::Act::Saved => {
+                self.settings.save();
+                self.face_info.settings(&self.settings);
+            }
+            crate::fullviews::Act::Panel(title) => {
+                if let Some(i) = self.tab_list().into_iter().find(|&i| self.modules[i].title() == title) {
+                    self.open_whole(Some(i));
+                }
+            }
+            crate::fullviews::Act::None => {}
+        }
+        self.face_info.stale();
+    }
+
+    /// From the card to the same thing in the full notch.
+    pub(super) fn card_to_panel(&mut self) {
+        if let Some(i) = self.card().cloned().and_then(|c| self.card_panel(&c)) {
+            self.open_whole(Some(i));
+            self.remember_tab();
+        }
+    }
+
+    /// The full notch, with all the panels: on this one, or the last.
+    fn open_whole(&mut self, tab: Option<usize>) {
+        let tabs = self.tab_list();
+        let to = tab.filter(|i| tabs.contains(i)).or_else(|| self.remembered_tab()).or_else(|| tabs.first().copied());
+        self.leave_view();
+        self.free.card = None;
+        if let Some(i) = to {
+            self.tab = i;
+        }
+        self.fresh_view();
+    }
+
+    /// What's open goes: nothing is typed there any more.
+    fn leave_view(&mut self) {
+        let m = self.free.card.as_ref().map_or(self.tab, |c| c.module);
+        if self.expanded && m < self.modules.len() {
+            self.modules[m].blur();
+        }
+    }
+
+    /// Something else is open now: it fades in (it doesn't slide).
+    fn fresh_view(&mut self) {
+        self.shown = (self.tab, false);
+        self.prev_shown = self.shown;
+        self.switch_t = self.t();
+        self.more_open = false;
+        self.request_frame();
+    }
+
+    /// This feature has an island that's switched on (its panel can be off),
+    /// or its card is open: it runs.
+    pub(super) fn isle_uses(&self, i: usize) -> bool {
+        if self.settings.style != NotchStyle::Islands {
+            return false;
+        }
+        if self.free.card.as_ref().is_some_and(|c| c.src != FullSrc::BuiltIn && c.module == i) {
+            return true;
+        }
+        let (l, m) = (&self.settings.layout, &self.modules[i]);
+        let title = m.title();
+        let id = m.live_id();
+        // (The prayer countdown is on for everyone until they switch the
+        // feature off: that has to be enough. The widget is a choice.)
+        !id.is_empty() && id != "prayer" && l.contains(id)
+            || title == "Weather" && l.contains("weather")
+            || l.picked.iter().any(|p| crate::barcfg::def(p).is_some_and(|d| !d.feature.is_empty() && d.feature == title))
+    }
+
+    /// It can be on the closed notch: its panel is on, or its island is.
+    pub(super) fn on_notch(&self, i: usize) -> bool {
+        self.enabled(i) || self.isle_uses(i)
     }
 
     /// Lay it out, and move it (unless the compositor does). Returns how far
@@ -443,21 +764,27 @@ impl App {
         let vertical = self.edge().vertical();
         let goal = |r: Rect| if vertical { [r.cy(), r.h, r.w] } else { [r.cx(), r.w, r.h] };
         let clock = self.free.isles.iter().find(|i| i.key == CLOCK).or(self.free.isles.first()).map_or(0.0, |i| goal(i.rect)[0]);
-        let goals: Vec<(u32, [f32; 3])> = self
+        // (What hangs below the row comes out of its island, and goes back.)
+        let hung = |i: &Isle| i.off > 0.0;
+        let goals: Vec<(u32, [f32; 3], bool)> = self
             .free
             .isles
             .iter()
-            .map(|i| (i.key, goal(i.rect)))
-            .chain(self.free.leaving.iter().map(|l| (l.0.key, [clock, 0.0, goal(l.0.rect)[2] * 0.6])))
+            .map(|i| (i.key, goal(i.rect), hung(i)))
+            .chain(self.free.leaving.iter().map(|l| {
+                let g = goal(l.0.rect);
+                (l.0.key, if hung(&l.0) { [g[0], g[1] * 0.4, 0.0] } else { [clock, 0.0, g[2] * 0.6] }, hung(&l.0))
+            }))
             .collect();
         let n = ((dt * 240.0).ceil() as usize).clamp(1, 32);
         let h = dt / n as f32;
         let mut far = 0.0f32;
         let first = self.free.springs.is_empty();
         let mut next = Vec::with_capacity(goals.len());
-        for (key, g) in goals {
+        let mid = self.free.mid;
+        for (key, g, hung) in goals {
             let was = self.free.springs.iter().find(|s| s.0 == key).copied();
-            let (_, mut x, mut v) = was.unwrap_or((key, if first { g } else { [clock, g[2], g[2]] }, [0.0; 3]));
+            let (_, mut x, mut v) = was.unwrap_or((key, if first { g } else if hung { [mid, 60.0, 6.0] } else { [clock, g[2], g[2]] }, [0.0; 3]));
             if still {
                 (x, v) = (g, [0.0; 3]);
             }
@@ -513,7 +840,8 @@ impl App {
             self.gfx.theme = if self.glass_light { crate::gfx::custom_theme(0xFFFFFF, 0x0B0B0D) } else { crate::gfx::custom_theme(0x000000, 0xFFFFFF) };
         }
         let isles = self.free.isles.clone();
-        let dots = if self.mode() != Mode::Expanded { self.indicators() } else { Vec::new() };
+        // (Islands: an island of their own.)
+        let dots = if self.mode() != Mode::Expanded && !self.has_isles() { self.indicators() } else { Vec::new() };
         let vertical = self.edge().vertical();
         let dots_r = (!dots.is_empty()).then(|| {
             let (b, n) = (self.free_bounds().unwrap_or(main), dots.len() as f32 * 12.0 + 2.0);
@@ -621,7 +949,7 @@ impl App {
         // (Behind the ones that stay.)
         for (i, _) in self.free.leaving.iter().filter(|l| !l.0.plain) {
             let was = goal(i.key, i.rect);
-            let melts = i.key != PANEL && i.key != LINE;
+            let melts = i.key != PANEL && i.key != LINE && i.off == 0.0;
             let from = match (melts, vertical) {
                 (true, false) => (0.0, was.h * 0.6),
                 (true, true) => (was.w * 0.6, 0.0),
@@ -638,12 +966,13 @@ impl App {
             let g = goal(i.key, i.rect);
             let deep = if vertical { g.w } else { g.h };
             let (from, at) = match i.key {
+                // (Out of its island.)
+                _ if i.off > 0.0 && vertical => ((6.0 * k, 60.0 * k), Some(self.free.mid * k)),
+                _ if i.off > 0.0 => ((60.0 * k, 6.0 * k), Some(self.free.mid * k)),
                 CLOCK if vertical => ((g.w, g.h * 0.6), None),
                 CLOCK => ((g.w * 0.6, g.h), None),
                 PANEL if vertical => ((40.0 * k, 100.0 * k), None),
                 PANEL => ((200.0 * k, 32.0 * k), None),
-                TOAST if vertical => ((clock.w, clock.w), Some(mid(&clock))),
-                TOAST => ((clock.h, clock.h), Some(mid(&clock))),
                 _ => ((deep, deep), Some(mid(&clock))),
             };
             goals.push(comp::Goal { plain: i.plain, from, at, ..g });
@@ -665,6 +994,7 @@ impl App {
         // the edge.
         let edge = self.edge();
         let (cw, ch) = (pw as f32, ph as f32);
+        let between = shape(&self.settings).between * k;
         let parts = self
             .free
             .isles
@@ -672,7 +1002,12 @@ impl App {
             .map(|i| {
                 let r = if matches!(i.what, What::Line) { self.free_rect(self.anchor, 200.0, 8.0) } else { i.rect };
                 let (x, y, r1, b) = ((r.x * k).round(), (r.y * k).round(), (r.r() * k).round(), (r.b() * k).round());
+                // (What hangs below the row: to the row.)
                 let r = match edge {
+                    Edge::Top if i.off > 0.0 => Rect::new(x, y - between, r1 - x, b - y + between),
+                    Edge::Bottom if i.off > 0.0 => Rect::new(x, y, r1 - x, b - y + between),
+                    Edge::Left if i.off > 0.0 => Rect::new(x - between, y, r1 - x + between, b - y),
+                    Edge::Right if i.off > 0.0 => Rect::new(x, y, r1 - x + between, b - y),
                     Edge::Top => Rect::new(x, 0.0, r1 - x, b),
                     Edge::Bottom => Rect::new(x, y, r1 - x, ch - y),
                     Edge::Left => Rect::new(0.0, y, r1, b - y),
@@ -734,7 +1069,7 @@ impl App {
     /// about there. (`t` < 0: it's melting away, empty.)
     fn draw_isle_plain(&mut self, i: &Isle, t: f64) {
         let Some((_, x, _)) = self.free.springs.iter().find(|s| s.0 == i.key).copied() else { return };
-        let r = self.free_rect(x[0], x[1], x[2]);
+        let r = self.free_rect_off(x[0], x[1], x[2], i.off);
         if r.w < 1.0 || r.h < 1.0 {
             return;
         }
@@ -776,6 +1111,7 @@ impl App {
         let r = i.rect;
         match &i.what {
             What::Panel if self.onboarding.is_some() => self.draw_onboarding(r, t),
+            What::Panel if self.card().is_some() => self.draw_card(r, t),
             What::Panel => self.draw_expanded(r, r, t),
             What::Toast => self.draw_toast(r, t),
             What::Closed | What::Clock => self.draw_collapsed(r, t),
@@ -788,8 +1124,44 @@ impl App {
                 let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: APP_HIT, mouse, t };
                 ui.text(&s, r, 12.5, col::DIM, Weight::Semi, Align::Center);
             }
+            What::Dots(v) => {
+                let vertical = self.edge().vertical();
+                for (n, c) in v.iter().enumerate() {
+                    let o = (n as f32 - (v.len() - 1) as f32 / 2.0) * 13.0;
+                    let (x, y) = if vertical { (r.cx(), r.cy() + o) } else { (r.cx() + o, r.cy()) };
+                    self.gfx.circle(x, y, 4.0, *c);
+                }
+            }
+            What::Pill(w) if self.edge().vertical() => {
+                let icon = if w.short.is_empty() { r } else { Rect::new(r.x, r.y + 9.0, r.w, 20.0) };
+                self.gfx.icon(w.icon, icon, 14.0, w.color);
+                self.gfx.text(&w.short, Rect::new(r.x + 2.0, r.b() - 27.0, r.w - 4.0, 18.0), 12.0, col::TEXT, Weight::Semi, Align::Center);
+            }
+            What::Pill(w) => {
+                let mut c = r.inset_xy(12.0, 2.0);
+                self.gfx.icon(w.icon, c.cut_left(17.0, 7.0), 14.0, w.color);
+                if let Some(p) = w.ring {
+                    let bar = c.cut_left(52.0, 8.0).centered(52.0, 4.0);
+                    self.gfx.fill_rr(bar, 2.0, col::TEXT.with_a(0.18));
+                    if p > 0.0 {
+                        self.gfx.fill_rr(Rect::new(bar.x, bar.y, (bar.w * p.min(1.0)).max(4.0), bar.h), 2.0, w.color);
+                    }
+                    self.gfx.text(&w.value, c, 13.0, col::TEXT, Weight::Semi, Align::Right);
+                } else {
+                    if !w.label.is_empty() {
+                        let lw = self.gfx.measure(&w.label, 13.0, Weight::Regular).min(130.0) + 1.0;
+                        self.gfx.text(&w.label, c.cut_left(lw, 6.0), 13.0, col::DIM, Weight::Regular, Align::Left);
+                    }
+                    self.gfx.text(&w.value, c, 13.0, col::TEXT, Weight::Semi, Align::Left);
+                }
+            }
             What::Item(it) => {
                 let vertical = self.edge().vertical();
+                // (The one whose card is open.)
+                if self.card().is_some_and(|c| c.key == i.key) {
+                    let rad = shape(&self.settings).radius.min(r.w / 2.0).min(r.h / 2.0);
+                    self.gfx.fill_rr(r, rad, col::TEXT.with_a(0.10));
+                }
                 let n = self.hits.len();
                 let (left, right) = if vertical {
                     (Rect::new(r.cx() - 10.0, r.y + 9.0, 20.0, 20.0), Rect::new(r.x + 2.0, r.b() - 27.0, r.w - 4.0, 18.0))
@@ -802,6 +1174,31 @@ impl App {
                         let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: APP_HIT, mouse, t };
                         draw_widget_side(&mut ui, w, r.inset_xy(12.0, 2.0), false);
                     }
+                    ShownItem::Live(m) if !vertical => {
+                        let mouse = self.mouse;
+                        let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: *m, mouse, t };
+                        crate::modules::SIDE_W.set(57.0);
+                        self.modules[*m].draw_live_side(&mut ui, r.inset_xy(13.0, 2.0), false);
+                        let w = crate::modules::SIDE_W.get();
+                        match self.free.live_w.iter_mut().find(|l| l.0 == *m) {
+                            Some(l) if (l.1 - w).abs() < 1.0 => {}
+                            Some(l) => {
+                                l.1 = w;
+                                self.request_frame();
+                            }
+                            None => {
+                                self.free.live_w.push((*m, w));
+                                self.request_frame();
+                            }
+                        }
+                    }
+                    ShownItem::Live(m) => {
+                        let mouse = self.mouse;
+                        let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: *m, mouse, t };
+                        crate::modules::STACKED.set(Some(right.cy()));
+                        self.modules[*m].draw_live_side(&mut ui, Rect::new(r.x + 2.0, left.y, r.w - 4.0, 20.0), false);
+                        crate::modules::STACKED.set(None);
+                    }
                     _ => self.draw_shown(&Shown::Wide(it.clone()), left, right, vertical, false, t),
                 }
                 // (Display only: a click anywhere opens it.)
@@ -813,15 +1210,18 @@ impl App {
     // ------------------------------------------------------------ the mouse
 
     fn isle_under(&self, x: f32, y: f32) -> Option<&Isle> {
-        // (From the shape to the edge too.)
-        let g = self.edge_gap();
-        let grown = |r: Rect| match self.edge() {
-            Edge::Top => Rect::new(r.x, r.y - g, r.w, r.h + g),
-            Edge::Bottom => Rect::new(r.x, r.y, r.w, r.h + g),
-            Edge::Left => Rect::new(r.x - g, r.y, r.w + g, r.h),
-            Edge::Right => Rect::new(r.x, r.y, r.w + g, r.h),
+        // (From the shape to the edge too, or to the row it hangs from.)
+        let (gap, between) = (self.edge_gap(), shape(&self.settings).between);
+        let grown = |r: Rect, off: f32| {
+            let g = if off > 0.0 { between } else { gap };
+            match self.edge() {
+                Edge::Top => Rect::new(r.x, r.y - g, r.w, r.h + g),
+                Edge::Bottom => Rect::new(r.x, r.y, r.w, r.h + g),
+                Edge::Left => Rect::new(r.x - g, r.y, r.w + g, r.h),
+                Edge::Right => Rect::new(r.x, r.y, r.w + g, r.h),
+            }
         };
-        self.free.isles.iter().find(|i| grown(i.rect).contains(x, y))
+        self.free.isles.iter().find(|i| grown(i.rect, i.off).contains(x, y))
     }
 
     /// The panel of the island under the mouse.
@@ -832,42 +1232,42 @@ impl App {
         }
     }
 
-    /// Nothing opens now: it's on "+N", or what came out of it just did.
+    /// Nothing opens now: it's on "+N" or an alert, or what came out of "+N"
+    /// just did.
     pub(super) fn isles_calm(&self) -> bool {
-        self.has_isles() && (self.t() < self.free.calm || self.isle_under(self.mouse.0, self.mouse.1).is_some_and(|i| i.key == MORE_ISLE))
+        self.has_isles() && (self.t() < self.free.calm || !self.isle_under(self.mouse.0, self.mouse.1).is_some_and(|i| matches!(i.what, What::Clock | What::Item(_) | What::Line)))
     }
 
-    /// The island under the mouse is the one that opens, on its own panel
-    /// (the clock: the last one).
+    /// What the island under the mouse opens: its own card, or (the clock)
+    /// the full notch.
     pub(super) fn pick_isle(&mut self) {
         if !self.has_isles() {
             return;
         }
-        let (x, y) = self.mouse;
-        let Some(i) = self.isle_under(x, y).filter(|i| i.key != MORE_ISLE).cloned() else { return };
-        let vertical = self.edge().vertical();
-        let (c, m) = if vertical { (i.rect.cy(), y) } else { (i.rect.cx(), x) };
-        let owner = self.isle_owner().filter(|&m| m < self.modules.len() && self.tab_list().contains(&m));
-        if let Some(m) = owner.or_else(|| self.remembered_tab().filter(|_| i.key == CLOCK)) {
-            if m != self.tab {
-                self.modules[self.tab].blur();
-                self.tab = m;
+        let Some(i) = self.isle_under(self.mouse.0, self.mouse.1).cloned() else { return };
+        match &i.what {
+            What::Clock | What::Line => self.open_whole(None),
+            What::Item(it) => {
+                let Some(id) = self.free.items.iter().find(|x| key_of(&x.0) == i.key).map(|x| x.0.clone()) else { return };
+                let Some((src, module)) = self.view_for(&id, it) else {
+                    // (Nothing of its own: the nearest panel.)
+                    let near = self.tab_list().into_iter().find(|&m| self.modules[m].title() == near_panel(&id));
+                    return self.open_whole(near);
+                };
+                self.leave_view();
+                self.free.card = Some(Card { key: i.key, id, src, module });
+                // (The panel's own tab, for when it's opened in full.)
+                if src == FullSrc::Panel && self.tab_list().contains(&module) {
+                    self.tab = module;
+                }
+                // It runs now, with its panel off too.
+                if src != FullSrc::BuiltIn {
+                    self.call(module, |m, c| m.tick(c));
+                }
+                self.fresh_view();
             }
+            _ => {}
         }
-        // The mouse stays on the panel, wherever that has to go.
-        let half = if vertical { 80.0 } else { 170.0 };
-        // From another island: the panel goes over there, with what's in it,
-        // and the island it leaves takes this one's shape.
-        if let Some(from) = self.free.isles.iter().find(|p| matches!(p.what, What::Panel)).map(|p| p.key).filter(|&k| self.expanded && k != i.key) {
-            for s in self.free.springs.iter_mut() {
-                s.0 = if s.0 == from { i.key } else if s.0 == i.key { from } else { s.0 };
-            }
-            let still = reduce_motion(&self.settings);
-            if let Some(Err(e)) = self.free.stage.as_mut().map(|s| s.swap(from, i.key, still)) {
-                dlog(format!("compositor: {e}"));
-            }
-        }
-        self.free.open = Some((i.key, c.clamp(m - half, m + half)));
     }
 
     /// The mouse moved: from an open island straight to the next one, and
@@ -877,7 +1277,7 @@ impl App {
             return;
         }
         let Some(i) = self.isle_under(self.mouse.0, self.mouse.1) else { return };
-        let (key, open) = (i.key, matches!(i.what, What::Panel | What::Toast));
+        let (key, opens) = (i.key, matches!(i.what, What::Item(_) | What::Clock));
         if key == MORE_ISLE {
             if !self.free.all {
                 self.free.all = true;
@@ -885,10 +1285,10 @@ impl App {
                 self.request_frame();
             }
         } else if self.expanded {
-            let busy = self.keyboard.is_some() || self.onboarding.is_some() || self.drag_files || self.press.is_some() || self.inner_drag.is_some();
-            if !open && !busy {
+            let busy = self.keyboard.is_some() || self.onboarding.is_some() || self.drag_files || self.press.is_some() || self.inner_drag.is_some() || self.t() < self.free.calm;
+            let open = self.free.card.as_ref().map_or(CLOCK, |c| c.key) == key;
+            if opens && !open && !busy {
                 self.pick_isle();
-                self.request_frame();
             }
         } else if self.can_hover_open() && self.look().hover_delay() <= 0.0 {
             self.open_from_hover();
@@ -909,10 +1309,8 @@ impl App {
         self.glass_dirty = false;
         self.free.looked = t;
         let r = self.main_rect();
-        let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
-        let r = RECT { left: (ox + r.x * k) as i32, top: (oy + r.y * k) as i32, right: (ox + r.r() * k) as i32, bottom: (oy + r.b() * k) as i32 };
-        let Some(hwnd) = self.free.stage.as_ref().map(|s| s.hwnd) else { return };
-        if let Some((lum, unrest)) = crate::glass::look_behind(hwnd, r) {
+        let covers: Vec<RECT> = self.free.isles.iter().map(|i| self.on_screen(i.rect)).collect();
+        if let Some((lum, unrest)) = crate::glass::look_around(self.on_screen(r), &covers) {
             dlog(format!("behind: {lum:.2} {unrest:.1}"));
             self.free.busy = unrest > 9.0;
             // (A little hysteresis: no flicker.)
@@ -984,6 +1382,9 @@ impl App {
                         Edge::Left => r.x,
                         Edge::Right => cw - r.r(),
                     };
+                    // (With islands the panel is below their row.)
+                    let row = if edge.vertical() { 46.0 } else { 34.0 };
+                    let g = if open && style == NotchStyle::Islands { g + row + 6.0 } else { g };
                     let b = self.free_bounds().unwrap_or_default();
                     if (off - g).abs() > 0.1 || b.x < 0.0 || b.y < 0.0 || b.r() > cw || b.b() > ch || r.w < 20.0 {
                         bad.push(format!("{style:?} {edge:?} {open}: {r:?} in {cw}x{ch}"));
@@ -998,58 +1399,107 @@ impl App {
         let tabs = self.tab_list();
         let w = |k: usize| Widget::new("x", "Test", glyph::BELL, col::GREEN, format!("{k}0%"));
         let items = (0..6).map(|k| (format!("w{k}"), ShownItem::W(w(k), tabs[k % tabs.len()]))).collect::<Vec<_>>();
+        self.settings.layout.picked.extend((0..6).map(|k| format!("w{k}")));
         self.sync_free();
         self.set_isles(items);
         self.free.held = true;
         self.settle_free(1.0);
-        let mut row = self.free.isles.clone();
-        row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
-        let apart = row.windows(2).all(|p| (p[1].rect.x - p[0].rect.r() - 6.0).abs() < 0.1);
+        let row_of = |a: &App| {
+            let mut row: Vec<Isle> = a.free.isles.iter().filter(|i| i.off == 0.0).cloned().collect();
+            row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+            row
+        };
+        // The clock is where the notch is, both sides as even as they can
+        // be, all as tall and as far apart as the others.
+        let neat = |a: &App| {
+            let row = row_of(a);
+            let clock = row.iter().find(|i| i.key == CLOCK).map_or(Rect::default(), |i| i.rect);
+            row.windows(2).all(|p| (p[1].rect.x - p[0].rect.r() - 6.0).abs() < 0.1) && (clock.cx() - a.anchor).abs() < 0.1 && row.iter().all(|i| i.rect.h == 34.0 && i.rect.y == row[0].rect.y)
+        };
+        let lopsided = |a: &App| {
+            let row = row_of(a);
+            (row[0].rect.x + row[row.len() - 1].rect.r() - 2.0 * a.anchor).abs()
+        };
+        let row = row_of(self);
         let gaps = row.windows(2).all(|p| self.isle_under(p[0].rect.r() + 3.0, 20.0).is_none());
-        let keys: Vec<u32> = row.iter().map(|i| i.key).collect();
-        let want: Vec<u32> = [key_of("w3"), key_of("w1"), CLOCK, key_of("w0"), key_of("w2"), MORE_ISLE].into();
-        say(keys == want && apart && gaps && matches!(row[5].what, What::More(2)), &format!("islands: four around the clock, the rest behind +N, and nothing takes the mouse between them {}", if keys == want && apart && gaps { String::new() } else { format!("{apart} {gaps} {:?} {row:?}", self.look()) }));
+        let four = row.iter().filter(|i| matches!(i.what, What::Item(_))).count() == 4 && row.iter().any(|i| matches!(i.what, What::More(2)));
+        say(four && neat(self) && gaps && lopsided(self) < 80.0, &format!("islands: four around the clock, the rest behind +N, the clock in the middle, and nothing takes the mouse between them ({:.0} px uneven)", lopsided(self)));
         let at = |a: &App, key: u32| a.free.isles.iter().find(|i| i.key == key).map_or((-1e4, -1e4), |i| (i.rect.cx(), i.rect.cy()));
         let go = |a: &mut App, key: u32| {
             a.mouse = at(a, key);
             a.hover = true;
             a.hover_isles();
-            a.step_free(1.0);
+            for _ in 0..120 {
+                a.step_free(1.0 / 60.0);
+            }
+        };
+        let places = |a: &App| row_of(a).iter().map(|i| (i.key, i.rect.x.round() as i32)).collect::<Vec<_>>();
+        let still = places(self);
+        let hangs = |a: &App, key: u32| {
+            let Some(p) = a.free.isles.iter().find(|i| i.key == PANEL) else { return false };
+            let under = a.free.isles.iter().find(|i| i.key == key).map_or(-1e4, |i| i.rect.cx());
+            (p.rect.cx() - under).abs() < 0.6 && (p.rect.y - 8.0 - 34.0 - 6.0).abs() < 0.6
         };
         go(self, key_of("w0"));
-        let first = self.expanded && self.tab == tabs[0] && self.free.open.is_some_and(|o| o.0 == key_of("w0")) && self.isle_under(self.mouse.0, self.mouse.1).is_some_and(|i| matches!(i.what, What::Panel));
+        let first = self.expanded && self.card().is_some_and(|c| c.id == "w0" && c.module == tabs[0]) && hangs(self, key_of("w0")) && places(self) == still;
+        let seen = (self.card().map(|c| (c.id.clone(), c.module)), at(self, PANEL), at(self, key_of("w0")), self.free.isles.iter().find(|i| i.key == PANEL).map(|i| i.rect), still.clone(), places(self));
         // (The mouse stays on: straight on to the next one.)
-        let near = self.free.isles.iter().find(|i| matches!(i.what, What::Item(_))).map(|i| i.key);
-        let next = near.is_some_and(|k| {
-            go(self, k);
-            self.expanded && self.free.open.is_some_and(|o| o.0 == k) && self.isle_under(self.mouse.0, self.mouse.1).is_some_and(|i| matches!(i.what, What::Panel))
-        });
-        say(first && next, "islands: hovering one opens its own panel, and straight on to the next island opens that one");
+        go(self, key_of("w1"));
+        let next = self.card().is_some_and(|c| c.id == "w1") && hangs(self, key_of("w1")) && places(self) == still;
+        // From the island down onto its card: it stays.
+        self.mouse.1 += 30.0;
+        self.hover_isles();
+        let down = self.card().is_some_and(|c| c.id == "w1") && self.isle_under(self.mouse.0, self.mouse.1).is_some_and(|i| i.key == PANEL);
+        say(first && next && down, &format!("islands: hovering one opens its own card below it ({first}), straight on to the next one opens that ({next}), it stays under the mouse ({down}), and the row stays as it is{}", if first { String::new() } else { format!(" {seen:?}") }));
+        self.render_free();
+        let button = self.hits.iter().find(|h| h.module == APP_HIT && h.id == OPEN_FULL).copied();
+        if let Some(h) = button {
+            self.on_down(h.rect.cx(), h.rect.cy());
+            self.on_up(h.rect.cx(), h.rect.cy());
+        }
+        let full = button.is_some() && self.expanded && self.card().is_none() && self.tab == tabs[1 % tabs.len()];
+        go(self, key_of("w2"));
+        let back = self.card().is_some();
+        go(self, CLOCK);
+        self.render_free();
+        say(full && back && self.expanded && self.card().is_none() && hangs(self, CLOCK) && self.hits.iter().any(|h| h.module == APP_HIT && h.id == GEAR), "islands: a card's button and the clock open the full notch, with all its panels");
         self.expanded = false;
         self.leave_isles();
         self.step_free(1.0);
         go(self, MORE_ISLE);
-        let all = !self.expanded && self.free.all && self.free.isles.iter().filter(|i| matches!(i.what, What::Item(_))).count() == 6;
+        let all = !self.expanded && self.free.all && self.free.isles.iter().filter(|i| matches!(i.what, What::Item(_))).count() == 6 && neat(self);
         self.leave_isles();
         self.step_free(1.0);
         let back = self.free.isles.iter().any(|i| i.key == MORE_ISLE);
         say(all && back, "islands: resting on +N shows all of them, leaving puts them back");
-        // An alert: an island of its own, in the last one's place; the clock
-        // stays. A small one too.
-        let count = |a: &App| a.free.isles.iter().filter(|i| matches!(i.what, What::Item(_)) && i.key != ALERT).count();
-        let card = Toast::new("demo", glyph::BELL, col::ACCENT, "Test", "An alert");
-        self.toast = Some((card, f64::MAX));
-        self.step_free(1.0);
-        let clock = self.free.isles.iter().any(|i| i.key == CLOCK && matches!(i.what, What::Clock) && i.rect.w == self.clock_len());
-        let big = self.free.isles.iter().find(|i| i.key == TOAST).is_some_and(|i| matches!(i.what, What::Toast) && i.rect.w == 380.0 && i.rect.r() < self.canvas.0);
-        let three = count(self) == 3;
-        self.toast = None;
-        self.free.items.push((String::new(), ShownItem::W(w(9), usize::MAX)));
-        self.step_free(1.0);
-        let small = self.free.isles.iter().any(|i| i.key == ALERT) && self.free.isles.iter().any(|i| matches!(i.what, What::Clock)) && count(self) == 3;
-        self.free.items.pop();
-        self.step_free(1.0);
-        say(clock && big && three && small && count(self) == 4, "islands: an alert is an island of its own, in the last one's place, and the clock stays");
+        // Alerts: a short one is a pill in the row, one with more to say a
+        // card under the clock. Neither moves anything.
+        let still = places(self);
+        let mut bad = Vec::new();
+        for t in sample_alerts() {
+            let short = pill(&t);
+            let key = t.key;
+            if let Some(w) = &short {
+                self.free.items.push((String::new(), ShownItem::W(w.clone(), usize::MAX)));
+            } else {
+                self.toast = Some((t, f64::MAX));
+            }
+            self.step_free(1.0);
+            let kept = places(self).iter().filter(|p| p.0 != ALERT).copied().collect::<Vec<_>>() == still;
+            let fine = match short {
+                Some(_) => self.free.isles.iter().any(|i| i.key == ALERT) && row_of(self).len() == still.len() + 1,
+                None => self.free.isles.iter().any(|i| i.key == TOAST && (i.rect.cx() - self.anchor).abs() < 0.1 && i.rect.y > 47.0),
+            };
+            if !kept || !fine || !neat(self) {
+                bad.push(key);
+            }
+            if short.is_some() {
+                self.free.items.pop();
+            }
+            self.toast = None;
+            self.step_free(1.0);
+        }
+        say(bad.is_empty(), &format!("islands: a short alert is a pill in the row, a longer one a card under the clock, and the row stays {bad:?}"));
         self.free.items.clear();
         self.free.leaving.clear();
         self.step_free(1.0);
@@ -1058,6 +1508,7 @@ impl App {
         self.free.leaving.clear();
         self.step_free(1.0);
         say(melted && self.free.leaving.is_empty(), "islands: ones that end melt back into the clock");
+        out += &self.view_checks();
 
         (self.settings, self.expanded, self.tab) = (saved.0, saved.1, saved.2);
         (self.mouse, self.hover, self.free.held) = ((-1e4, -1e4), false, false);
@@ -1065,6 +1516,155 @@ impl App {
         self.canvas = (CANVAS_W, CANVAS_H);
         (self.scale, self.anchor) = (saved.3, saved.4);
         self.place();
+        out
+    }
+}
+
+/// (Tests, pictures.) One of each alert there is.
+#[cfg(feature = "selftest")]
+pub(super) fn sample_alerts() -> Vec<Toast> {
+    let t = |k, i, c, a: &str, b: &str| Toast::new(k, i, c, a, b);
+    vec![
+        t("volume", glyph::VOLUME, col::TEXT, "Volume", "Output").right("60%").progress(0.6),
+        t("volume", glyph::MUTE, col::TEXT, "Volume", "Muted").right("60%").progress(0.0),
+        t("brightness", "\u{E706}", col::TEXT, "Brightness", "Screen").right("100%").progress(1.0),
+        t("brightness", "\u{E706}", col::DIM, "Brightness", "This screen doesn't let apps change it"),
+        t("power", glyph::CHARGING, col::GREEN, "Charging", "Charger connected").right("80%").progress(0.8),
+        t("power", glyph::BATTERY, col::RED, "Battery critical", "Plug in now").right("9%"),
+        t("net", glyph::WIFI, col::GREEN, "Connected", "You're back online"),
+        t("net", glyph::NO_NET, col::YELLOW, "No internet access", "Connected to a network without internet"),
+        t("caps", glyph::CAPS, col::ACCENT, "Caps Lock", "On"),
+        t("lang", glyph::KEYBOARD, col::BLUE, "English (United States)", "Keyboard language").right("EN"),
+        t("bt", glyph::HEADPHONE, col::BLUE, "Headphones", "Connected"),
+        t("bt", glyph::BLUETOOTH, col::DIM, "A very long name of a speaker", "Disconnected"),
+        t("copy", glyph::PASTE, col::BLUE, "Copied", "Some words that were copied"),
+        t("privacy", glyph::MIC, hex(0xFF9F0A), "Microphone in use", "Recorder"),
+        t("notif", glyph::BELL, col::ACCENT, "Sam", "Are we still on for lunch at one?"),
+        t("timer", "\u{E121}", col::GREEN, "Time's up!", "5 minute timer finished").action("Restart", 1).action("Dismiss", 2),
+        t("agent", "\u{E99A}", col::YELLOW, "Agent needs you", "Run the tests?").action("Allow", 1).action("Deny", 2).action("Open", 3),
+        t("battery_care", glyph::CHARGING, col::GREEN, "Unplug at 80%", "Your battery lasts longer when it isn't kept full").right("80%"),
+    ]
+}
+
+#[cfg(feature = "selftest")]
+impl App {
+    /// (Tests, pictures.) Everything that can be an island, with its id.
+    pub(super) fn every_isle(&mut self) -> Vec<(String, ShownItem)> {
+        let (live, widgets) = self.notch_items_of(&|_, _| true);
+        let mut v: Vec<(String, ShownItem)> = live.iter().map(|l| (l.0.to_string(), ShownItem::Live(l.1))).collect();
+        v.extend(widgets.into_iter().map(|(w, m)| (w.id.to_string(), ShownItem::W(w, m))));
+        v
+    }
+
+    /// (Tests, pictures.) These islands and no others.
+    pub(super) fn hold_isles(&mut self, items: Vec<(String, ShownItem)>) {
+        self.expanded = false;
+        self.sync_free();
+        self.free.held = true;
+        self.free.items = items;
+        self.free.sides.clear();
+        self.free.leaving.clear();
+        self.free.springs.clear();
+    }
+
+    /// (Tests, pictures.) Open this island's card, as by hovering it.
+    pub(super) fn show_card(&mut self, id: &str, it: &ShownItem) {
+        self.expanded = false;
+        self.free.held = true;
+        self.free.items = vec![(id.to_string(), it.clone())];
+        self.step_free(1.0);
+        self.mouse = self.free.isles.iter().find(|i| i.key == key_of(id)).map_or((-1e4, -1e4), |i| (i.rect.cx(), i.rect.cy()));
+        self.hover = true;
+        self.open_from_hover();
+        self.switch_t = self.t() - 5.0;
+        for _ in 0..90 {
+            self.step_free(1.0 / 60.0);
+        }
+        self.render_free();
+    }
+
+    /// How much there is to see in what hangs below the row (pixels).
+    fn drawn_in_card(&self) -> usize {
+        let Some(r) = self.free.isles.iter().find(|i| i.key == PANEL).map(|i| i.rect) else { return 0 };
+        let px = self.gfx.pixels_in(r.x as i32 + 12, r.y as i32 + 40, r.w as i32 - 24, r.h as i32 - 50);
+        px.chunks_exact(4).filter(|p| p[0].max(p[1]).max(p[2]) > 70).count()
+    }
+
+    /// Nothing on the closed notch opens an empty view, or a panel that's
+    /// off: every item, with its panel on and off, and what has no data.
+    fn view_checks(&mut self) -> String {
+        let mut out = String::new();
+        let mut say = |ok: bool, what: &str| out += &format!("{:<4} {what}\n", if ok { "OK" } else { "FAIL" });
+        let hidden = self.settings.hidden_panels.clone();
+        let layout = self.settings.layout.clone();
+        let titles: Vec<String> = self.modules.iter().filter(|m| m.has_tab() && m.title() != "Widgets").map(|m| m.title().to_string()).collect();
+        self.settings.theme = "default".into();
+        let all = self.every_isle();
+        let (mut bad, mut n) = (Vec::new(), 0);
+        for off in [false, true] {
+            self.settings.hidden_panels = if off { titles.clone() } else { Vec::new() };
+            for (id, it) in &all {
+                self.settings.layout.picked = vec![id.clone()];
+                self.show_card(id, it);
+                n += 1;
+                let card = self.card().cloned();
+                let button = self.hits.iter().any(|h| h.module == APP_HIT && h.id == OPEN_FULL);
+                let (own, seen) = (card.as_ref().is_some_and(|c| c.id == *id), self.drawn_in_card());
+                let runs = card.as_ref().is_some_and(|c| c.src == FullSrc::BuiltIn || self.runs(c.module));
+                if !own || seen < 150 || !runs || off && button {
+                    bad.push(format!("{id} (panel off {off}): own {own}, {seen} px, runs {runs}, button {button}"));
+                }
+            }
+        }
+        say(bad.is_empty() && n > 30, &format!("islands: every one opens a card of its own with something in it, its panel on or off ({n}) {bad:?}"));
+        // It works while its island is on, and rests when that's off too.
+        self.expanded = false;
+        self.free.card = None;
+        self.settings.extra.insert("taskbar_on".into(), "0".into());
+        let mut bad = Vec::new();
+        for (id, title) in [("timer", "Timer"), ("water", "Water Reminder"), ("cpu", "System Monitor"), ("weather", "Weather"), ("agents", "AI Agents")] {
+            let Some(i) = self.modules.iter().position(|m| m.title() == title) else { continue };
+            self.settings.layout.picked = vec![id.to_string()];
+            let with = self.runs(i);
+            self.settings.layout.picked.clear();
+            if !with || self.runs(i) {
+                bad.push(id);
+            }
+        }
+        say(bad.is_empty(), &format!("islands: with its panel off a feature runs for its island only {bad:?}"));
+        // The styles without cards: a click opens the nearest panel that's
+        // on; and with none on, the notch says so.
+        self.free.held = false;
+        let mut bad = Vec::new();
+        for style in NotchStyle::ALL {
+            self.settings.style = style;
+            self.expanded = false;
+            for off in ["", "Weather", "System Monitor", "Timer"] {
+                self.settings.hidden_panels = vec![off.to_string()];
+                let tabs = self.tab_list();
+                for (id, it) in &all {
+                    self.notch_shown = Some(Shown::Wide(it.clone()));
+                    if self.shown_panel().is_some_and(|i| !tabs.contains(&i)) {
+                        bad.push(format!("{style:?} {id} without {off}"));
+                    }
+                }
+            }
+            self.settings.hidden_panels = titles.clone();
+            self.expanded = true;
+            self.sync_free();
+            self.hits.clear();
+            let r = Rect::new(20.0, 20.0, 500.0, 240.0);
+            self.gfx.begin(1.0);
+            let t = self.t();
+            self.draw_expanded(r, r, t);
+            self.gfx.end();
+            if self.hits.iter().any(|h| h.module != APP_HIT || h.id != GEAR) || self.hits.len() != 1 {
+                bad.push(format!("{style:?} with no panels: {} hits", self.hits.len()));
+            }
+        }
+        say(bad.is_empty(), &format!("no style opens a panel that's off {bad:?}"));
+        (self.settings.hidden_panels, self.settings.layout) = (hidden, layout);
+        self.expanded = false;
         out
     }
 }
@@ -1077,15 +1677,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn islands_sit_around_the_clock() {
-        assert_eq!(around(0, false), [None]);
-        assert_eq!(around(1, false), [None, Some(0)]);
-        assert_eq!(around(4, true), [Some(3), Some(1), None, Some(0), Some(2), Some(usize::MAX)]);
-        // One more behind them: none of the others changes sides.
-        for n in 0..6 {
-            let (a, b) = (around(n, false), around(n + 1, false));
-            assert_eq!(a, b.into_iter().filter(|k| *k != Some(n)).collect::<Vec<_>>());
-        }
+    fn both_sides_as_even_as_they_can_be() {
+        assert_eq!(balance(&[], &[]), Vec::<bool>::new());
+        // One after the other, the first on the right.
+        assert_eq!(balance(&[60.0, 60.0, 60.0, 60.0], &[None; 4]), [true, false, true, false]);
+        // A long one on one side, the short ones on the other.
+        let v = balance(&[60.0, 60.0, 60.0, 180.0], &[None; 4]);
+        assert!(v[0] == v[1] && v[1] == v[2] && v[2] != v[3], "{v:?}");
+        // One more: none of the others changes sides, and it goes on the
+        // shorter one.
+        assert_eq!(balance(&[90.0, 60.0, 70.0], &[Some(true), Some(false), None]), [true, false, false]);
+        // A value that gets a little longer moves nothing.
+        assert_eq!(balance(&[90.0, 60.0], &[Some(true), Some(false)]), [true, false]);
+        // One ends, and both that stay are on one side: it's put right.
+        let v = balance(&[90.0, 80.0], &[Some(true), Some(true)]);
+        assert!(v[0] != v[1]);
+    }
+
+    #[test]
+    fn short_alerts_are_pills() {
+        let t = |k: &'static str, a: &str, b: &str| Toast::new(k, "", col::TEXT, a, b);
+        let of = |t: &Toast| pill(t).map(|w| (w.label, w.value));
+        assert_eq!(of(&t("volume", "Volume", "Output").right("60%")), Some((String::new(), "60%".into())));
+        assert_eq!(of(&t("volume", "Volume", "Muted").right("60%")), Some((String::new(), "Muted".into())));
+        assert_eq!(of(&t("caps", "Caps Lock", "On")), Some(("Caps Lock".into(), "On".into())));
+        assert_eq!(of(&t("caps", "Caps Lock", "On").action("OK", 1)), None);
+        assert_eq!(of(&t("notif", "Sam", "Hello")), None);
     }
 
     #[test]

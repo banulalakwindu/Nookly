@@ -70,6 +70,8 @@ const SETTINGS: usize = usize::MAX - 2;
 const GEAR: u32 = 1000;
 /// The ⋯ button for the tabs that don't fit.
 const MORE: u32 = 1001;
+/// A card's button: the same panel in the full notch.
+const OPEN_FULL: u32 = 1002;
 /// Narrowest tab before the rest go under ⋯.
 const TAB_MIN: f32 = 26.0;
 /// Switch panels on hover: rest this long on an icon (seconds), having come
@@ -80,6 +82,8 @@ const TAB_MOVED: f32 = 12.0;
 /// Welcome tour panel content size, its hits' module index and action ids.
 const ONBOARD_SIZE: (f32, f32) = (600.0, 214.0);
 const ONBOARD: usize = usize::MAX - 3;
+/// What's in an island's card, where that isn't a panel (see app/free.rs).
+const CARD_HIT: usize = usize::MAX - 4;
 const O_NEXT: u32 = 1;
 /// Last tour step: finish and open Settings.
 const O_SETTINGS: u32 = 4;
@@ -148,6 +152,9 @@ const TIMER_GLASS_PROBE: usize = 9;
 /// How often the ring is checked (ms): at rest, and while what's behind is
 /// moving (until it has been still for GLASS_LIVE seconds).
 const GLASS_PROBE_MS: u32 = 200;
+/// Live glass: how often at most to find out whether it's light or dark
+/// there (seconds), however much moves.
+const LOOK_EVERY: f64 = 1.5;
 const GLASS_IDLE_MS: u32 = 1000;
 /// Nobody has touched the PC for two minutes.
 const GLASS_AWAY_MS: u32 = 4000;
@@ -242,7 +249,7 @@ struct GlassRaw {
 
 /// A widget's full view, open in its bubble on the taskbar.
 /// Where a widget's full view comes from.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum FullSrc {
     /// A notch panel about the same thing.
     Panel,
@@ -427,6 +434,8 @@ pub struct App {
     /// What's behind the notch changed (a window switched, moved, opened or
     /// closed, or the notch is opening): grab it again on the next frame.
     glass_dirty: bool,
+    /// When it last looked how bright it is around (live glass; -1: never).
+    glass_looked: f64,
     /// The notch was open (or showing a toast) last frame.
     glass_was_open: bool,
     glass_light: bool,
@@ -447,7 +456,6 @@ pub struct App {
     /// rest may be old), and whether the notch was at rest last frame.
     glass_patched: Option<Rect>,
     glass_was_rest: bool,
-    excluded: bool,
     /// Hit under the mouse with a tooltip: (module, id, since, suppressed by a click).
     tip: Option<(usize, u32, f64, bool)>,
     pub deferred: Vec<Deferred>,
@@ -780,6 +788,7 @@ impl App {
                 backdrop: None,
                 glass_raw: None,
                 glass_dirty: false,
+                glass_looked: -1.0,
                 glass_was_open: false,
                 glass_light: false,
                 glass_shape: None,
@@ -792,7 +801,6 @@ impl App {
                 glass_full: false,
                 glass_patched: None,
                 glass_was_rest: false,
-                excluded: false,
                 tip: None,
                 deferred: Vec::new(),
                 pet: None,
@@ -940,6 +948,10 @@ impl App {
         let mut open_tab = None;
         let mut keyboard = None;
         let mut close = false;
+        // (With its panel off, an island still says when what it shows ends.)
+        let on = self.enabled(i);
+        let shows = |a: &App| !on && a.isle_uses(i) && a.modules[i].live().is_some();
+        let had = shows(self);
         let r = {
             let mut ctx = Ctx {
                 now: Now::get(),
@@ -954,19 +966,23 @@ impl App {
             };
             f(self.modules[i].as_mut(), &mut ctx)
         };
-        let on = self.enabled(i);
+        let tells = on || had || shows(self);
         for t in toasts {
-            if on {
+            if tells {
                 self.push_toast(t);
             }
         }
-        if let Some(m) = open_tab.filter(|_| on) {
+        if let Some(m) = open_tab.filter(|m| on && self.tab_list().contains(m)) {
             self.tab = m;
+            self.free.card = None;
             self.expanded = true;
             self.leave_at = Some(self.t() + 2.5);
         }
         if crate::modules::calendar::PICK_ICS.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.deferred.push(Deferred::PickIcs);
+        }
+        if crate::modules::weather::ASK_PLACE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.open_settings_at(Some(settings::SEC_LOCATION));
         }
         // A module asked for the file picker (Launcher): right away.
         match crate::modules::launcher::PICK.swap(0, std::sync::atomic::Ordering::Relaxed) {
@@ -1008,6 +1024,9 @@ impl App {
         }
         match self.settings.alert_mode(t.key) {
             AlertMode::Off => return,
+            // Islands: a short one is a pill in the row, which shows all of
+            // it. (Behind a full-screen app it waits like the others.)
+            _ if !self.hidden && self.show_pill(&t) => return,
             // Small: a few seconds inside the closed notch (not for alerts
             // with buttons).
             AlertMode::Small if t.actions.is_empty() => {
@@ -1037,7 +1056,21 @@ impl App {
         }
     }
 
+    /// Islands: this alert as a pill, if it's short enough for one.
+    fn show_pill(&mut self, t: &Toast) -> bool {
+        let Some(w) = free::pill(t).filter(|_| self.has_isles()) else { return false };
+        if t.chime {
+            sound::chime();
+        }
+        self.small_alert = Some((w, self.t() + (t.secs as f64).clamp(1.5, 5.0)));
+        self.request_frame();
+        true
+    }
+
     fn grab_keyboard(&mut self, i: usize) {
+        if self.free.card.as_ref().is_some_and(|c| c.module != i) {
+            self.free.card = None;
+        }
         self.keyboard = Some(i);
         self.expanded = true;
         unsafe {
@@ -1863,6 +1896,7 @@ impl App {
                                 crate::fullviews::Act::Panel(title) => {
                                     if let Some(i) = self.modules.iter().position(|m| m.title() == title) {
                                         if self.tab_list().contains(&i) {
+                                            self.free.card = None;
                                             self.tab = i;
                                             self.expanded = true;
                                             self.request_frame();
@@ -2185,7 +2219,7 @@ impl App {
     /// shows one of its widgets. (Its alerts and opening its panel stay
     /// with the notch panel.)
     fn runs(&self, i: usize) -> bool {
-        self.enabled(i) || self.bar_uses(i)
+        self.on_notch(i) || self.bar_uses(i)
     }
 
     /// The status values of every feature that runs (for the taskbar's
@@ -2203,10 +2237,14 @@ impl App {
     /// Live activities (id, module, priority now) and widgets (with the
     /// module they come from) of the panels that are on.
     fn notch_items(&mut self) -> (Vec<(&'static str, usize, Option<u8>)>, Vec<(Widget, usize)>) {
+        self.notch_items_of(&|a, i| a.on_notch(i))
+    }
+
+    fn notch_items_of(&mut self, of: &dyn Fn(&App, usize) -> bool) -> (Vec<(&'static str, usize, Option<u8>)>, Vec<(Widget, usize)>) {
         let mut live = Vec::new();
         let mut widgets = Vec::new();
         for i in 0..self.modules.len() {
-            if !self.enabled(i) {
+            if !of(self, i) {
                 continue;
             }
             let id = self.modules[i].live_id();
@@ -2305,7 +2343,7 @@ impl App {
     /// The panel of what the closed notch shows first (clicking opens it).
     fn shown_owner(&self) -> Option<usize> {
         if self.has_isles() {
-            return self.isle_owner().filter(|&m| m < self.modules.len() && self.modules[m].has_tab() && self.enabled(m));
+            return self.isle_owner().filter(|&m| m < self.modules.len() && self.modules[m].has_tab() && self.on_notch(m));
         }
         let it = match self.notch_shown.as_ref()? {
             Shown::Wide(it) => it,
@@ -2319,6 +2357,23 @@ impl App {
     }
 
     /// Ids of what the closed notch shows now.
+    /// The panel a click on the closed notch opens: of what it shows, or
+    /// the nearest to that (the weather's own values come from Live &
+    /// status, which has none). Never one that's off.
+    fn shown_panel(&self) -> Option<usize> {
+        let it = match self.notch_shown.as_ref()? {
+            Shown::Wide(it) => it,
+            Shown::Pair(l, r) => l.as_ref().or(r.as_ref())?,
+        };
+        let (m, id) = match it {
+            ShownItem::Live(i) => (*i, self.modules[*i].live_id()),
+            ShownItem::W(w, i) => (*i, w.id),
+        };
+        let tabs = self.tab_list();
+        let near = free::near_panel(id);
+        tabs.iter().copied().find(|&i| self.modules[i].title() == near).or(Some(m).filter(|m| tabs.contains(m)))
+    }
+
     fn showing_ids(&self) -> Vec<String> {
         let id = |it: &ShownItem| match it {
             ShownItem::Live(i) => self.modules[*i].live_id().to_string(),
@@ -2333,7 +2388,9 @@ impl App {
 
     /// Everything the Widgets tab can put on the notch.
     fn notch_catalog(&mut self) -> Vec<CatalogItem> {
-        let (live, widgets) = self.notch_items();
+        // (An island works with its panel off: all of them can be picked.)
+        let isles = self.settings.style == NotchStyle::Islands;
+        let (live, widgets) = self.notch_items_of(&|a, i| a.on_notch(i) || isles && a.modules[i].has_tab() && a.modules[i].title() != "Widgets");
         let mut out: Vec<CatalogItem> = live
             .iter()
             .map(|(id, i, _)| {
@@ -2403,22 +2460,43 @@ impl App {
     }
 
     /// The theme to draw with (Liquid Glass picks light or dark glass from
-    /// how bright the backdrop is), and keep the notch out of screen
-    /// captures while Liquid Glass needs to see behind itself.
+    /// how bright the backdrop is).
     fn apply_theme(&mut self) {
         let th = crate::gfx::pick_theme(&self.settings, &self.free_theme(), self.glass_light);
         self.gfx.theme = th;
-        // Never left excluded from capture (screen recorders refuse to run
-        // then); Liquid Glass hides the notch only while grabbing its
-        // backdrop.
-        if self.excluded {
-            crate::glass::exclude_from_capture(self.hwnd, false);
-            self.excluded = false;
-        }
         if !th.glass {
             // Not glass: let go of the grab too.
             self.backdrop = None;
             self.glass_raw = None;
+        }
+    }
+
+    /// A part of the notch's window, in the screen's pixels.
+    fn on_screen(&self, r: Rect) -> RECT {
+        let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
+        RECT { left: (ox + r.x * k).floor() as i32, top: (oy + r.y * k).floor() as i32, right: (ox + r.r() * k).ceil() as i32, bottom: (oy + r.b() * k).ceil() as i32 }
+    }
+
+    /// The glass is live: only whether it's light or dark is to be found
+    /// out, when something around the notch changed.
+    fn look_around(&mut self, notch: Rect, t: f64) {
+        if !self.glass_dirty && self.glass_looked >= 0.0 || (self.glass_looked >= 0.0 && t - self.glass_looked < LOOK_EVERY) {
+            return;
+        }
+        self.glass_dirty = false;
+        self.glass_full = false;
+        self.glass_looked = t;
+        let r = self.on_screen(notch);
+        let Some((lum, _)) = crate::glass::look_around(r, &[r]) else { return };
+        let was = self.glass_light;
+        // (A little hysteresis: no flicker.)
+        if lum > 0.62 {
+            self.glass_light = true;
+        } else if lum < 0.5 {
+            self.glass_light = false;
+        }
+        if was != self.glass_light {
+            self.request_frame();
         }
     }
 
@@ -2457,6 +2535,7 @@ impl App {
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
         if stale && !whole && !testing {
             self.glass_dirty = false;
+            let cover = self.on_screen(notch);
             if let Some(raw) = self.glass_raw.as_mut() {
                 // The notch's part of the grab, with a margin, in grab pixels.
                 let k = raw.w as f32 / (pw as f32 / self.scale);
@@ -2468,7 +2547,7 @@ impl App {
                 let (ox, oy) = self.origin;
                 let r = RECT { left: ox + bx0 * 4, top: oy + by0 * 4, right: ox + bx1 * 4, bottom: oy + by1 * 4 };
                 let t0 = std::time::Instant::now();
-                let grab = crate::glass::capture_behind(self.hwnd, r);
+                let grab = crate::glass::capture_behind(r, &[cover]);
                 dlog(format!("glass grab: notch part {}x{} px, {:.1} ms", r.right - r.left, r.bottom - r.top, t0.elapsed().as_secs_f32() * 1000.0));
                 if let Some((w, h, px, _)) = grab {
                     let (w, h) = (w.min((bx1 - bx0) as u32) as usize, h.min((by1 - by0) as u32) as usize);
@@ -2499,7 +2578,7 @@ impl App {
             } else {
                 let (ox, oy) = self.origin;
                 let t0 = std::time::Instant::now();
-                let g = crate::glass::capture_behind(self.hwnd, RECT { left: ox, top: oy, right: ox + pw, bottom: oy + ph });
+                let g = crate::glass::capture_behind(RECT { left: ox, top: oy, right: ox + pw, bottom: oy + ph }, &[self.on_screen(notch)]);
                 dlog(format!("glass grab: whole {pw}x{ph} px, {:.1} ms (dist {dist:.1})", t0.elapsed().as_secs_f32() * 1000.0));
                 g
             };
@@ -2607,10 +2686,18 @@ impl App {
         let Some(h) = crate::glass::probe(&ring) else { return };
         let before = std::mem::replace(&mut self.glass_probe, h);
         let t = self.t();
+        let live = crate::comp::Pane::possible();
         if before != 0 && before != h {
             self.glass_dirty = true;
-            self.glass_live_until = t + GLASS_LIVE;
-            self.request_frame();
+            if !live {
+                self.glass_live_until = t + GLASS_LIVE;
+                self.request_frame();
+            }
+        }
+        if live && self.glass_dirty {
+            // (Live glass needs no new picture, only perhaps dark text in
+            // place of light.)
+            self.look_around(n, t);
         }
         // Moving behind: look again every frame or two; still: slow down.
         let fast = t < self.glass_live_until;
@@ -3111,6 +3198,9 @@ impl App {
         if self.mode() != Mode::Expanded {
             self.tab_wide = 0.0;
         }
+        if let Some((w, h)) = self.card_size() {
+            return panel(w, h, 26.0);
+        }
         match self.mode() {
             Mode::Expanded => {
                 // Every tab shares one panel size so the tab bar never moves;
@@ -3266,10 +3356,12 @@ impl App {
                 if let Some(next) = self.queue.pop_front() {
                     let end = t + next.secs as f64;
                     dlog(format!("shown: {}", next.key));
-                    if next.chime {
-                        sound::chime();
+                    if !self.show_pill(&next) {
+                        if next.chime {
+                            sound::chime();
+                        }
+                        self.toast = Some((next, end));
                     }
-                    self.toast = Some((next, end));
                     // Another always-on-top window may have covered us.
                     self.raise();
                 }
@@ -3278,9 +3370,17 @@ impl App {
 
         self.step_tab_rest(t);
 
+        // Never a panel that's off (switched off since, or all of them are).
+        if self.mode() == Mode::Expanded && self.onboarding.is_none() && !self.drag_files && self.free.card.is_none() {
+            let tabs = self.tab_list();
+            if !tabs.contains(&self.tab) {
+                self.tab = tabs.first().copied().unwrap_or(self.tab);
+            }
+        }
+
         // Switching tabs cross-fades the content.
         let shown = (self.tab, false);
-        if shown != self.shown {
+        if shown != self.shown && self.free.card.is_none() {
             if self.mode() == Mode::Expanded {
                 self.switch_t = t;
                 self.prev_shown = self.shown;
@@ -3316,7 +3416,7 @@ impl App {
         let tick = std::mem::take(&mut self.tick_frame);
         let shows = if tick && key.is_some() { self.closed_key() } else { None };
         // (What's behind only matters to glass, and to Bare.)
-        let dirty = self.glass_dirty && self.looks_behind();
+        let dirty = self.glass_dirty && self.looks_behind() && (free || !crate::comp::Pane::possible());
         let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !dirty && shows.is_some() && shows == self.closed_drawn));
         same &= !(free && self.free.gone);
         if asked && same {
@@ -3370,8 +3470,9 @@ impl App {
                 if let Some((_, since)) = self.tab_rest {
                     want(until(since + TAB_REST, 150));
                 }
-                for i in [Some(self.tab).filter(|_| !self.more_open), self.keyboard].into_iter().flatten() {
-                    if i < self.modules.len() && self.enabled(i) && self.modules[i].animating() {
+                let open = self.free.card.as_ref().map_or(self.tab, |c| c.module);
+                for i in [Some(open).filter(|_| !self.more_open), self.keyboard].into_iter().flatten() {
+                    if i < self.modules.len() && self.on_notch(i) && self.modules[i].animating() {
                         want(self.modules[i].frame_ms());
                     }
                 }
@@ -3394,7 +3495,7 @@ impl App {
                 .chain(self.shown_owner())
                 .collect();
                 for i in shown {
-                    if i < self.modules.len() && self.enabled(i) && self.modules[i].animating() {
+                    if i < self.modules.len() && self.on_notch(i) && self.modules[i].animating() {
                         want(self.modules[i].frame_ms().max(33));
                     }
                 }
@@ -3461,7 +3562,7 @@ impl App {
             // (Fading in.)
             && t - self.mood_since > 0.8
             && !self.settings.extra.get("album_glow").is_some_and(|v| v == "1" && self.shown_owner().is_some())
-            && !(0..self.modules.len()).any(|i| self.enabled(i) && self.modules[i].animating());
+            && !(0..self.modules.len()).any(|i| self.on_notch(i) && self.modules[i].animating());
         if !alone {
             return None;
         }
@@ -3625,10 +3726,14 @@ impl App {
                     // Liquid Glass: what is behind, blurred (glass.rs),
                     // under a light tint.
                     let goal = self.edge_rect(target.0, target.1);
-                    self.update_backdrop(notch, goal, t, dist, ear, edge);
                     self.glass_shape = if dist <= 0.0 { Some(notch) } else { None };
-                    if let Some((b, _, _, at)) = self.backdrop.clone() {
-                        self.gfx.image_in(&b, at, &geo);
+                    if self.gfx.live_glass(&geo, 1e6, [notch.x, notch.y, notch.w, notch.h, rad, ear, edge as i32 as f32]) {
+                        self.look_around(notch, t);
+                    } else {
+                        self.update_backdrop(notch, goal, t, dist, ear, edge);
+                        if let Some((b, _, _, at)) = self.backdrop.clone() {
+                            self.gfx.image_in(&b, at, &geo);
+                        }
                     }
                 }
                 // The song's colour as a soft glow around the closed notch,
@@ -3768,6 +3873,14 @@ impl App {
         let (tab_h, pad) = self.panel_metrics();
         let r = self.content_rect(goal, 6.0, pad, pad);
         let r = Rect::new(r.x, r.y + tab_h + 8.0, r.w, r.h - tab_h - 8.0);
+        // Every panel is off: it says so, instead of showing one of them.
+        if self.tab_list().is_empty() {
+            let mouse = self.mouse;
+            let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: APP_HIT, mouse, t };
+            ui.empty(r, "\u{E8A9}", "All panels are off", "Switch on the ones you want in Settings.", Some(("Open Settings", GEAR)));
+            self.tab_bar = Rect::default();
+            return;
+        }
         let mut bar = self.content_rect(notch, 6.0, pad, pad).cut_top(tab_h, 8.0);
         let now = Now::get();
         let mouse = self.mouse;
@@ -4101,6 +4214,7 @@ impl App {
                         self.release_keyboard();
                     }
                 } else {
+                    self.free.card = None;
                     self.expanded = true;
                     if !self.hover {
                         self.leave_at = Some(t + 8.0);
@@ -4117,6 +4231,7 @@ impl App {
                 if !self.enabled(i) {
                     self.push_toast(Toast::new("feature_off", glyph::SETTINGS, col::ACCENT, &format!("{} is off", feature_name(title)), "Switch it on in Settings > Notch > Features").secs(4.0));
                 } else if id == 2 || id == 4 {
+                    self.free.card = None;
                     self.tab = i;
                     self.more_open = false;
                     self.expanded = true;
@@ -4871,11 +4986,10 @@ impl App {
                         return;
                     }
                     if !self.expanded {
-                        self.pick_isle();
-                        if let Some(m) = self.shown_owner() {
-                            if self.tab_list().contains(&m) {
-                                self.tab = m;
-                            }
+                        if self.has_isles() {
+                            self.pick_isle();
+                        } else if let Some(m) = self.shown_panel() {
+                            self.tab = m;
                         }
                     }
                     self.expanded = true;
@@ -4885,6 +4999,8 @@ impl App {
                     }
                 } else if hit.id == GEAR {
                     self.open_settings();
+                } else if hit.id == OPEN_FULL {
+                    self.card_to_panel();
                 } else if hit.id == MORE {
                     self.more_open = !self.more_open || self.t() - self.more_rest < 0.6;
                 } else {
@@ -4898,6 +5014,7 @@ impl App {
                 }
             }
             SETTINGS => self.settings_action(hit.id),
+            CARD_HIT => self.card_click(hit.id),
             ONBOARD => self.onboarding_action(hit.id),
             TOAST => {
                 // The mouse is still on the notch: don't let hover turn the
@@ -4940,6 +5057,13 @@ impl App {
         // Typing in a panel: the wheel scrolls it (Notes), never switches.
         if let Some(k) = self.keyboard {
             self.modules[k].scroll(delta);
+            return;
+        }
+        // A card scrolls what's in it; there's no other panel to switch to.
+        if let Some(c) = self.card().cloned() {
+            if c.src == FullSrc::Panel {
+                self.modules[c.module].scroll(delta);
+            }
             return;
         }
         if !over_bar && self.modules[self.tab].scroll(delta) {
@@ -5025,6 +5149,7 @@ impl App {
             return;
         }
         self.drag_files = true;
+        self.free.card = None;
         // An open tab that takes drops (Launcher) keeps them; otherwise
         // the first one that's on (Shelf).
         let keep = self.expanded && self.modules[self.tab].wants_drops() && self.enabled(self.tab);

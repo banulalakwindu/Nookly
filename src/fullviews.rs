@@ -61,13 +61,20 @@ pub enum Act {
     Panel(&'static str),
 }
 
+thread_local! {
+    /// Room kept free at the end of a view's first row, for a button (the
+    /// notch's cards have one there).
+    pub static CORNER: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
 /// The title row: a symbol in the widget's colour, the name, and on the
 /// right a short note.
 fn header(ui: &mut Ui, r: &mut Rect, icon: &str, title: &str, tint: Color, note: &str) {
     let mut row = r.cut_top(24.0, 10.0);
+    row.w -= CORNER.get();
     let tile = row.cut_left(24.0, 9.0);
     ui.fill_rr_grad(tile, 7.0, tint, tint.lerp(hex(0x000000), 0.35), true);
-    ui.icon(icon, tile, 12.0, hex(0xFFFFFF));
+    ui.icon(icon, tile, 12.0, col::ON_COLOR);
     if !note.is_empty() {
         let w = ui.measure(note, 11.0, Weight::Regular) + 4.0;
         ui.text(note, row.cut_right(w, 6.0), 11.0, col::DIM, Weight::Regular, Align::Right);
@@ -112,8 +119,8 @@ pub fn draw(ui: &mut Ui, r: Rect, id: &str, info: &Info, values: &[Widget], st: 
         "uptime" => uptime(ui, r, &n),
         "battery" => battery(ui, r, value(values, "battery")),
         "wifi" => wifi(ui, r, value(values, "wifi")),
-        "bluetooth" => simple(ui, r, value(values, "bluetooth"), "\u{E702}", "Bluetooth", hex(0x0A84FF), &[("Bluetooth & devices", B1)]),
-        "mic" => simple(ui, r, value(values, "mic"), "\u{E720}", "Microphone", col::GREEN, &[("Microphone privacy", B2), ("Sound settings", B1)]),
+        "bluetooth" => simple(ui, r, value(values, "bluetooth"), "\u{E702}", "Bluetooth", "No device connected", hex(0x0A84FF), &[("Bluetooth & devices", B1)]),
+        "mic" => simple(ui, r, value(values, "mic"), "\u{E720}", "Microphone", "No microphone found", col::GREEN, &[("Microphone privacy", B2), ("Sound settings", B1)]),
         "lang" => lang(ui, r, info),
         "recycle" => recycle(ui, r, info),
         "mode" => mode(ui, r, info),
@@ -277,7 +284,7 @@ fn month_grid(ui: &mut Ui, r: Rect, n: &Now) {
         if today {
             ui.circle(cell.cx(), cell.cy(), ch / 2.0 - 1.0, hex(0xFF453A));
         }
-        ui.text(&d.to_string(), cell, 10.5, if today { hex(0xFFFFFF) } else if cx >= 5 { hex(0xFF6B5E).with_a(0.9) } else { col::TEXT }, if today { Weight::Bold } else { Weight::Regular }, Align::Center);
+        ui.text(&d.to_string(), cell, 10.5, if today { col::ON_COLOR } else if cx >= 5 { hex(0xFF6B5E).with_a(0.9) } else { col::TEXT }, if today { Weight::Bold } else { Weight::Regular }, Align::Center);
     }
 }
 
@@ -575,8 +582,10 @@ fn battery(ui: &mut Ui, r: Rect, w: Option<&Widget>) {
     r.h -= 38.0;
     let art = r.cut_left(130.0, 18.0).centered(130.0, 58.0);
     battery_shape(ui, art, f, w.color, w.label == "Charging");
-    ui.text(&w.value, Rect::new(art.x, art.y, art.w - 12.0, art.h), 20.0, hex(0xFFFFFF), Weight::Bold, Align::Center);
-    ui.text(&w.label, r.cut_top(24.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
+    ui.text(&w.value, Rect::new(art.x, art.y, art.w - 12.0, art.h), 20.0, col::ON_COLOR, Weight::Bold, Align::Center);
+    let mut first = r.cut_top(24.0, 4.0);
+    first.w -= CORNER.get();
+    ui.text(&w.label, first, 18.0, col::TEXT, Weight::Bold, Align::Left);
     let rest = w.detail.split(" · ").nth(1).unwrap_or("").to_string();
     ui.text(if rest.is_empty() { &w.detail } else { &rest }, r.cut_top(16.0, 10.0), 12.0, col::DIM, Weight::Regular, Align::Left);
     segments(ui, r.cut_top(10.0, 0.0), 10, f, 3.0, |_| w.color);
@@ -594,31 +603,40 @@ fn wifi(ui: &mut Ui, r: Rect, w: Option<&Widget>) {
     let f = w.ring.unwrap_or(0.0);
     let art = r.cut_left(110.0, 18.0).centered(110.0, 56.0);
     staircase(ui, art, 7, f, w.color);
-    ui.text(&w.label, r.cut_top(24.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
+    let mut first = r.cut_top(24.0, 4.0);
+    first.w -= CORNER.get();
+    ui.text(&w.label, first, 18.0, col::TEXT, Weight::Bold, Align::Left);
     let q = if f > 0.75 { "Excellent signal" } else if f > 0.5 { "Good signal" } else if f > 0.25 { "Fair signal" } else if f > 0.0 { "Weak signal" } else { "Not connected" };
     ui.text(&format!("{q}  \u{00B7}  {}", w.value), r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);
 }
 
-fn simple(ui: &mut Ui, r: Rect, w: Option<&Widget>, icon: &str, title: &str, tint: Color, btns: &[(&str, u32)]) {
+fn simple(ui: &mut Ui, r: Rect, w: Option<&Widget>, icon: &str, title: &str, none: &str, tint: Color, btns: &[(&str, u32)]) {
     let mut r = r;
+    let none = w.map(|w| w.detail.as_str()).filter(|d| !d.is_empty()).unwrap_or(none);
+    let w = w.filter(|w| !matches!(w.value.trim(), "" | "\u{2013}" | "-" | "\u{2014}"));
     let mut b = r;
     buttons(ui, &mut b, btns);
     r.h -= 38.0;
     let art = r.cut_left(60.0, 16.0).centered(60.0, 60.0);
     let c = w.map_or(tint, |w| if w.color == col::DIM { tint } else { w.color });
     ui.fill_rr_grad(art, 18.0, c, c.lerp(hex(0x000000), 0.4), true);
-    ui.icon(w.map_or(icon, |w| w.icon), art, 26.0, hex(0xFFFFFF));
+    ui.icon(w.map_or(icon, |w| w.icon), art, 26.0, col::ON_COLOR);
     if let Some(f) = w.and_then(|w| w.ring) {
         ring_w(ui, art.cx(), art.cy(), 36.0, f, c, 3.0);
     }
     match w {
         Some(w) => {
             let big = if w.label.is_empty() || w.label == w.name || w.label == "Mic" { w.value.clone() } else { format!("{}  \u{00B7}  {}", w.label, w.value) };
-            ui.text(&big, r.cut_top(26.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
-            ui.text(&w.detail, r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);
+            let mut first = r.cut_top(26.0, 4.0);
+            first.w -= CORNER.get();
+            ui.text(&big, first, 18.0, col::TEXT, Weight::Bold, Align::Left);
+            // (Not the same word twice.)
+            let more = if w.detail.eq_ignore_ascii_case(&big) { "" } else { w.detail.as_str() };
+            ui.text(more, r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);
         }
         None => {
             ui.text(title, r.cut_top(26.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
+            ui.text(none, r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);
         }
     }
 }
@@ -631,7 +649,7 @@ fn lang(ui: &mut Ui, r: Rect, info: &Info) {
     r.h -= 38.0;
     let art = r.cut_left(70.0, 16.0).centered(70.0, 52.0);
     ui.fill_rr_grad(art, 12.0, hex(0x0A84FF), hex(0x5E5CE6), false);
-    ui.text(code, art, 22.0, hex(0xFFFFFF), Weight::Bold, Align::Center);
+    ui.text(code, art, 22.0, col::ON_COLOR, Weight::Bold, Align::Center);
     ui.text(name, r.cut_top(26.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
     ui.text(&format!("Keyboard: {code}-{region}  \u{00B7}  Win + Space switches"), r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);
 }
@@ -645,7 +663,7 @@ fn recycle(ui: &mut Ui, r: Rect, info: &Info) {
     let art = r.cut_left(60.0, 16.0).centered(60.0, 60.0);
     let c = if items > 0 { col::GREEN } else { hex(0x8E8E93) };
     ui.fill_rr_grad(art, 18.0, c, c.lerp(hex(0x000000), 0.4), true);
-    ui.icon("\u{E74D}", art, 26.0, hex(0xFFFFFF));
+    ui.icon("\u{E74D}", art, 26.0, col::ON_COLOR);
     let big = if items == 0 { "Empty".to_string() } else if items == 1 { "1 item".to_string() } else { format!("{items} items") };
     ui.text(&big, r.cut_top(26.0, 4.0), 18.0, col::TEXT, Weight::Bold, Align::Left);
     ui.text(&if items > 0 { format!("{} you could get back", size_text(bytes)) } else { "Nothing to empty".into() }, r.cut_top(16.0, 0.0), 12.0, col::DIM, Weight::Regular, Align::Left);

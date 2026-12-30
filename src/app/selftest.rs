@@ -2917,6 +2917,136 @@ fn bar_faces(a: &mut App, dir: &std::path::Path, themes: &[(&str, bool)]) {
     a.settings = saved;
 }
 
+/// Look behind the notch again and again for a while, as Liquid Glass does
+/// over something that moves, while another thread keeps asking Windows
+/// whether any window of ours is excluded from capture.
+fn recordable(hwnd: HWND) -> String {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId};
+    use windows::core::BOOL;
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static LOOKS: AtomicU32 = AtomicU32::new(0);
+    static BAD: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn each(h: HWND, _: windows::Win32::Foundation::LPARAM) -> BOOL {
+        let (mut pid, mut how) = (0u32, 0u32);
+        // Safe: plain questions about a window, which may be gone already.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && GetWindowDisplayAffinity(h, &mut how).is_ok() {
+                LOOKS.fetch_add(1, Ordering::Relaxed);
+                if how != 0 {
+                    BAD.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        true.into()
+    }
+    STOP.store(false, Ordering::Relaxed);
+    let watch = std::thread::spawn(|| {
+        while !STOP.load(Ordering::Relaxed) {
+            unsafe {
+                let _ = EnumWindows(Some(each), windows::Win32::Foundation::LPARAM(0));
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    let r = RECT { right: r.right.min(r.left + 800), bottom: r.bottom.min(r.top + 300), ..r };
+    let pane = crate::comp::Pane::new(hwnd);
+    let has = pane.is_some() || !crate::comp::live_glass();
+    let (t, mut n, mut got) = (std::time::Instant::now(), 0, 0);
+    while t.elapsed().as_secs_f32() < 3.0 {
+        n += 1;
+        got += (crate::glass::look_around(r, &[r]).is_some() && crate::glass::capture_behind(r, &[r]).is_some()) as i32;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    STOP.store(true, Ordering::Relaxed);
+    let _ = watch.join();
+    drop(pane);
+    let (looks, bad) = (LOOKS.load(Ordering::Relaxed), BAD.load(Ordering::Relaxed));
+    format!("{:<4} Liquid Glass finds out what's behind the notch ({got} of {n} looks, live glass {has}), and no window is ever excluded from recordings ({bad} of {looks} checks)\n", if has && got == n && bad == 0 && looks > 200 { "OK" } else { "FAIL" })
+}
+
+/// NOOKLY_RENDER_ISLES: every island's card, every alert, and rows of one
+/// to six islands, in dark, light and glass (only for looking at).
+fn isle_pictures(a: &mut App, dir: &std::path::Path, scale: f32) {
+    let was = a.settings.clone();
+    a.settings.style = NotchStyle::Islands;
+    a.settings.seconds = false;
+    a.settings.personality = false;
+    a.settings.hidden_panels.clear();
+    let every = a.every_isle();
+    let pick = |id: &str| every.iter().find(|e| e.0 == id).cloned();
+    let rows: Vec<(String, ShownItem)> = ["weather", "net", "date", "uptime", "cpu", "water"].iter().filter_map(|id| pick(id)).collect();
+    for (name, theme, behind) in [("dark", "default", "light"), ("light", "paper", "color"), ("glassd", "glass", "color"), ("glassl", "glass", "light")] {
+        // (One of them: its name in the variable.)
+        if std::env::var("NOOKLY_RENDER_ISLES").is_ok_and(|v| v != "1" && v != name) {
+            continue;
+        }
+        a.settings.theme = theme.into();
+        // Safe: the doc renders run on one thread.
+        unsafe { std::env::set_var("NOOKLY_RENDER_BACKDROP", behind) };
+        for (edge, en) in [(Edge::Top, "t"), (Edge::Left, "l"), (Edge::Bottom, "b"), (Edge::Right, "r")] {
+            if edge != Edge::Top && theme == "paper" || en == "b" && theme != "default" || en == "r" && theme != "default" {
+                continue;
+            }
+            a.settings.edge = edge;
+            a.settings.style = NotchStyle::Islands;
+            a.hold_isles(Vec::new());
+            let put = |a: &mut App, n: &str| {
+                a.backdrop = None;
+                a.glass_raw = None;
+                a.settle_free(scale);
+                write_raw(&a.gfx, &dir.join(format!("i_{name}_{en}_{n}.raw")), None);
+            };
+            a.hold_isles(Vec::new());
+            put(a, "row0");
+            for n in 1..=rows.len() {
+                a.hold_isles(rows[..n].to_vec());
+                put(a, &format!("row{n}"));
+            }
+            let two = rows[..3].to_vec();
+            for (k, t) in super::free::sample_alerts().into_iter().enumerate() {
+                let key = t.key;
+                a.hold_isles(two.clone());
+                match super::free::pill(&t) {
+                    Some(w) => a.hold_isles(two.iter().cloned().chain([(String::new(), ShownItem::W(w, usize::MAX))]).collect()),
+                    None => a.toast = Some((t, f64::MAX)),
+                }
+                put(a, &format!("alert{k:02}_{key}"));
+                a.toast = None;
+            }
+            for off in [false, true] {
+                if off && en != "t" {
+                    continue;
+                }
+                a.settings.hidden_panels = if off { a.modules.iter().map(|m| m.title().to_string()).collect() } else { Vec::new() };
+                for (id, it) in &every {
+                    a.show_card(id, it);
+                    put(a, &format!("card{}_{id}", if off { "off" } else { "" }));
+                }
+                a.settings.hidden_panels.clear();
+            }
+            a.expanded = false;
+            // The same alerts in the styles of one piece.
+            for (s, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Bare, "bare")] {
+                a.settings.style = s;
+                for (k, t) in super::free::sample_alerts().into_iter().enumerate().filter(|x| [0, 5, 10, 14, 15].contains(&x.0)) {
+                    a.toast = Some((t, f64::MAX));
+                    put(a, &format!("{n}{k:02}"));
+                    a.toast = None;
+                }
+            }
+            a.mouse = (-1e4, -1e4);
+            a.hover = false;
+        }
+    }
+    a.settings = was;
+}
+
 pub fn render_docs(dir: &std::path::Path) -> String {
     let _ = std::fs::create_dir_all(dir);
     with_app(|a| {
@@ -2954,6 +3084,10 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             if let Some(i) = find(a, t) {
                 act(a, i, id);
             }
+        }
+        if std::env::var_os("NOOKLY_RENDER_ISLES").is_some() {
+            isle_pictures(a, dir, scale);
+            return "islands\n".into();
         }
         bar_faces(a, dir, &[("default", false), ("paper", false), ("ocean", false), ("glass", false), ("glass", true)]);
         log += "bar faces\n";
@@ -4386,6 +4520,9 @@ fn look_tests(a: &mut App) -> String {
     // Liquid Glass follows the notch at once: while it changes size (a
     // panel switch) it shows the matching part of one grab, with no new
     // grab until it rests, and the glass covers exactly the new shape.
+    // First: it sees through itself, and no window of ours is ever left out
+    // of screen recordings for it, not even for a moment.
+    out += &recordable(a.hwnd);
     {
         a.settings.theme = "glass".into();
         a.backdrop = None;
@@ -4778,6 +4915,13 @@ impl App {
                 MAXIMIZED_OVERRIDE.store(at as _, std::sync::atomic::Ordering::Relaxed);
                 self.update_make_room();
             }
+            // One of the sample alerts (lParam).
+            30 => {
+                if let Some(t) = super::free::sample_alerts().into_iter().nth(at as usize) {
+                    self.push_toast(t);
+                }
+            }
+            31 => self.open_settings(),
             // A colour for the pretend song (NOOKLY_DEMO_MUSIC).
             20 => {
                 *crate::modules::music::ART_COLOR.lock().unwrap() = Some(hex(0xFF7A3D));
@@ -4833,6 +4977,7 @@ pub fn run_tests(args: &[String]) {
         // Docs renders: demo data, fixed clock, no window shown.
         if args.iter().any(|a| a == "--selftest" || a == "--render-demo" || a == "--render-docs") {
             crate::modules::agents::ISOLATED.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::comp::MADE_UP.store(true, std::sync::atomic::Ordering::Relaxed);
             // His screen may have a maximized window open: renders and tests
             // assume none unless a test says otherwise.
             MAXIMIZED_OVERRIDE.store(2, std::sync::atomic::Ordering::Relaxed);
