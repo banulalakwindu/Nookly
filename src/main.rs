@@ -19,7 +19,7 @@ mod faces;
 mod fullviews;
 mod zones;
 // Shared with the taskbar add-on (src/lib.rs).
-use nookly_core::{barcfg, comp, feed, gfx, glass, pointer, shell, store, surfaces, time, ui, volume, watch, when};
+use nookly_core::{barcfg, comp, feed, gfx, glass, packaged, pointer, shell, store, surfaces, time, ui, volume, watch, when};
 mod brightness;
 mod dialog;
 mod dragdrop;

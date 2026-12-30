@@ -1474,6 +1474,8 @@ impl App {
         // (The add-on writes its version when it starts; one from before
         // that, or another version, is replaced.)
         let installed = addon_exe(spec).is_some();
+        // (The Store's Nookly has its own version's add-ons in the package.)
+        run.ver_ok |= crate::packaged::is();
         if !run.ver_ok && installed {
             run.ver_ok = crate::store::read(spec.kind.version_file).trim() == env!("CARGO_PKG_VERSION");
         }

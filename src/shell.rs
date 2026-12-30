@@ -223,6 +223,9 @@ pub fn keep_in_peek(h: HWND) {
 /// Does Nookly start with Windows (Settings > General)?
 pub fn starts_with_windows() -> bool {
     use windows::Win32::System::Registry::*;
+    if crate::packaged::is() {
+        return crate::packaged::startup_enabled();
+    }
     let mut size = 0u32;
     unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Run"), w!("Nookly"), RRF_RT_REG_SZ, None, None, Some(&mut size)).is_ok() }
 }

@@ -410,6 +410,10 @@ impl Module for Updater {
         if crate::time::demo() {
             return;
         }
+        // The Store's Nookly is updated by the Store.
+        if crate::packaged::is() {
+            return;
+        }
         // Automatic checks only when allowed (Settings > General, or the
         // installer's "Check for updates automatically" box).
         if ctx.settings.update_check && unix_now() >= self.next_check && unix_now() - self.started >= FIRST_CHECK_AFTER {
@@ -473,6 +477,7 @@ impl Module for Updater {
     fn action(&mut self, id: u32, _rel: Rel, ctx: &mut Ctx) {
         let offered = self.offer.clone();
         match id {
+            A_CHECK_NOW if crate::packaged::is() => crate::app::open_later("ms-windows-store://downloadsandupdates"),
             A_CHECK_NOW => self.check(true),
             A_UPDATE => {
                 if let Some(rel) = offered {
