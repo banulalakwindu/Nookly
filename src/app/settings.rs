@@ -1,7 +1,7 @@
 //! The Settings window: a small rounded window of its own, in the notch's
 //! style and theme, instead of a big panel inside the notch. Three tabs, each
 //! with a master switch: Notch (every setting, in sections, plus the Widgets
-//! panel), Taskbar (the optional taskbar add-on: get it, switch it on, and
+//! panel), Taskbar (the optional taskbar: switch it on, and
 //! its own sections) and Ambience (the optional desktop effect add-on).
 //!
 //! Kept cheap: the window and its drawing surface exist only while it is
@@ -73,10 +73,8 @@ pub(super) const S_AMB_FULLSCREEN: u32 = 623;
 pub(super) const S_AMB_BATTERY: u32 = 624;
 pub(super) const S_AMB_FPS: u32 = 625; // + 0 30 fps, 1 60 fps
 pub(super) const S_AMB_GET: u32 = 690;
-pub(super) const S_AMB_REMOVE: u32 = 691;
 pub(super) const S_BAR_SECTION: u32 = 700; // + index into BAR_SECTIONS
 pub(super) const S_BAR_GET: u32 = 710;
-pub(super) const S_BAR_REMOVE: u32 = 711;
 pub(super) const S_BAR_AUTOHIDE: u32 = 712;
 pub(super) const S_BAR_HOVER: u32 = 713;
 pub(super) const S_BAR_FOLLOW: u32 = 714;
@@ -1592,7 +1590,7 @@ impl App {
                 master_card(&mut ui, card, "Notch", if notch_on { "On" } else { "Off: hidden, nothing runs" }, notch_on, true, S_MASTER);
             } else if tab == 2 {
                 let state = if !amb_installed {
-                    "Not installed"
+                    "Missing"
                 } else if amb_on {
                     "On"
                 } else {
@@ -1601,7 +1599,7 @@ impl App {
                 master_card(&mut ui, card, "Ambience", state, amb_on, amb_installed, S_MASTER_AMBIENCE);
             } else {
                 let state = if !bar_installed {
-                    "Not installed"
+                    "Missing"
                 } else if bar_on {
                     "On"
                 } else {
@@ -1631,16 +1629,16 @@ impl App {
                     }
                     draw_taskbar_tab(&mut ui, &mut tight, body, &st, bar_section, bar_on, &bar_widgets, bar_group, list_drag, (&mut list_cells, &mut list_slots), (&mut list_scroll, &mut list_max), ListState { view: &mut list_view, rows: &mut list_rows, at: list_at, show: list_show, rename: &mut rename }, bar_note);
                 } else {
-                    ui.text_wrap("An optional add-on: get it on the right if you'd like it.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
-                    draw_taskbar_get(&mut ui, body);
+                    ui.text_wrap("Its file is missing.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
+                    draw_addon_missing(&mut ui, body, taskbar_picture, "Nookly Taskbar", S_BAR_GET);
                 }
             } else if tab == 2 {
                 if amb_installed {
                     ui.text_wrap("It runs only while it's on, and never takes a click.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
                     draw_ambience_tab(&mut ui, &mut tight, body, &st, amb_on);
                 } else {
-                    ui.text_wrap("An optional add-on: get it on the right if you'd like it.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
-                    draw_ambience_get(&mut ui, body);
+                    ui.text_wrap("Its file is missing.", list.inset_xy(6.0, 4.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
+                    draw_addon_missing(&mut ui, body, ambience_picture, "Nookly Ambience", S_AMB_GET);
                 }
             } else {
                 for (k, (g, name, _)) in SECTIONS.iter().enumerate() {
@@ -2398,8 +2396,7 @@ impl App {
                     crate::barcfg::other_toggle(&mut self.settings, &format!("@{}", p.id));
                 }
             }
-            S_BAR_GET => self.get_bar(),
-            S_BAR_REMOVE => self.remove_bar(),
+            S_BAR_GET | S_AMB_GET => open_later(format!("https://github.com/{}/releases/latest", crate::modules::update::REPO)),
             i if (S_AMB_FX..S_AMB_FX + AMB_FX.len() as u32).contains(&i) => {
                 let key = AMB_FX[(i - S_AMB_FX) as usize].0;
                 let on = amb_on(&self.settings, key);
@@ -2425,8 +2422,6 @@ impl App {
             i if (S_AMB_FPS..S_AMB_FPS + 2).contains(&i) => {
                 self.settings.extra.insert("amb_fps".into(), if i == S_AMB_FPS { "30" } else { "60" }.into());
             }
-            S_AMB_GET => self.get_addon(AMB),
-            S_AMB_REMOVE => self.remove_addon(AMB),
             S_DATA => open_later(crate::store::dir().display().to_string()),
             S_GITHUB => open_later(format!("https://github.com/{}", crate::modules::update::REPO)),
             S_QUIT => self.deferred.push(Deferred::Quit),
@@ -2903,47 +2898,14 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
     ui.hit_tip(cell, id, "");
 }
 
-/// An add-on's tab before it's installed: a picture, what it is, and a
-/// button to get it (then how the download went).
-fn draw_addon_get(ui: &mut Ui, body: Rect, picture: fn(&mut Ui, Rect), name: &str, about: &str, get: &str, note: &str, state: crate::modules::update::AddOn, id: u32) {
-    let accent = col::ACCENT;
-    let mut c = body.centered(440.0, 380.0);
+/// An add-on's tab when its exe isn't beside ours (deleted, or taken by an
+/// antivirus): a picture, what's wrong, and a button to get Nookly again.
+fn draw_addon_missing(ui: &mut Ui, body: Rect, picture: fn(&mut Ui, Rect), name: &str, id: u32) {
+    let mut c = body.centered(440.0, 320.0);
     picture(ui, c.cut_top(140.0, 22.0).centered(260.0, 140.0));
     ui.text(name, c.cut_top(28.0, 8.0), 20.0, col::TEXT, Weight::Semi, Align::Center);
-    let badge = c.cut_top(22.0, 12.0).centered(118.0, 22.0);
-    ui.fill_rr(badge, 11.0, accent.with_a(0.2));
-    ui.text("Optional add-on", badge, 11.0, accent, Weight::Semi, Align::Center);
-    ui.text_wrap(about, c.cut_top(64.0, 14.0), 12.0, col::DIM, Weight::Regular, Align::Center);
-    let b = c.cut_top(34.0, 10.0).centered(200.0, 34.0);
-    match state {
-        crate::modules::update::AddOn::Busy => {
-            ui.fill_rr(b, 17.0, accent.with_a(0.2));
-            ui.text("Downloading\u{2026}", b, 12.5, accent, Weight::Semi, Align::Center);
-        }
-        crate::modules::update::AddOn::Failed(why) => {
-            ui.button_accent(b, "Try again", id, accent);
-            ui.text(&format!("Couldn't get it: {why}"), c.cut_top(18.0, 0.0), 11.0, col::RED, Weight::Regular, Align::Center);
-        }
-        crate::modules::update::AddOn::Idle => {
-            ui.button_accent(b, get, id, accent);
-            ui.text(note, c.cut_top(18.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Center);
-        }
-    }
-}
-
-/// The Taskbar tab before the add-on is installed.
-fn draw_taskbar_get(ui: &mut Ui, body: Rect) {
-    draw_addon_get(
-        ui,
-        body,
-        taskbar_picture,
-        "Nookly Taskbar",
-        "A taskbar in the notch's shape and theme: Start, search, your apps, widgets (clock, date, weather, music, system...) and notifications. It's not part of the Nookly download, so Nookly stays small: get it only if you want it. It runs only while it's switched on.",
-        "Download taskbar",
-        "Under 1 MB, from this version's GitHub release (checked before it's installed)",
-        crate::modules::update::TASKBAR.state(),
-        S_BAR_GET,
-    );
+    ui.text_wrap("Its file is missing from Nookly's folder. Install Nookly again to bring it back: your settings and data stay.", c.cut_top(40.0, 14.0), 12.0, col::DIM, Weight::Regular, Align::Center);
+    ui.button_accent(c.cut_top(34.0, 10.0).centered(200.0, 34.0), "Download Nookly", id, col::ACCENT);
 }
 
 /// A little screen with a window, flakes falling and a few resting on the
@@ -2970,21 +2932,6 @@ fn ambience_picture(ui: &mut Ui, ill: Rect) {
             ui.fill_rr_raw(flake, 2.2, hex(0xF5F5F7));
         }
     }
-}
-
-/// The Ambience tab before the add-on is installed.
-fn draw_ambience_get(ui: &mut Ui, body: Rect) {
-    draw_addon_get(
-        ui,
-        body,
-        ambience_picture,
-        "Nookly Ambience",
-        "Snow, rain, petals, leaves or sand drifting over your desktop and settling on the edges of your windows. It never takes a click, and it's not part of the Nookly download: get it only if you want it. It runs only while it's switched on.",
-        "Download Ambience",
-        "From this version's GitHub release (checked before it's installed)",
-        crate::modules::update::AMBIENCE.state(),
-        S_AMB_GET,
-    );
 }
 
 /// What can fall (setting key, name), and the winds (value, name).
@@ -3054,11 +3001,6 @@ fn draw_ambience_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, 
     switch_row(ui, tight, a, "Rests in full screen", "Games, videos and slides", amb_on(st, "amb_fullscreen"), S_AMB_FULLSCREEN);
     switch_row(ui, tight, pair, "Rests on battery", "Saves power while unplugged", amb_on(st, "amb_battery"), S_AMB_BATTERY);
     let b = c.cut_bottom(30.0, 0.0);
-    let rm = Rect::new(b.r() - 150.0, b.y, 150.0, 30.0);
-    // (In the Store's package it can't be deleted on its own.)
-    if !crate::packaged::is() {
-        ui.button(rm, "Remove Ambience", S_AMB_REMOVE);
-    }
     let fps60 = st.extra.get("amb_fps").is_some_and(|v| v == "60");
     for (i, (cell, name)) in Rect::new(b.x, b.y, 250.0_f32.min(b.w - 170.0), 30.0).columns(2, 6.0).into_iter().zip(["30 fps \u{00B7} lighter", "60 fps \u{00B7} smoother"]).enumerate() {
         ui.chip(cell, name, S_AMB_FPS + i as u32, fps60 == (i == 1), accent);
@@ -3135,11 +3077,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                 ui.chip(cell, name, S_BAR_SIZE + i as u32, size == i, accent);
             }
             let b = c.cut_bottom(30.0, 0.0);
-            let rm = Rect::new(b.r() - 150.0, b.y, 150.0, 30.0);
-            if !crate::packaged::is() {
-                ui.button(rm, "Remove taskbar", S_BAR_REMOVE);
-            }
-            ui.text("The add-on runs only while it's on.", Rect::new(b.x, b.y, b.w - 160.0, 30.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
+            ui.text("It runs only while it's on.", b, 11.0, col::FAINT, Weight::Regular, Align::Left);
         }
         3 => {
             // The theme: the notch's, or one of its own (the same picker).
@@ -3658,15 +3596,12 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_ALERT_VIEW => "Reminder sound, volume bar and Windows notifications",
         481 => "Off, small inside the closed notch, or a pop-up, for each kind of alert",
         S_TAB => "Everything about the notch",
-        3 => "Nookly's own taskbar, in the notch's style (an optional add-on)",
+        3 => "Nookly's own taskbar, in the notch's style (optional)",
         S_MASTER => "Turn the whole notch on or off. Off: it hides and none of its features run",
         S_MASTER_TASKBAR => "Use Nookly's taskbar instead of Windows' own (off: Windows' taskbar comes back)",
-        S_BAR_GET => "Download the taskbar add-on (under 1 MB) and install it on this PC",
-        S_BAR_REMOVE => "Turn the taskbar off and delete the add-on from this PC",
-        S_TAB_AMBIENCE => "Snow, rain, petals, leaves or sand on your desktop (an optional add-on)",
+        S_BAR_GET | S_AMB_GET => "Open Nookly's download page on GitHub",
+        S_TAB_AMBIENCE => "Snow, rain, petals, leaves or sand on your desktop (optional)",
         S_MASTER_AMBIENCE => "Show the Ambience effect on your desktop, or not",
-        S_AMB_GET => "Download the Ambience add-on and install it on this PC",
-        S_AMB_REMOVE => "Turn Ambience off and delete the add-on from this PC",
         i if (S_AMB_FX..S_AMB_FX + AMB_FX.len() as u32).contains(&i) => "Let this fall on your desktop, or not (pick as many as you like)",
         i if (S_AMB_AMOUNT..S_AMB_AMOUNT + 3).contains(&i) => "How much falls at once",
         i if (S_AMB_WIND..S_AMB_WIND + AMB_WIND.len() as u32).contains(&i) => "Which way the wind blows (stormy: strong gusts that turn about)",

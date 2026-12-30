@@ -132,8 +132,16 @@ if ($SkipInstaller) { return }
 
 # The installer is nookly.exe itself under the setup name: started as
 # NooklySetup-<version>.exe it shows Nookly's own install window and copies
-# itself into place (src/setup.rs). No Inno Setup needed.
+# itself into place (src/setup.rs). No Inno Setup needed. The taskbar and
+# Ambience follow it in the same file, then a mark and the three lengths.
 New-Item -ItemType Directory $OutDir -Force | Out-Null
 $setup = Join-Path $OutDir "NooklySetup-$version.exe"
-Copy-Item $exe $setup -Force
+$parts = @('nookly.exe', 'nookly-taskbar.exe', 'nookly-ambience.exe') | ForEach-Object { , [IO.File]::ReadAllBytes("$PSScriptRoot\target\release\$_") }
+$out = [IO.File]::Create($setup)
+try {
+    foreach ($p in $parts) { $out.Write($p, 0, $p.Length) }
+    $mark = [Text.Encoding]::ASCII.GetBytes('NOOKLY+2')
+    $out.Write($mark, 0, 8)
+    foreach ($p in $parts) { $out.Write([BitConverter]::GetBytes([uint64]$p.Length), 0, 8) }
+} finally { $out.Close() }
 Write-Host "Installer: $setup"

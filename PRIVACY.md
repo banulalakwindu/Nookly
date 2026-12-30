@@ -95,16 +95,13 @@ information to them:
    request.
 2. **GitHub** (updates), shortly after start and about twice a day: it asks
    for the latest release number, and when you click **Update**, downloads
-   the installer. When you download an add-on in Settings (Taskbar or
-   Ambience), that add-on's file comes from the same release, and again
-   when Nookly updates. GitHub's privacy statement applies to those
-   requests.
+   the installer. GitHub's privacy statement applies to those requests.
    The automatic checks can be turned off in the installer ("Check for
    updates automatically") or in Settings > General; **Check for updates**
    still works when you click it.
    Nookly from the Microsoft Store asks the Store instead of GitHub, through
    Windows, and the Store installs the update when you click **Update** (or
-   by itself, as you set it there). The add-ons come with it. Microsoft's
+   by itself, as you set it there). Microsoft's
    privacy statement applies to those requests.
 3. **[Open-Meteo](https://open-meteo.com)** (weather), only while you have
    the **Weather** widget switched on in Settings > Widgets: about every 30

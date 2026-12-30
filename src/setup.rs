@@ -1,8 +1,9 @@
 //! Nookly's own installer, in Nookly's style and theme. There is no separate
 //! setup program: `NooklySetup-<version>.exe` is nookly.exe itself under
 //! another name. Started under that name (or with `--setup`), it shows the
-//! install window and copies itself into place, so the download is no
-//! bigger than the app.
+//! install window and copies itself into place. The taskbar and Ambience
+//! come with it, at the end of the file (`build.ps1` puts them there), and
+//! go beside nookly.exe: both are off until they're switched on in Settings.
 //!
 //! It installs for the current user only (no admin rights):
 //! `%LOCALAPPDATA%\Programs\Nookly\nookly.exe` (or where Nookly already
@@ -144,24 +145,68 @@ fn close_running() -> bool {
     }
 }
 
-/// Copy, retrying while the old exe is still being released.
-fn copy_retry(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut last = Ok(0);
+/// The add-ons' files, in the order they have in the installer.
+const ADDONS: [&str; 2] = ["nookly-taskbar.exe", "nookly-ambience.exe"];
+
+/// The last 32 bytes of an installer: this, then the length of nookly.exe
+/// and of each add-on (u64, little-endian), which are all there is before it.
+const MARK: &[u8; 8] = b"NOOKLY+2";
+
+/// nookly.exe and the add-ons inside an installer. None: it carries none
+/// (or it isn't all there).
+fn parts(file: &[u8]) -> Option<[&[u8]; 3]> {
+    let (body, foot) = file.split_at_checked(file.len().checked_sub(32)?)?;
+    if &foot[..8] != MARK {
+        return None;
+    }
+    let mut rest = body;
+    let mut out: [&[u8]; 3] = [&[]; 3];
+    for (k, part) in out.iter_mut().enumerate() {
+        let n = u64::from_le_bytes(foot[8 + k * 8..16 + k * 8].try_into().ok()?);
+        (*part, rest) = rest.split_at_checked(usize::try_from(n).ok()?)?;
+        if !part.starts_with(b"MZ") {
+            return None;
+        }
+    }
+    rest.is_empty().then_some(out)
+}
+
+/// Put an exe in place. One that's still running can't be written over, but
+/// it can be renamed away; the old one comes back if the new one can't go in.
+fn place(bytes: &[u8], to: &Path) -> std::io::Result<()> {
+    let (new, old) = (to.with_extension("new"), to.with_extension("old"));
+    std::fs::write(&new, bytes)?;
+    let _ = std::fs::remove_file(&old);
+    if to.exists() {
+        std::fs::rename(to, &old)?;
+    }
+    if let Err(e) = std::fs::rename(&new, to) {
+        let _ = std::fs::rename(&old, to);
+        return Err(e);
+    }
+    let _ = std::fs::remove_file(&old);
+    Ok(())
+}
+
+/// Place, retrying while the old exe is still being released.
+fn place_retry(bytes: &[u8], to: &Path) -> std::io::Result<()> {
+    let mut last = Ok(());
     for _ in 0..40 {
-        last = std::fs::copy(from, to);
+        last = place(bytes, to);
         if last.is_ok() {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    last.map(|_| ())
+    last
 }
 
 /// What the install does, step by step (`--setup --dry-run` prints it).
 pub fn plan(dir: &Path, startup: bool, desktop: bool) -> Vec<String> {
     let mut v = vec![
         "close Nookly if it is running".to_string(),
-        format!("copy this exe to {}", dir.join("nookly.exe").display()),
+        format!("copy nookly.exe to {}", dir.join("nookly.exe").display()),
+        format!("copy {} beside it (off until switched on)", ADDONS.join(" and ")),
         format!("write {}", dir.join("LICENSE.txt").display()),
     ];
     if let Some(l) = start_menu_link() {
@@ -273,7 +318,24 @@ fn install(dir: &Path, startup: bool, desktop: bool, quiet: bool) -> std::result
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let same = std::fs::canonicalize(&me).ok() == std::fs::canonicalize(&target).ok();
     if !same {
-        copy_retry(&me, &target).map_err(|e| format!("Couldn't copy Nookly to {}: {e}", dir.display()))?;
+        let file = std::fs::read(&me).map_err(|e| e.to_string())?;
+        let put = |bytes: &[u8], name: &str| place_retry(bytes, &dir.join(name)).map_err(|e| format!("Couldn't copy {name} to {}: {e}", dir.display()));
+        if let Some([nookly, addons @ ..]) = parts(&file) {
+            for (name, bytes) in ADDONS.iter().zip(addons) {
+                put(bytes, name)?;
+            }
+            put(nookly, "nookly.exe")?;
+        } else {
+            // A plain nookly.exe started with --setup: what was built with it.
+            let beside: Vec<Vec<u8>> = ADDONS.iter().filter_map(|n| std::fs::read(me.with_file_name(n)).ok()).collect();
+            if beside.len() != ADDONS.len() {
+                return Err("This installer isn't complete. Download it again from Nookly's GitHub page.".into());
+            }
+            for (name, bytes) in ADDONS.iter().zip(&beside) {
+                put(bytes, name)?;
+            }
+            put(&file, "nookly.exe")?;
+        }
     }
     let _ = std::fs::write(dir.join("LICENSE.txt"), LICENSE);
     unsafe {
@@ -306,7 +368,7 @@ fn install(dir: &Path, startup: bool, desktop: bool, quiet: bool) -> std::result
     // Windows' Settings > Apps entry.
     let h = reg_open(UNINSTALL_KEY).ok_or("Couldn't register Nookly with Windows")?;
     let exe = target.display().to_string();
-    let size_kb = std::fs::metadata(&target).map_or(0, |m| (m.len() / 1024) as u32);
+    let size_kb: u32 = ["nookly.exe"].iter().chain(&ADDONS).filter_map(|n| std::fs::metadata(dir.join(n)).ok()).map(|m| (m.len() / 1024) as u32).sum();
     reg_sz(h, "DisplayName", "Nookly");
     reg_sz(h, "DisplayVersion", crate::modules::update::VERSION);
     reg_sz(h, "Publisher", "Banula Lakwindu");
@@ -351,4 +413,46 @@ fn tell(theme: crate::gfx::Theme, title: &str, body: &str) {
         },
         theme,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installer(parts: [&[u8]; 3]) -> Vec<u8> {
+        let mut f = parts.concat();
+        f.extend_from_slice(MARK);
+        for p in parts {
+            f.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        }
+        f
+    }
+
+    #[test]
+    fn the_installer_carries_all_three() {
+        let p: [&[u8]; 3] = [b"MZ nookly", b"MZ taskbar!", b"MZ ambience"];
+        assert_eq!(parts(&installer(p)), Some(p));
+    }
+
+    #[test]
+    fn one_that_is_cut_short_or_plain_is_refused() {
+        let f = installer([b"MZ nookly", b"MZ taskbar!", b"MZ ambience"]);
+        assert_eq!(parts(&f[..f.len() - 1]), None);
+        assert_eq!(parts(&f[1..]), None);
+        assert_eq!(parts(b"MZ nookly"), None);
+        assert_eq!(parts(&installer([b"MZ nookly", b"", b"MZ ambience"])), None);
+    }
+
+    #[test]
+    fn a_file_is_replaced_and_nothing_is_left_over() {
+        let dir = std::env::temp_dir().join(format!("nookly-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("nookly-taskbar.exe");
+        for bytes in [b"MZ one", b"MZ two"] {
+            place(bytes, &to).unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

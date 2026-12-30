@@ -1236,12 +1236,12 @@ pub fn selftest() -> String {
                 out += &format!("{:<4} Taskbar > Other screens has its own choices\n", if !was && shown && hidden { "OK" } else { "FAIL" });
             }
             // Ambience tab: the same as the taskbar's (a Download button
-            // without the add-on; with it, the switch turns it on and off and
-            // Remove shows), and the self-test never starts it.
+            // when its exe is missing; else the switch turns it on and off and
+            // its options show), and the self-test never starts it.
             let tab = a.sw_click_id(S_TAB_AMBIENCE) && a.swin.as_ref().is_some_and(|sw| sw.tab == 2);
             out += &a.sw_snap("settings: ambience");
             let installed = amb_exe().is_some();
-            let shows = a.sw_has(S_MASTER_AMBIENCE) && if installed { a.sw_has(S_AMB_REMOVE) } else { a.sw_has(S_AMB_GET) };
+            let shows = a.sw_has(S_MASTER_AMBIENCE) && if installed { a.sw_has(S_AMB_FPS) } else { a.sw_has(S_AMB_GET) };
             if let Some(h) = a.sw_hits().iter().find(|h| h.id == S_MASTER_AMBIENCE).copied() {
                 a.sw_click(h.rect.cx(), h.rect.cy());
             }
