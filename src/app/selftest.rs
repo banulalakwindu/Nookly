@@ -41,6 +41,9 @@ pub fn selftest() -> String {
         // second for nothing (one did, for a watcher that wasn't running).
         {
             let was = (std::mem::take(&mut a.toast), std::mem::take(&mut a.queue), std::mem::replace(&mut a.expanded, false));
+            // (The taskbar in use on this PC isn't this test's: its widgets
+            // are read each second while someone is at the PC.)
+            let bar = std::mem::replace(&mut a.bar_out, false);
             a.run_tick(true);
             let soon = crate::time::unix_now() + 1.5;
             let asks: Vec<&str> = a.due.iter().enumerate().filter(|(_, d)| **d < soon).map(|(i, _)| a.modules[i].title()).collect();
@@ -54,6 +57,7 @@ pub fn selftest() -> String {
             a.run_tick(false);
             out += &format!("{:<4} open: the look each second isn't put off\n", if a.minute_at == whole { "OK" } else { "FAIL" });
             (a.toast, a.queue, a.expanded) = was;
+            a.bar_out = bar;
         }
         a.settings.personality = true;
         a.settings.style = NotchStyle::Full;
