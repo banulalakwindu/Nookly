@@ -55,6 +55,25 @@ const GRAVITY: f32 = 2400.0;
 /// it's seen from further away).
 const METRE: f32 = GRAVITY / 9.81;
 
+/// How fast a snowflake `d` px across falls through still air (px/s at 96
+/// dpi). Flakes are loose and light: a big one hardly falls faster than a
+/// small one, as its size to the power 0.16 (Locatelli and Hobbs, 1974).
+fn snow_falls(d: f32) -> f32 {
+    66.0 * (d / 5.0).powf(0.16)
+}
+/// A flake's mass goes as its size squared (theirs too): this size brings
+/// one flake's worth of snow to a pile.
+const FLAKE: f32 = 6.3;
+
+/// How fast a sand grain drawn `d` px across falls (px/s at 96 dpi). They
+/// stand for grains of 0.15 to 0.45 mm, 1 to 3 m/s in air (Ferguson and
+/// Church, 2004): there the size matters nearly in full.
+fn sand_falls(d: f32) -> f32 {
+    let m = (0.15 + (d - 1.4).max(0.0) * 0.3) * 1e-3;
+    let rg = (2650.0 - 1.2) / 1.2 * 9.81;
+    rg * m * m / (18.0 * 1.5e-5 + (0.75 * rg * m * m * m).sqrt()) * METRE
+}
+
 /// When things fall in front of windows too: the nearest of them (by `z`)
 /// do, the rest still land on the edges.
 const IN_FRONT: f32 = 0.45;
@@ -138,6 +157,10 @@ pub struct Pile {
     bead: Vec<f32>,
     /// There may be sand in its snow.
     gritty: bool,
+    /// `cap` of every column, for snow and for sand (looked up by all that
+    /// lands), and what it was worked out for.
+    caps: [Vec<f32>; 2],
+    caps_for: (i32, f32, f32),
     /// Where its window was, and when (for riding along / shaking off).
     at: (i32, i32),
     when: Instant,
@@ -188,6 +211,8 @@ impl Pile {
             seed,
             bead: Pile::beads(n, seed),
             gritty: false,
+            caps: Default::default(),
+            caps_for: Default::default(),
             at: (x0, y),
             when: Instant::now(),
             moved: None,
@@ -250,31 +275,51 @@ impl Pile {
     /// Slopes steeper than snow holds slide down, and what reaches an end
     /// goes over it.
     fn relax(&mut self, slope: f32) {
-        let n = self.h.len();
+        let pairs = self.h.len().saturating_sub(1);
+        // (Only by where something moved last time: the rest still holds.)
+        let (mut lo, mut hi) = (0, pairs);
         for pass in 0..8 {
-            for k in 0..n.saturating_sub(1) {
-                let a = if pass % 2 == 0 { k } else { n - 2 - k };
+            let ahead = pass % 2 == 0;
+            let (mut from, mut to) = (pairs, 0);
+            let mut at = if ahead { lo } else { hi };
+            while if ahead { at < hi.max(to) } else { at > lo.min(from) } {
+                let a = if ahead { at } else { at - 1 };
+                at = if ahead { at + 1 } else { at - 1 };
                 let d = (self.depth(a) - self.curve(a).0) - (self.depth(a + 1) - self.curve(a + 1).0);
                 if d > slope {
                     self.shift(a, a + 1, (d - slope) * 0.5);
                 } else if d < -slope {
                     self.shift(a + 1, a, (-d - slope) * 0.5);
+                } else {
+                    continue;
                 }
+                from = from.min(a.saturating_sub(1));
+                to = to.max((a + 2).min(pairs));
             }
-            self.over_the_ends();
+            if self.over_the_ends() {
+                (from, to) = (0, pairs);
+            }
+            if from >= to {
+                break;
+            }
+            (lo, hi) = (from, to);
         }
     }
 
-    fn over_the_ends(&mut self) {
+    /// What lies too steeply round an end goes over it. Did any?
+    fn over_the_ends(&mut self) -> bool {
         let n = self.h.len();
+        let mut any = false;
         for c in (0..n).take_while(|&c| c < 40).chain((0..n).rev().take(40)) {
-            if self.too_steep(c) {
+            if self.too_steep(c) && self.depth(c) > 0.0 {
+                any = true;
                 let k = if c < n / 2 { 0 } else { 1 };
                 let grit = std::mem::take(&mut self.grit[c]).min(self.h[c]);
                 self.spill[k] += std::mem::take(&mut self.h[c]) - grit;
                 self.spill_sand[k] += std::mem::take(&mut self.sd[c]) + grit;
             }
         }
+        any
     }
 
     /// Take column c down to `to`; what's taken joins (snow, sand).
@@ -416,6 +461,14 @@ impl Pile {
         let e = ((from_end - steep) / (self.round - steep + max.max(6.0 * scale) * 2.2)).clamp(0.0, 1.0);
         max * wave * (e * std::f32::consts::FRAC_PI_2).sin()
     }
+    /// Have `caps` right for where it is now.
+    fn know_caps(&mut self, scale: f32) {
+        let now = (self.x0, self.round, scale);
+        if self.caps[0].len() != self.h.len() || self.caps_for != now {
+            self.caps = [SNOW_DEEP, SAND_DEEP].map(|max| (0..self.h.len()).map(|c| self.cap(c, max * scale, scale)).collect());
+            self.caps_for = now;
+        }
+    }
     /// How far the edge curves down at column c (a window's rounded
     /// corner), and how near the end that is (1: past the curve).
     fn curve(&self, c: usize) -> (f32, f32) {
@@ -450,9 +503,18 @@ impl Pile {
     fn from_end(&self, c: usize) -> f32 {
         (c.min(self.h.len() - 1 - c) as i32 * COL) as f32
     }
-    /// Mostly sand (it holds a little less steeply than snow).
-    fn sandy(&self) -> bool {
-        self.sd.iter().sum::<f32>() > self.h.iter().sum::<f32>()
+    /// How steep what lies here stands (px a column).
+    fn slope(&self) -> f32 {
+        // (Every eighth column tells as much.)
+        let some = |v: &[f32]| v.iter().step_by(8).sum::<f32>() * 8.0;
+        let sand = some(&self.sd);
+        if sand <= some(&self.h) {
+            1.5
+        } else if self.soaked > 0.1 * sand {
+            WET_SLOPE
+        } else {
+            1.3
+        }
     }
     /// Strong wind takes the top of what lies here along with it, column by
     /// column, and off the end it blows toward.
@@ -651,6 +713,12 @@ pub enum Wind {
     /// Strong gusts that turn about now and then.
     Storm,
 }
+
+/// How deep snow and sand lie at most (px at 96 dpi).
+const SNOW_DEEP: f32 = 14.0;
+const SAND_DEEP: f32 = 10.0;
+/// How steep wet sand stands (px a column: 45 degrees; dry sand 33).
+const WET_SLOPE: f32 = 2.0;
 
 /// How often water on the edges is moved on, seconds.
 const FLOW: f32 = 1.0 / 30.0;
@@ -892,7 +960,7 @@ impl World {
         // (Sand in the air falls as the new wind lets it.)
         for i in 0..wd.steady {
             if wd.kind[i] == Kind::Sand {
-                wd.term[i] = wd.sand_pace();
+                wd.term[i] = wd.sand_pace(wd.size[i]);
             }
         }
         if !settles {
@@ -997,9 +1065,10 @@ impl World {
 
     /// How fast a grain of sand falls: straight down in still air (it's
     /// heavy for its size); the stronger the wind, the longer it's held up.
-    fn sand_pace(&mut self) -> f32 {
+    fn sand_pace(&mut self, size: f32) -> f32 {
         let held = self.strength().sqrt();
-        (330.0 + (20.0 - 330.0) * held) * self.rng.range(0.7, 1.3) * self.scale
+        let still = sand_falls(size / self.scale);
+        (still + (20.0 - still) * held) * self.rng.range(0.9, 1.1) * self.scale
     }
 
     fn spawn_top(&mut self, i: usize) {
@@ -1033,12 +1102,15 @@ impl World {
             }
             Kind::Sand => {
                 self.size[i] = self.rng.range(1.4, 2.4) * s;
-                self.vy[i] = self.sand_pace();
+                self.vy[i] = self.sand_pace(self.size[i]);
             }
             _ => {
-                let d = self.rng.range(3.0, 9.0) * s;
-                self.size[i] = d;
-                self.vy[i] = (22.0 + d / s * 8.0) * s;
+                // Many small flakes, few big ones (as measured in snowfall:
+                // the number drops off exponentially with size). Each its
+                // own shape, so a little faster or slower than its size says.
+                let d = (3.5 - (1.0 - self.rng.next()).max(1e-6).ln() * 2.5).min(11.0);
+                self.size[i] = d * s;
+                self.vy[i] = snow_falls(d) * self.rng.range(0.85, 1.15) * s;
             }
         }
         // In the rain the rest is wet and heavy: snow comes down as sleet,
@@ -1113,7 +1185,7 @@ impl World {
         let life = if vy < 0.0 { 0.6 } else { 0.0 };
         if let Some(i) = self.spawn(kind, x, y, vx, vy, s, life) {
             self.hue[i] = 0;
-            self.term[i] = if kind == Kind::Sand { self.sand_pace() } else { self.pace(kind, s) };
+            self.term[i] = if kind == Kind::Sand { self.sand_pace(s) } else { self.pace(kind, s) };
         }
     }
 
@@ -1340,7 +1412,7 @@ impl World {
         match kind {
             Kind::Petal => 70.0 * s,
             Kind::Leaf => 110.0 * s,
-            _ => (22.0 + size / s * 8.0) * s,
+            _ => snow_falls(size / s) * s,
         }
     }
 
@@ -1349,11 +1421,7 @@ impl World {
     /// on water melts in, or soaks it up as slush.
     fn settle(&mut self, owner: isize, x: f32, sand: bool) {
         let scale = self.scale;
-        let (max, amount, slope) = if sand {
-            (10.0 * scale, 0.5 * scale, 1.3 * scale)
-        } else {
-            (14.0 * scale, 0.8 * scale, 1.5 * scale)
-        };
+        let (amount, slope) = if sand { (0.5 * scale, 1.3 * scale) } else { (0.8 * scale, 1.5 * scale) };
         {
             let Some(p) = self.piles.get_mut(&owner) else { return };
             let Some(mut c) = p.col(x) else { return };
@@ -1369,8 +1437,11 @@ impl World {
                 p.w[c] -= soak;
                 p.wet = (p.wet - soak).max(0.0);
             }
+            p.know_caps(scale);
             let n = p.h.len();
             let depth = |p: &Pile, c: usize| p.h[c] + p.sd[c];
+            // (Wet sand sticks together: it stands steeper.)
+            let slope = if sand && p.soggy(c) > 0.3 { WET_SLOPE * scale } else { slope };
             // Slide down to where it rests.
             for _ in 0..12 {
                 let here = depth(p, c);
@@ -1393,7 +1464,7 @@ impl World {
             let mut placed = false;
             let mut at_end = false;
             for _ in 0..n {
-                if depth(p, c) + amount <= p.cap(c, max, scale) {
+                if depth(p, c) + amount <= p.caps[sand as usize][c] {
                     if sand && p.h[c] > 1.0 {
                         // On snow it lies in it: sandy snow (the sand is
                         // left when that melts).
@@ -1468,7 +1539,7 @@ impl World {
             }
             if p.active > 0.0 {
                 p.active -= dt;
-                p.relax(if p.sandy() { 1.3 } else { 1.5 } * scale);
+                p.relax(p.slope() * scale);
             }
             // Over the ends: lumps of all sizes, a few at a time (bigger
             // when much goes at once). Each starts where the snow stops on
@@ -1762,7 +1833,7 @@ impl World {
             if !(0..p.h.len()).any(|c| p.depth(c) > 0.0) {
                 continue;
             }
-            p.shove(from, rel, if p.sandy() { 1.3 } else { 1.5 } * scale, 58.0 * scale);
+            p.shove(from, rel, p.slope() * scale, 58.0 * scale);
             // Its top is always coming down: lumps roll off it, most back
             // over the pointer, and pushed fast some fly ahead.
             let fast = (pt.vx.abs() / (900.0 * scale)).min(1.0);
@@ -2072,7 +2143,7 @@ impl World {
                 p.h.iter_mut().for_each(|h| *h = (*h - m).max(0.0));
                 // A heap settles, bit by bit, to what snow lies like.
                 for c in 0..p.h.len() {
-                    let over = p.depth(c) - p.cap(c, 14.0 * scale, scale);
+                    let over = p.depth(c) - p.cap(c, SNOW_DEEP * scale, scale);
                     if over > 0.0 {
                         p.h[c] = (p.h[c] - over * 0.05).max(0.0);
                     }
@@ -2100,7 +2171,7 @@ impl World {
         self.stir(dt);
         self.plow(scene);
         self.tumble(dt);
-        let mut landed: Vec<(isize, f32, bool)> = Vec::new();
+        let mut landed: Vec<(isize, f32, bool, f32)> = Vec::new();
         let mut lie: Vec<(usize, isize, f32)> = Vec::new();
         let mut hits: Vec<(Option<isize>, f32, f32, f32, f32)> = Vec::new();
         let mut down: Vec<(isize, f32, f32, f32)> = Vec::new();
@@ -2211,14 +2282,17 @@ impl World {
                 let thrown = matches!(kind, Kind::Snow | Kind::Sand | Kind::Petal | Kind::Leaf) && self.life[i] > 0.0;
                 if thrown {
                     self.life[i] -= dt;
-                    self.vy[i] += GRAVITY * 0.5 * scale * dt;
+                    // (A grain is heavy enough to feel nearly all of it;
+                    // the air holds the lighter things back.)
+                    self.vy[i] += GRAVITY * if kind == Kind::Sand { 1.0 } else { 0.5 } * scale * dt;
                     if self.vy[i] > self.term[i] {
                         self.life[i] = 0.0;
                     }
                     fall = self.vy[i];
                 } else if matches!(kind, Kind::Snow | Kind::Sand | Kind::Petal | Kind::Leaf) {
                     // Drag: back to its own falling speed after a push.
-                    self.vy[i] += (self.term[i] - self.vy[i]) * (dt / 0.35).min(1.0);
+                    let tau = if kind == Kind::Sand { (self.term[i] / (GRAVITY * scale)).max(0.05) } else { 0.35 };
+                    self.vy[i] += (self.term[i] - self.vy[i]) * (dt / tau).min(1.0);
                     fall = self.vy[i];
                 }
                 let mut hv = match kind {
@@ -2250,22 +2324,38 @@ impl World {
                         let usual = if leaf { 17.0 } else { 9.0 } * scale;
                         let a = self.t * om * (usual / self.size[i]).sqrt() + self.phase[i];
                         self.vx[i] += (air - self.vx[i]) * (dt / tau).min(1.0);
-                        if !thrown {
-                            // Slow where it turns about, tipped up; fast in
-                            // the middle of its swing.
-                            fall = self.vy[i] * (0.45 + 1.1 * a.cos() * a.cos());
-                        }
                         let tumble = leaf && self.phase[i] > 4.4;
                         if tumble {
-                            self.rot[i] += (2.2 + self.phase[i] * 0.3) * dt * if self.hue[i] % 2 == 0 { 1.0 } else { -1.0 };
+                            // End over end, the smaller the quicker, and
+                            // carried off to the side it turns toward: a
+                            // spinning plate has lift (Andersen, Pesavento
+                            // and Wang, 2005; less for round things,
+                            // Tinklenberg and others, 2023).
+                            let way = if self.hue[i] % 2 == 0 { 1.0 } else { -1.0 };
+                            let spin = 0.7 * self.term[i] / self.size[i];
+                            self.rot[i] = (self.rot[i] + spin * dt * way) % std::f32::consts::TAU;
+                            if !thrown {
+                                fall = self.vy[i] * (1.0 + 0.35 * (2.0 * self.rot[i]).cos());
+                            }
+                            // (Not while it is still flung.)
+                            self.vx[i] + if thrown { 0.0 } else { way * 0.4 * self.term[i] }
                         } else {
+                            if !thrown {
+                                // Fast in the middle of its swing; tipped up
+                                // at the turn it stops, even rises a little,
+                                // and swoops back (measured there too).
+                                fall = self.vy[i] * (1.0 + if leaf { 1.1 } else { 0.9 } * (2.0 * a).cos());
+                            }
                             self.rot[i] = (if leaf { 0.9 } else { 0.7 }) * a.sin() + self.phase[i] * 0.2;
+                            self.vx[i] + glide * scale * a.cos()
                         }
-                        self.vx[i] + glide * scale * a.cos()
                     }
                     Kind::Sand => {
                         // Carried by the wind, with a little turbulence.
-                        self.vx[i] += (air - self.vx[i]) * (dt / 0.25).min(1.0);
+                        // (The heavier the grain, the later it follows.)
+                        // (Its fall speed over gravity, as a straight line.)
+                        let tau = (0.1 + (self.size[i] / scale - 1.4) * 0.2).max(0.05);
+                        self.vx[i] += (air - self.vx[i]) * (dt / tau).min(1.0);
                         if !thrown {
                             fall = self.vy[i] + (self.t * 3.0 + self.phase[i] * 5.0).sin() * air.abs() * 0.1;
                         }
@@ -2376,7 +2466,7 @@ impl World {
                 match kind {
                     Kind::Snow => {
                         if self.opt.build_up {
-                            landed.push((owner, x, false));
+                            landed.push((owner, x, false, self.size[i]));
                         }
                         true
                     }
@@ -2386,12 +2476,12 @@ impl World {
                         let soggy = self.piles.get(&owner).is_some_and(|p| p.wet > 0.01 || p.col(x).is_some_and(|c| p.soggy(c) > 0.3));
                         if !soggy && self.air(y).abs() > 150.0 * scale && self.rng.next() < 0.6 {
                             self.y[i] = top - 1.0;
-                            self.vy[i] = -self.rng.range(60.0, 150.0) * scale;
+                            self.vy[i] = -self.rng.range(90.0, 210.0) * scale;
                             self.life[i] = 0.5;
                             false
                         } else {
                             if self.opt.build_up {
-                                landed.push((owner, x, true));
+                                landed.push((owner, x, true, self.size[i]));
                             }
                             true
                         }
@@ -2429,8 +2519,13 @@ impl World {
             }
         }
         self.landings += (landed.len() + hits.len() + lie.len()) as u64;
-        for (owner, x, sand) in landed {
-            self.settle(owner, x, sand);
+        for (owner, x, sand, size) in landed {
+            // As much as it weighs, spread over as wide as it is.
+            let worth = if sand { 1.0 } else { (size / (FLAKE * scale)).powi(2) };
+            for _ in 0..(worth + self.rng.next()) as usize {
+                let x = if sand { x } else { x + self.rng.range(-0.35, 0.35) * size };
+                self.settle(owner, x, sand);
+            }
         }
         for (i, owner, x) in lie {
             self.lie_down(i, owner, x);
@@ -2802,6 +2897,45 @@ mod tests {
             let us = |v: f64| v * 1e6 / 600.0;
             println!("{name:7} move {:6.1} (water {:5.1}) list {:6.1}, sprites {}, alive {}", us(a), us(f), us(b), n / 600, w.alive.iter().filter(|v| **v).count());
         }
+    }
+
+    /// Each kind falls as fast, on average, as it should (m/s for sand and
+    /// rain; snow's sizes hardly matter).
+    #[test]
+    fn falls_as_measured() {
+        let v = |d: f32| sand_falls(d) / METRE;
+        assert!((0.8..1.2).contains(&v(1.4)) && (2.6..3.3).contains(&v(2.4)), "{} {}", v(1.4), v(2.4));
+        assert!((1.1..1.25).contains(&(snow_falls(9.0) / snow_falls(3.0))));
+        let none = Scene::build(1920, 1080, &[], &[]);
+        for (k, kind) in KINDS.into_iter().enumerate() {
+            let mut w = world(1 << k, Wind::Still);
+            run(&mut w, &none, 5.0);
+            // How far each comes in two seconds, against its own pace.
+            let start: Vec<(f32, f32)> = (0..w.steady).map(|i| (w.y[i], w.term[i])).collect();
+            for _ in 0..240 {
+                w.step(1.0 / 120.0, &none);
+            }
+            let kept: Vec<f32> = (0..w.steady).filter(|&i| w.y[i] > start[i].0 && w.term[i] == start[i].1 && start[i].0 > 0.0).map(|i| (w.y[i] - start[i].0) / (2.0 * w.term[i])).collect();
+            // (Rain is through the screen sooner than that.)
+            if kind != Kind::Rain && kept.len() > 10 {
+                let mean = kept.iter().sum::<f32>() / kept.len() as f32;
+                assert!((0.85..1.15).contains(&mean), "{kind:?}: {mean} of its pace, {}", kept.len());
+            }
+        }
+    }
+
+    /// The snow that lands is as much as its flakes weigh.
+    #[test]
+    fn snow_adds_up() {
+        let s = one_window();
+        let mut w = World::new(snow(400), 1920.0, 1080.0, 1.0, opt(Wind::Still));
+        w.sync(&s);
+        w.melt_at = f32::MAX;
+        for _ in 0..30 * 30 {
+            w.step(1.0 / 30.0, &s);
+        }
+        let each = total(&w) / w.landings as f32 / 0.8;
+        assert!((0.8..1.2).contains(&each), "{each} a flake");
     }
 
     #[test]
@@ -3314,7 +3448,10 @@ mod tests {
                     reach.push((far[far.len() / 2], far[far.len() * 9 / 10]));
                 }
                 println!("{name}, end {end}: (half, most) reach {reach:.0?}");
-                assert!(reach[0].0 > 6.0 && reach[0].1 < 130.0, "{name} {reach:?}");
+                // (A leaf that comes off gently still sails off to a side,
+                // end over end, on its way down.)
+                let gently = if name.contains("leaves") { 185.0 } else { 130.0 };
+                assert!(reach[0].0 > 6.0 && reach[0].1 < gently, "{name} {reach:?}");
                 assert!(reach[2].1 > reach[0].1 * 1.3 && reach[2].1 > 60.0, "{name} {reach:?}");
             }
         }

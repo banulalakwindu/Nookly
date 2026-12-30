@@ -65,6 +65,19 @@ fn stage(args: &[String]) -> Option<ledges::Stage> {
     }
 }
 
+/// Tell a window of ours what Windows tells it when the display goes off or
+/// on (testing).
+fn say_display(hwnd: HWND, on: bool) {
+    let p = POWERBROADCAST_SETTING {
+        PowerSetting: GUID_CONSOLE_DISPLAY_STATE,
+        DataLength: 4,
+        Data: [on as u8],
+    };
+    unsafe {
+        SendMessageW(hwnd, WM_POWERBROADCAST, Some(WPARAM(PBT_POWERSETTINGCHANGE as usize)), Some(LPARAM(&p as *const _ as isize)));
+    }
+}
+
 /// Processor cycles this thread has used (not while it waits).
 fn cycles() -> u64 {
     #[link(name = "kernel32")]
@@ -503,6 +516,8 @@ fn main() {
         // Cycles spent moving things, listing what to draw, and drawing.
         let mut spent_on = [0u64; 3];
         let mut drawn = 0u64;
+        let display_off: Option<u32> = arg(&args, "--display-off");
+        let (mut told, mut frames_at) = (0, Vec::new());
         // (`--warm <seconds>`: as if it had been falling that long.)
         if let (Some(st), Some(warm)) = (stage, arg::<u32>(&args, "--warm")) {
             for sc in screens.iter_mut() {
@@ -558,6 +573,19 @@ fn main() {
                     // (Letting go drops the piles: make them again.)
                     SCENE_DIRTY.store(true, Ordering::Relaxed);
                     looked = Instant::now() - Duration::from_secs(5);
+                }
+            }
+            // (`--display-off <s>`: from then on, for three seconds, as if
+            // Windows said the display went off.)
+            if let Some(at) = display_off
+                && stage.is_some()
+            {
+                let s = start.elapsed().as_secs_f32() - at as f32;
+                let phase = if s < 0.0 { 0 } else if s < 3.0 { 1 } else { 2 };
+                if phase != told {
+                    told = phase;
+                    frames_at.push((frames, cpu_time()));
+                    say_display(screens[0].hwnd, phase != 1);
                 }
             }
             if looked.elapsed() >= Duration::from_secs(1) {
@@ -711,6 +739,9 @@ fn main() {
                     screens.iter().map(|s| s.gpu.tiles).sum::<u64>() as f64 / frames.max(1) as f64,
                     t.elapsed().as_secs_f64() * 20.0
                 );
+                for w in frames_at.windows(2) {
+                    report += &format!("display off: {} frames, {:?} of processor time in 3 s\n", w[1].0 - w[0].0, w[1].1 - w[0].1);
+                }
                 let wd = &sc.world;
                 report += &format!(
                     "landings {}, side touches {}, shakes {}, splashes {}, runs down sides {}, scooped {}\npresent failed {} last {:#x}\n{}",
