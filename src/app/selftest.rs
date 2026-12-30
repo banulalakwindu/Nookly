@@ -36,6 +36,10 @@ pub fn selftest() -> String {
         let fresh_tour = a.onboarding == Some(0) && a.mode() == Mode::Expanded;
         out += &format!("{:<4} first run opens the welcome tour\n", if fresh_tour { "OK" } else { "FAIL" });
         a.onboarding = None;
+        // A video that fills the screen of whoever uses this PC would hide the
+        // notch, and with it what the checks below look at. (Hiding for one
+        // has checks of its own, and is noted as "full screen right now".)
+        FORCE_VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
         a.tick();
         // As after installing, closed: no feature asks to be looked at each
         // second for nothing (one did, for a watcher that wasn't running).
@@ -56,6 +60,22 @@ pub fn selftest() -> String {
             std::thread::sleep(std::time::Duration::from_millis(300));
             a.run_tick(false);
             out += &format!("{:<4} open: the look each second isn't put off\n", if a.minute_at == whole { "OK" } else { "FAIL" });
+            // Closed: what a module asked for stays as it is while other
+            // things tick (else "in five seconds" never comes), and a whole
+            // tick that's overdue isn't put off to the next minute.
+            a.expanded = false;
+            a.run_tick(true);
+            let soon = crate::time::unix_now() + 5.0;
+            let asks = (0..a.due.len()).find(|&i| a.runs(i) && a.due[i] == crate::when::NEVER).unwrap_or(0);
+            a.due[asks] = soon;
+            a.run_tick(false);
+            a.run_tick(false);
+            let kept = a.due[asks] == soon;
+            a.whole_at -= 60.0;
+            a.run_tick(false);
+            let overdue = a.minute_at <= crate::time::unix_now();
+            out += &format!("{:<4} closed: what's due stays due while other things tick ({kept}, {overdue})\n", if kept && overdue { "OK" } else { "FAIL" });
+            a.tick();
             (a.toast, a.queue, a.expanded) = was;
             a.bar_out = bar;
         }
@@ -2691,7 +2711,6 @@ pub fn selftest() -> String {
                 out += &format!("{:<4} notifications during Do Not Disturb wait, then show ({sub})\n", if held && sub.ends_with("(+1 more)") { "OK" } else { "FAIL" });
             }
             notifs::QUIET_OVERRIDE.store(0, std::sync::atomic::Ordering::Relaxed);
-            FORCE_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
             a.settings.notif_on = had;
             a.settings.save();
             a.tick();

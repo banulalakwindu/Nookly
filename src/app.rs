@@ -305,6 +305,8 @@ pub struct App {
     minute_at: f64,
     /// When the last whole tick was.
     whole_at: f64,
+    /// The pace of the look for windows under the notch (ms, 0: none).
+    room_ms: u32,
     /// The next timer does the whole tick.
     all_next: bool,
     /// A module did something: when things are due may have changed.
@@ -708,6 +710,7 @@ impl App {
                 due: Vec::new(),
                 minute_at: 0.0,
                 whole_at: 0.0,
+                room_ms: 0,
                 all_next: false,
                 rearm: false,
                 was_busy: false,
@@ -1117,6 +1120,10 @@ impl App {
             if !all && self.due.get(i).is_some_and(|d| *d > clock + 0.03) {
                 continue;
             }
+            // (Had its turn: `arm` asks it anew.)
+            if let Some(d) = self.due.get_mut(i) {
+                *d = when::NEVER;
+            }
             if if on { self.runs(i) } else { self.bar_uses(i) } {
                 self.call(i, |m, c| m.tick(c));
             } else {
@@ -1208,7 +1215,9 @@ impl App {
         self.saves_seen = crate::store::SAVES.load(std::sync::atomic::Ordering::Relaxed);
         let (now, t) = (crate::time::unix_now(), self.t());
         let at = |x: f64| now + (x - t).max(0.0);
-        self.minute_at = when::next_minute(now);
+        // (Counted from the last whole tick: one that came due since is still
+        // to be done.)
+        self.minute_at = when::next_minute(self.whole_at).clamp(now, when::next_minute(now));
         let mut due = Vec::new();
         if self.busy() {
             // (Everything is looked at then: a second after the last time,
@@ -1259,7 +1268,10 @@ impl App {
             due.push(when::next_second(now));
         }
 
+        // What a module said before holds until it has had its turn: "in five
+        // seconds", said again each second, would never come.
         let on = self.notch_on();
+        let before = std::mem::take(&mut self.due);
         self.due = (0..self.modules.len())
             .map(|i| {
                 if !(if on { self.runs(i) } else { self.bar_uses(i) }) {
@@ -1267,7 +1279,7 @@ impl App {
                 }
                 let title = self.modules[i].title();
                 let seen = on_notch.contains(&i) || on_bar.iter().any(|p| crate::barcfg::def(&p.id).is_some_and(|d| d.feature == title));
-                self.modules[i].next(now, seen, &self.settings)
+                self.modules[i].next(now, seen, &self.settings).min(before.get(i).copied().unwrap_or(when::NEVER))
             })
             .collect();
 
@@ -1291,7 +1303,8 @@ impl App {
         // An add-on being updated, or to be started again.
         for a in &self.addons {
             if a.updating {
-                due.push(now + 1.0);
+                // (Only the whole tick looks after add-ons.)
+                self.minute_at = self.minute_at.min((self.whole_at + 1.0).clamp(now, now + 1.0));
             } else if a.retry > t {
                 due.push(at(a.retry + 0.02));
                 self.minute_at = self.minute_at.min(at(a.retry + 0.02));
@@ -1314,9 +1327,16 @@ impl App {
 
     fn watch_room(&mut self) {
         let want = self.settings.make_room && !self.unseen() && self.mode() == Mode::Collapsed;
+        let ms = if !want { 0 } else if Self::system_idle_secs() < 5.0 { 1000 } else { 5000 };
+        // (Set again it starts from the beginning: with something that ticks
+        // each second it would never go off.)
+        if ms == self.room_ms {
+            return;
+        }
+        self.room_ms = ms;
         unsafe {
             if want {
-                SetTimer(Some(self.hwnd), TIMER_ROOM, if Self::system_idle_secs() < 5.0 { 1000 } else { 5000 }, None);
+                SetTimer(Some(self.hwnd), TIMER_ROOM, ms, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ROOM);
             }
