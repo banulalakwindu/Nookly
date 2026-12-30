@@ -1,0 +1,794 @@
+{
+ "nothing": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 36.72,
+     "_pp1": 0.71
+    },
+    "gpu_percent": {
+     "ambience": 0.0,
+     "dwm": 17.24
+    },
+    "gpu_mb": 44.3,
+    "private_mb": 11.6,
+    "window_events_per_s": 31.5,
+    "ambience": {
+     "cpu_percent_of_a_core": 0.29,
+     "mcycles_per_s": 1.9,
+     "wakeups_per_s": 3.4
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 15.43,
+     "mcycles_per_s": 498.7,
+     "wakeups_per_s": 251.3
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 19 (2.1 fps), presented 2, nothing to present 17",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 0.031 s = 0.35% of one core, 0.029% of all 12 cores",
+     "thousand cycles a frame: moving 58.7, listing 304.4, drawing 642.0; sprites a frame 0, tiles drawn 429"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 38.1,
+     "_pp1": 0.72
+    },
+    "gpu_percent": {
+     "ambience": 0.0,
+     "dwm": 17.16
+    },
+    "gpu_mb": 42.7,
+    "private_mb": 8.2,
+    "window_events_per_s": 30.2,
+    "ambience": {
+     "cpu_percent_of_a_core": 0.0,
+     "mcycles_per_s": 2.0,
+     "wakeups_per_s": 5.2
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 18.03,
+     "mcycles_per_s": 564.0,
+     "wakeups_per_s": 234.3
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 19 (2.1 fps), presented 2, nothing to present 17",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 0.000 s = 0.00% of one core, 0.000% of all 12 cores",
+     "thousand cycles a frame: moving 86.2, listing 186.3, drawing 454.3; sprites a frame 0, tiles drawn 429"
+    ]
+   }
+  ]
+ },
+ "snow": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 42.7,
+     "_pp1": 1.23
+    },
+    "gpu_percent": {
+     "ambience": 7.23,
+     "dwm": 53.88
+    },
+    "gpu_mb": 50.9,
+    "private_mb": 18.6,
+    "window_events_per_s": 31.7,
+    "ambience": {
+     "cpu_percent_of_a_core": 22.41,
+     "mcycles_per_s": 566.6,
+     "wakeups_per_s": 328.5
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 64.13,
+     "mcycles_per_s": 1512.4,
+     "wakeups_per_s": 340.5
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 258 (28.6 fps), presented 258, nothing to present 0",
+     "scene reads 30, ledges 3, walls 4",
+     "cpu 2.000 s = 22.20% of one core, 1.850% of all 12 cores",
+     "thousand cycles a frame: moving 686.3, listing 941.6, drawing 15216.3; sprites a frame 1845, tiles drawn 869"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 40.11,
+     "_pp1": 1.25
+    },
+    "gpu_percent": {
+     "ambience": 3.07,
+     "dwm": 58.89
+    },
+    "gpu_mb": 42.9,
+    "private_mb": 8.9,
+    "window_events_per_s": 31.6,
+    "ambience": {
+     "cpu_percent_of_a_core": 3.42,
+     "mcycles_per_s": 127.1,
+     "wakeups_per_s": 112.7
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 48.14,
+     "mcycles_per_s": 1434.9,
+     "wakeups_per_s": 373.1
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 269 (29.8 fps), presented 269, nothing to present 0",
+     "scene reads 36, ledges 3, walls 4",
+     "cpu 0.500 s = 5.54% of one core, 0.461% of all 12 cores",
+     "thousand cycles a frame: moving 415.7, listing 538.9, drawing 2308.8; sprites a frame 1488, tiles drawn 827"
+    ]
+   }
+  ]
+ },
+ "rain": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 41.47,
+     "_pp1": 1.36
+    },
+    "gpu_percent": {
+     "ambience": 17.73,
+     "dwm": 54.33
+    },
+    "gpu_mb": 51.5,
+    "private_mb": 22.6,
+    "window_events_per_s": 34.0,
+    "ambience": {
+     "cpu_percent_of_a_core": 28.26,
+     "mcycles_per_s": 746.6,
+     "wakeups_per_s": 379.9
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 56.22,
+     "mcycles_per_s": 1466.2,
+     "wakeups_per_s": 381.5
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 248 (27.5 fps), presented 248, nothing to present 0",
+     "scene reads 68, ledges 3, walls 4",
+     "cpu 2.859 s = 31.71% of one core, 2.643% of all 12 cores",
+     "thousand cycles a frame: moving 1754.3, listing 1109.6, drawing 20192.4; sprites a frame 5585, tiles drawn 2115"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 43.53,
+     "_pp1": 1.27
+    },
+    "gpu_percent": {
+     "ambience": 5.76,
+     "dwm": 55.12
+    },
+    "gpu_mb": 42.9,
+    "private_mb": 9.4,
+    "window_events_per_s": 31.6,
+    "ambience": {
+     "cpu_percent_of_a_core": 7.15,
+     "mcycles_per_s": 186.0,
+     "wakeups_per_s": 141.6
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 56.54,
+     "mcycles_per_s": 1455.9,
+     "wakeups_per_s": 345.0
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 260 (28.8 fps), presented 260, nothing to present 0",
+     "scene reads 64, ledges 3, walls 4",
+     "cpu 0.969 s = 10.73% of one core, 0.894% of all 12 cores",
+     "thousand cycles a frame: moving 981.2, listing 919.6, drawing 3135.7; sprites a frame 1604, tiles drawn 1898"
+    ]
+   }
+  ]
+ },
+ "petals": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 44.2,
+     "_pp1": 1.19
+    },
+    "gpu_percent": {
+     "ambience": 3.62,
+     "dwm": 53.48
+    },
+    "gpu_mb": 48.1,
+    "private_mb": 16.0,
+    "window_events_per_s": 35.0,
+    "ambience": {
+     "cpu_percent_of_a_core": 9.64,
+     "mcycles_per_s": 233.0,
+     "wakeups_per_s": 199.4
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 64.99,
+     "mcycles_per_s": 1651.8,
+     "wakeups_per_s": 361.4
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 265 (29.4 fps), presented 265, nothing to present 0",
+     "scene reads 46, ledges 3, walls 4",
+     "cpu 0.844 s = 9.35% of one core, 0.779% of all 12 cores",
+     "thousand cycles a frame: moving 350.8, listing 408.8, drawing 5166.8; sprites a frame 206, tiles drawn 111"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 39.08,
+     "_pp1": 1.2
+    },
+    "gpu_percent": {
+     "ambience": 1.74,
+     "dwm": 56.8
+    },
+    "gpu_mb": 42.8,
+    "private_mb": 8.5,
+    "window_events_per_s": 30.9,
+    "ambience": {
+     "cpu_percent_of_a_core": 4.36,
+     "mcycles_per_s": 133.0,
+     "wakeups_per_s": 121.1
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 53.91,
+     "mcycles_per_s": 1451.1,
+     "wakeups_per_s": 335.6
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 271 (30.1 fps), presented 271, nothing to present 0",
+     "scene reads 36, ledges 3, walls 4",
+     "cpu 0.422 s = 4.68% of one core, 0.390% of all 12 cores",
+     "thousand cycles a frame: moving 260.2, listing 309.6, drawing 2138.5; sprites a frame 205, tiles drawn 108"
+    ]
+   }
+  ]
+ },
+ "leaves": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 38.12,
+     "_pp1": 1.26
+    },
+    "gpu_percent": {
+     "ambience": 2.96,
+     "dwm": 59.43
+    },
+    "gpu_mb": 46.6,
+    "private_mb": 13.8,
+    "window_events_per_s": 32.1,
+    "ambience": {
+     "cpu_percent_of_a_core": 5.29,
+     "mcycles_per_s": 157.3,
+     "wakeups_per_s": 148.4
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 63.48,
+     "mcycles_per_s": 1505.9,
+     "wakeups_per_s": 340.1
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 266 (29.5 fps), presented 266, nothing to present 0",
+     "scene reads 44, ledges 3, walls 4",
+     "cpu 0.562 s = 6.24% of one core, 0.520% of all 12 cores",
+     "thousand cycles a frame: moving 237.4, listing 369.6, drawing 3772.8; sprites a frame 87, tiles drawn 63"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 36.97,
+     "_pp1": 1.18
+    },
+    "gpu_percent": {
+     "ambience": 2.18,
+     "dwm": 55.45
+    },
+    "gpu_mb": 42.8,
+    "private_mb": 8.4,
+    "window_events_per_s": 30.2,
+    "ambience": {
+     "cpu_percent_of_a_core": 4.34,
+     "mcycles_per_s": 101.6,
+     "wakeups_per_s": 128.4
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 49.01,
+     "mcycles_per_s": 1259.5,
+     "wakeups_per_s": 329.0
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 271 (30.0 fps), presented 271, nothing to present 0",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 0.438 s = 4.84% of one core, 0.404% of all 12 cores",
+     "thousand cycles a frame: moving 167.9, listing 315.3, drawing 1971.7; sprites a frame 86, tiles drawn 62"
+    ]
+   }
+  ]
+ },
+ "sand": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 33.67,
+     "_pp1": 1.28
+    },
+    "gpu_percent": {
+     "ambience": 12.75,
+     "dwm": 55.3
+    },
+    "gpu_mb": 51.3,
+    "private_mb": 20.3,
+    "window_events_per_s": 31.3,
+    "ambience": {
+     "cpu_percent_of_a_core": 21.19,
+     "mcycles_per_s": 530.1,
+     "wakeups_per_s": 213.5
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 38.94,
+     "mcycles_per_s": 1071.9,
+     "wakeups_per_s": 393.8
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 257 (28.5 fps), presented 257, nothing to present 0",
+     "scene reads 30, ledges 3, walls 4",
+     "cpu 2.375 s = 26.34% of one core, 2.195% of all 12 cores",
+     "thousand cycles a frame: moving 988.4, listing 632.6, drawing 18230.5; sprites a frame 4447, tiles drawn 1473"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 36.18,
+     "_pp1": 1.21
+    },
+    "gpu_percent": {
+     "ambience": 4.08,
+     "dwm": 56.23
+    },
+    "gpu_mb": 43.0,
+    "private_mb": 9.5,
+    "window_events_per_s": 29.7,
+    "ambience": {
+     "cpu_percent_of_a_core": 6.85,
+     "mcycles_per_s": 159.4,
+     "wakeups_per_s": 122.1
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 43.9,
+     "mcycles_per_s": 1293.6,
+     "wakeups_per_s": 354.3
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 265 (29.4 fps), presented 265, nothing to present 0",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 0.781 s = 8.68% of one core, 0.723% of all 12 cores",
+     "thousand cycles a frame: moving 737.3, listing 758.0, drawing 2642.6; sprites a frame 2983, tiles drawn 1418"
+    ]
+   }
+  ]
+ },
+ "sand-storm": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 40.72,
+     "_pp1": 1.29
+    },
+    "gpu_percent": {
+     "ambience": 11.89,
+     "dwm": 55.25
+    },
+    "gpu_mb": 50.8,
+    "private_mb": 19.4,
+    "window_events_per_s": 31.4,
+    "ambience": {
+     "cpu_percent_of_a_core": 18.03,
+     "mcycles_per_s": 483.0,
+     "wakeups_per_s": 230.5
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 56.56,
+     "mcycles_per_s": 1426.3,
+     "wakeups_per_s": 355.2
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 256 (28.4 fps), presented 256, nothing to present 0",
+     "scene reads 28, ledges 3, walls 4",
+     "cpu 1.781 s = 19.79% of one core, 1.649% of all 12 cores",
+     "thousand cycles a frame: moving 963.5, listing 544.1, drawing 12508.0; sprites a frame 1640, tiles drawn 1204"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 32.31,
+     "_pp1": 1.19
+    },
+    "gpu_percent": {
+     "ambience": 3.19,
+     "dwm": 56.99
+    },
+    "gpu_mb": 42.9,
+    "private_mb": 8.9,
+    "window_events_per_s": 30.1,
+    "ambience": {
+     "cpu_percent_of_a_core": 4.36,
+     "mcycles_per_s": 111.6,
+     "wakeups_per_s": 93.8
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 48.54,
+     "mcycles_per_s": 1101.4,
+     "wakeups_per_s": 376.2
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 264 (29.3 fps), presented 264, nothing to present 0",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 0.703 s = 7.79% of one core, 0.649% of all 12 cores",
+     "thousand cycles a frame: moving 642.3, listing 570.2, drawing 2084.1; sprites a frame 1381, tiles drawn 1133"
+    ]
+   }
+  ]
+ },
+ "snow-heavy-60": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 43.57,
+     "_pp1": 1.48
+    },
+    "gpu_percent": {
+     "ambience": 11.71,
+     "dwm": 63.37
+    },
+    "gpu_mb": 52.0,
+    "private_mb": 20.8,
+    "window_events_per_s": 31.1,
+    "ambience": {
+     "cpu_percent_of_a_core": 51.07,
+     "mcycles_per_s": 1318.4,
+     "wakeups_per_s": 609.9
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 63.76,
+     "mcycles_per_s": 1682.4,
+     "wakeups_per_s": 352.4
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 423 (46.9 fps), presented 423, nothing to present 0",
+     "scene reads 32, ledges 3, walls 4",
+     "cpu 4.656 s = 51.60% of one core, 4.300% of all 12 cores",
+     "thousand cycles a frame: moving 1139.5, listing 1289.8, drawing 22401.8; sprites a frame 4400, tiles drawn 1359"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 43.1,
+     "_pp1": 1.43
+    },
+    "gpu_percent": {
+     "ambience": 6.24,
+     "dwm": 64.03
+    },
+    "gpu_mb": 43.4,
+    "private_mb": 9.9,
+    "window_events_per_s": 29.7,
+    "ambience": {
+     "cpu_percent_of_a_core": 13.7,
+     "mcycles_per_s": 387.8,
+     "wakeups_per_s": 266.8
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 67.55,
+     "mcycles_per_s": 1666.7,
+     "wakeups_per_s": 327.7
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 420 (46.6 fps), presented 420, nothing to present 0",
+     "scene reads 22, ledges 3, walls 4",
+     "cpu 1.547 s = 17.15% of one core, 1.429% of all 12 cores",
+     "thousand cycles a frame: moving 911.5, listing 1116.1, drawing 4093.6; sprites a frame 3453, tiles drawn 1306"
+    ]
+   }
+  ]
+ },
+ "all": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 40.3,
+     "_pp1": 1.36
+    },
+    "gpu_percent": {
+     "ambience": 16.42,
+     "dwm": 53.08
+    },
+    "gpu_mb": 51.1,
+    "private_mb": 23.5,
+    "window_events_per_s": 31.1,
+    "ambience": {
+     "cpu_percent_of_a_core": 27.43,
+     "mcycles_per_s": 753.8,
+     "wakeups_per_s": 320.8
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 55.49,
+     "mcycles_per_s": 1479.0,
+     "wakeups_per_s": 335.6
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 219 (24.3 fps), presented 219, nothing to present 0",
+     "scene reads 30, ledges 3, walls 4",
+     "cpu 3.500 s = 38.88% of one core, 3.240% of all 12 cores",
+     "thousand cycles a frame: moving 3846.3, listing 2210.3, drawing 15844.9; sprites a frame 11411, tiles drawn 2700"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 36.58,
+     "_pp1": 1.28
+    },
+    "gpu_percent": {
+     "ambience": 7.37,
+     "dwm": 54.97
+    },
+    "gpu_mb": 43.4,
+    "private_mb": 10.7,
+    "window_events_per_s": 30.2,
+    "ambience": {
+     "cpu_percent_of_a_core": 10.24,
+     "mcycles_per_s": 263.5,
+     "wakeups_per_s": 144.3
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 44.97,
+     "mcycles_per_s": 1319.7,
+     "wakeups_per_s": 347.2
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 246 (27.3 fps), presented 246, nothing to present 0",
+     "scene reads 20, ledges 3, walls 4",
+     "cpu 1.625 s = 18.01% of one core, 1.501% of all 12 cores",
+     "thousand cycles a frame: moving 2093.7, listing 1898.4, drawing 3308.5; sprites a frame 6722, tiles drawn 2608"
+    ]
+   }
+  ]
+ },
+ "snow-covered": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 31.78,
+     "_pp1": 1.16
+    },
+    "gpu_percent": {
+     "ambience": 2.92,
+     "dwm": 57.0
+    },
+    "gpu_mb": 48.0,
+    "private_mb": 16.3,
+    "window_events_per_s": 30.5,
+    "ambience": {
+     "cpu_percent_of_a_core": 4.36,
+     "mcycles_per_s": 128.1,
+     "wakeups_per_s": 102.4
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 39.21,
+     "mcycles_per_s": 1073.0,
+     "wakeups_per_s": 400.1
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 263 (29.1 fps), presented 263, nothing to present 0",
+     "scene reads 30, ledges 1, walls 0",
+     "cpu 0.578 s = 6.40% of one core, 0.534% of all 12 cores",
+     "thousand cycles a frame: moving 361.3, listing 447.2, drawing 2855.8; sprites a frame 1441, tiles drawn 92"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 36.55,
+     "_pp1": 0.74
+    },
+    "gpu_percent": {
+     "ambience": 0.32,
+     "dwm": 20.75
+    },
+    "gpu_mb": 42.8,
+    "private_mb": 8.6,
+    "window_events_per_s": 30.2,
+    "ambience": {
+     "cpu_percent_of_a_core": 0.0,
+     "mcycles_per_s": 18.0,
+     "wakeups_per_s": 15.1
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 26.4,
+     "mcycles_per_s": 667.8,
+     "wakeups_per_s": 283.5
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 46 (5.1 fps), presented 46, nothing to present 0",
+     "scene reads 24, ledges 1, walls 0",
+     "cpu 0.125 s = 1.39% of one core, 0.116% of all 12 cores",
+     "thousand cycles a frame: moving 565.1, listing 352.4, drawing 1948.3; sprites a frame 991, tiles drawn 204"
+    ]
+   }
+  ]
+ },
+ "rain-covered": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 33.19,
+     "_pp1": 1.19
+    },
+    "gpu_percent": {
+     "ambience": 5.06,
+     "dwm": 55.41
+    },
+    "gpu_mb": 49.9,
+    "private_mb": 18.5,
+    "window_events_per_s": 31.5,
+    "ambience": {
+     "cpu_percent_of_a_core": 7.16,
+     "mcycles_per_s": 196.9,
+     "wakeups_per_s": 125.7
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 44.21,
+     "mcycles_per_s": 1123.5,
+     "wakeups_per_s": 386.5
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 254 (28.2 fps), presented 254, nothing to present 0",
+     "scene reads 28, ledges 1, walls 0",
+     "cpu 1.156 s = 12.83% of one core, 1.069% of all 12 cores",
+     "thousand cycles a frame: moving 940.5, listing 455.2, drawing 4759.0; sprites a frame 2406, tiles drawn 292"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 32.06,
+     "_pp1": 0.84
+    },
+    "gpu_percent": {
+     "ambience": 1.79,
+     "dwm": 36.82
+    },
+    "gpu_mb": 42.8,
+    "private_mb": 9.0,
+    "window_events_per_s": 30.0,
+    "ambience": {
+     "cpu_percent_of_a_core": 3.42,
+     "mcycles_per_s": 89.8,
+     "wakeups_per_s": 83.3
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 38.84,
+     "mcycles_per_s": 1048.3,
+     "wakeups_per_s": 352.6
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 266 (29.5 fps), presented 266, nothing to present 0",
+     "scene reads 22, ledges 1, walls 0",
+     "cpu 0.516 s = 5.72% of one core, 0.476% of all 12 cores",
+     "thousand cycles a frame: moving 460.6, listing 262.3, drawing 1383.9; sprites a frame 471, tiles drawn 148"
+    ]
+   }
+  ]
+ },
+ "all-covered": {
+  "before": [
+   {
+    "watts": {
+     "_pkg": 34.89,
+     "_pp1": 1.21
+    },
+    "gpu_percent": {
+     "ambience": 5.98,
+     "dwm": 55.22
+    },
+    "gpu_mb": 49.8,
+    "private_mb": 19.6,
+    "window_events_per_s": 31.3,
+    "ambience": {
+     "cpu_percent_of_a_core": 12.76,
+     "mcycles_per_s": 327.8,
+     "wakeups_per_s": 170.9
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 43.58,
+     "mcycles_per_s": 1235.7,
+     "wakeups_per_s": 375.9
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 224 (24.9 fps), presented 224, nothing to present 0",
+     "scene reads 30, ledges 1, walls 0",
+     "cpu 2.391 s = 26.56% of one core, 2.214% of all 12 cores",
+     "thousand cycles a frame: moving 3086.2, listing 881.7, drawing 5573.1; sprites a frame 4799, tiles drawn 488"
+    ]
+   }
+  ],
+  "after": [
+   {
+    "watts": {
+     "_pkg": 31.47,
+     "_pp1": 0.87
+    },
+    "gpu_percent": {
+     "ambience": 2.45,
+     "dwm": 37.81
+    },
+    "gpu_mb": 42.9,
+    "private_mb": 9.4,
+    "window_events_per_s": 29.9,
+    "ambience": {
+     "cpu_percent_of_a_core": 4.99,
+     "mcycles_per_s": 132.8,
+     "wakeups_per_s": 94.2
+    },
+    "dwm": {
+     "cpu_percent_of_a_core": 30.88,
+     "mcycles_per_s": 980.4,
+     "wakeups_per_s": 392.9
+    },
+    "report": [
+     "seconds 9.0",
+     "frames 248 (27.5 fps), presented 248, nothing to present 0",
+     "scene reads 20, ledges 1, walls 0",
+     "cpu 1.219 s = 13.53% of one core, 1.128% of all 12 cores",
+     "thousand cycles a frame: moving 1795.6, listing 525.8, drawing 1587.9; sprites a frame 1716, tiles drawn 270"
+    ]
+   }
+  ]
+ }
+}
