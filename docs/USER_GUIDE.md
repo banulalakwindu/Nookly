@@ -485,7 +485,7 @@ Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blo
 
 <img src="images/settings-ambience.png" alt="Settings > Ambience">
 
-- **What falls** (pick one or more): **Snow** settles and piles up on window tops, rounds off at the corners, and once an edge is full it pushes outward and slides off the corners now and then; it melts away slowly. **Rain** falls in streaks along the wind, splashes, and leaves a thin film of water along the edges that runs round the corners, trickles down the windows' sides and drips off the bottom. **Petals** flutter down rocking to and fro and come to rest on edges for a while. **Leaves** swing and tumble down in autumn colours. Both stack where they meet, slip off round the corners, slide along in the wind, and a strong gust lifts them off again. **Sand** falls straight down in still air and blows across in the wind, and piles up where it settles.
+- **What falls** (pick one or more): **Snow** settles and piles up on window tops, rounds off at the corners, and once an edge is full it pushes outward and slides off the corners now and then; it melts away slowly. **Rain** falls in streaks along the wind, splashes, and leaves a thin film of water along the edges that runs round the corners, trickles down the windows' sides and drips off the bottom. **Petals** flutter down rocking to and fro and come to rest on edges for a while. **Leaves** swing and tumble down in autumn colours. Both stack where they meet, slip off round the corners, slide along in the wind, and a strong gust lifts them off again. When many lie there, the ones that landed longest ago fade away, and new ones keep falling. **Sand** falls straight down in still air and blows across in the wind, and piles up where it settles.
 - **Together** they act on each other: rain turns snow to slush and melts it, darkens sand and holds it down in the wind, and makes petals and leaves stick or float along; sand that falls on snow lies in it and is left when the snow melts; snow and sand cover the petals and leaves lying there.
 - **How much**: Light, Normal or Heavy.
 - **Wind**: Still, from the left, from the right, or **Stormy** (strong gusts that turn about now and then). Snow and petals go with the wind almost at once; rain bends with it slowly. Stormy wind also blows settled snow and dry sand along the edges and off the end.
@@ -496,7 +496,7 @@ Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blo
 - **30 fps · lighter** or **60 fps · smoother**.
 - It covers every screen. Each screen has its own; how much falls follows its size.
 
-**What it costs**: a little CPU while things fall: about 2% of a 12-thread PC on two screens at Heavy and 60 fps, less with the lighter settings. Like a moving wallpaper, it keeps your graphics chip a little busier while things are moving (about half a watt on a laptop's built-in graphics); once everything has settled and nothing moves, it draws nothing. Fewer effects, Light, 30 fps and the rest switches keep it lowest.
+**What it costs**: a little CPU while things fall: about 1% of a 12-thread PC for heavy snow on two screens at 60 fps, less with the lighter settings. Like a moving wallpaper, it keeps your graphics chip a little busier while things are moving; once everything has settled and nothing moves, it draws nothing. Its graphics memory is given back a few seconds after the effects are off or hidden. Fewer effects, Light, 30 fps and the rest switches keep it lowest.
 
 ## Uninstalling
 

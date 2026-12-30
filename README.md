@@ -94,7 +94,7 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 
 Weather on your desktop that knows where your windows are: **snow** piles up on their top edges and rounds off at the corners, **rain** splashes, runs round the corners and trickles down their sides, **petals** and **leaves** flutter down and rest on them, and **sand** falls straight in still air and drifts in the wind. Mix them and they act on each other: rain melts snow, darkens sand and makes petals stick. Pick one or more, how much, and the wind (still, either way, or stormy). Drag a window and what lies on it goes along, or is shaken off; your pointer stirs it, and moving along an edge pushes what lies there ahead of it and off the corner, further the faster you go. **[See it on its own page](https://banulalakwindu.github.io/Nookly/ambience.html).**
 
-**Only if you want it.** It comes with Nookly, switched off, in **Settings > Ambience**. While it's on it's its own small process: it never takes a click, draws on the GPU, uses a little CPU while things fall, and draws nothing while a game or video fills the screen or once everything has settled.
+**Only if you want it.** It comes with Nookly, switched off, in **Settings > Ambience**. While it's on it's its own small process: it never takes a click, draws on the GPU, uses a little CPU while things fall (about 1% of a 12-thread PC for heavy snow on two screens at 60 fps), and draws nothing while a game or video fills the screen or once everything has settled.
 
 ## Settings, in its own window
 

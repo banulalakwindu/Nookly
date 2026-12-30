@@ -26,9 +26,9 @@ Versions 0.1.x below were released before the Nookly name.
 
 **Nookly Ambience (beta)**
 
-- Snow, sand, petals and leaves **fall as the real ones do**, and raindrops have real sizes and speeds.
-- **Much lighter**, and each screen is drawn by the graphics card it's plugged into.
-- Petals and leaves keep falling: they used to stop once many had landed.
+- **Much lighter**: snow, rain and sand take 60 to 85% less processor time, petals about 40% less, and all five together about 60% less, with about half the memory. Each screen is drawn by the graphics card it's plugged into, and the graphics memory is given back a few seconds after the effects are off or hidden.
+- **Petals and leaves never stop falling**: they used to pause once many had landed. Now those that landed longest ago fade one by one, and new ones keep coming.
+- **Falls more like the real thing**: raindrops and sand grains of many sizes, each with its own speed; many small snowflakes and a few big ones; leaves and petals that pause and rise a little at each turn; and wet sand that stands steeper.
 
 **Lighter and smoother**
 
