@@ -37,6 +37,16 @@ pub fn selftest() -> String {
         out += &format!("{:<4} first run opens the welcome tour\n", if fresh_tour { "OK" } else { "FAIL" });
         a.onboarding = None;
         a.tick();
+        // As after installing, closed: no feature asks to be looked at each
+        // second for nothing (one did, for a watcher that wasn't running).
+        {
+            let was = (std::mem::take(&mut a.toast), std::mem::take(&mut a.queue), std::mem::replace(&mut a.expanded, false));
+            a.run_tick(true);
+            let soon = crate::time::unix_now() + 1.5;
+            let asks: Vec<&str> = a.due.iter().enumerate().filter(|(_, d)| **d < soon).map(|(i, _)| a.modules[i].title()).collect();
+            out += &format!("{:<4} nothing asks to be looked at each second at rest {asks:?}\n", if asks.is_empty() { "OK" } else { "FAIL" });
+            (a.toast, a.queue, a.expanded) = was;
+        }
         a.settings.personality = true;
         a.settings.style = NotchStyle::Full;
         a.queue.clear();
@@ -784,7 +794,9 @@ pub fn selftest() -> String {
             let worst = gaps.iter().cloned().fold(0.0, f64::max) * 1000.0;
             let avg_cost = costs.iter().sum::<f64>() / costs.len().max(1) as f64 * 1000.0;
             let max_cost = costs.iter().cloned().fold(0.0, f64::max) * 1000.0;
-            let ok = refresh_all && ambient_after && fps >= 55.0 && worst < 40.0 && avg_cost < 4.0;
+            // (Most of the time to draw one is waiting for a graphics card
+            // that's half asleep; it has to fit between two frames.)
+            let ok = refresh_all && ambient_after && fps >= 58.0 && worst < 40.0 && avg_cost < 11.0;
             out += &format!(
                 "{:<4} tab switch frame rate {fps:.0} fps over {} frames, worst gap {worst:.1} ms, draw {avg_cost:.2} ms avg / {max_cost:.2} ms max\n",
                 if ok { "OK" } else { "FAIL" },

@@ -3520,10 +3520,13 @@ impl App {
     /// or shows around the notch, else the notch and what can be right
     /// beside it (dots, the song's glow, a tooltip below the open panel).
     fn draw_view(&self, notch: Rect, goal: Rect, dist: f32) -> Option<Rect> {
-        if dist > 0.0 || self.drag_files || self.dragging || self.onboarding.is_some() {
+        if self.drag_files || self.dragging || self.onboarding.is_some() {
             return None;
         }
         let (x, y) = match self.mode() {
+            // Opening, closing: round both the shape now and the one to come
+            // (with room for the glow and the dots beside it).
+            _ if dist > 0.0 => (116.0, 84.0),
             // (A tooltip can be about to show.)
             Mode::Expanded if self.tip.is_some() => (120.0, 44.0),
             Mode::Expanded => (16.0, 12.0),
@@ -3660,9 +3663,7 @@ impl App {
                     self.update_backdrop(notch, goal, t, dist, ear, edge);
                     self.glass_shape = if dist <= 0.0 { Some(notch) } else { None };
                     if let Some((b, _, _, at)) = self.backdrop.clone() {
-                        self.gfx.push_layer(Some(&geo), 1.0);
-                        self.gfx.image_rr(&b, at, 0.0);
-                        self.gfx.pop_layer();
+                        self.gfx.image_in(&b, at, &geo);
                     }
                 }
                 // The song's colour as a soft glow around the closed notch,

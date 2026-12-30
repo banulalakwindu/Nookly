@@ -108,9 +108,7 @@ fn turn_goal(g: comp::Goal) -> comp::Goal {
 /// `behind`: what's behind it, for glass, and where that goes.
 pub fn draw_shape(g: &mut Gfx, geo: &ID2D1PathGeometry, r: Rect, theme: &Theme, light: bool, opacity: f32, behind: Option<(ID2D1Bitmap, Rect)>) {
     if let Some((bmp, at)) = behind {
-        g.push_layer(Some(geo), 1.0);
-        g.image_rr(&bmp, at, 0.0);
-        g.pop_layer();
+        g.image_in(&bmp, at, geo);
     }
     g.fill_geometry(geo, col::NOTCH.with_a(opacity));
     g.push_layer(Some(geo), 1.0);

@@ -1756,9 +1756,7 @@ impl Bar {
         } else if let Some(geo) = g.notch_geometry(body, RAD.min(body.h / 2.0), ear.min(body.h / 4.0), nookly_core::store::Edge::Bottom) {
             if theme.glass {
                 if let Some(bmp) = self.backdrop.clone() {
-                    g.push_layer(Some(&geo), 1.0);
-                    g.image_rr(&bmp, Rect::new(0.0, self.h - BAR_H, self.w, BAR_H), 0.0);
-                    g.pop_layer();
+                    g.image_in(&bmp, Rect::new(0.0, self.h - BAR_H, self.w, BAR_H), &geo);
                 }
             }
             g.fill_geometry(&geo, col::NOTCH);
