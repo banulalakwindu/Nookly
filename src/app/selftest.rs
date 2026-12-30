@@ -1100,6 +1100,12 @@ pub fn selftest() -> String {
                     }
                     a.sw_render();
                 }
+                // A drag that Alt+Tab or a prompt cuts short changes nothing.
+                let was = a.settings.extra.get("bar_sections").cloned();
+                a.sw_grab_row(2, 60.0);
+                let cut = a.sw_drag_cut() && a.settings.extra.get("bar_sections").cloned() == was;
+                out += &format!("{:<4} Taskbar > Sections: a drag cut short is over\n", if cut { "OK" } else { "FAIL" });
+                a.sw_render();
                 // Its name: typed, with Esc not kept, and moved by Alt+Down.
                 let label = |a: &App, k: usize| sections(&a.settings).secs[k].label(k);
                 let (up, down, enter, esc) = (VK_UP.0, VK_DOWN.0, VK_RETURN.0, VK_ESCAPE.0);
@@ -1170,6 +1176,16 @@ pub fn selftest() -> String {
                 a.sw_render();
                 let hidden = a.sw_click_id(S_BAR_OTHER + start) && !crate::barcfg::other_shows(&a.settings, "start");
                 a.settings.extra.remove("bar_other_hide");
+                // Auto-hide there: switched from the taskbar's own menu.
+                let each = a.sw_click_id(S_BAR_EACH);
+                let msg = unsafe { RegisterWindowMessageW(crate::surfaces::COMMAND_MSG) };
+                let mut ask = |k: isize| drop(a.handle(msg, WPARAM(crate::surfaces::COMMAND_AUTOHIDE), LPARAM(k)));
+                ask(2);
+                let own = [0, 2].map(|k| crate::barcfg::autohide(&a.settings, k)) == [false, true];
+                a.sw_render();
+                let same = a.sw_click_id(S_BAR_EACH) && !crate::barcfg::autohide(&a.settings, 2);
+                a.settings.extra.remove("bar_autohide_at");
+                out += &format!("{:<4} Taskbar > Other screens: auto-hide on one screen by itself\n", if each && own && same { "OK" } else { "FAIL" });
                 if let Some(sw) = a.swin.as_mut() {
                     sw.bar_section = 0;
                 }

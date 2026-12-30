@@ -570,7 +570,11 @@ impl Bar {
     }
 
     pub fn autohide(&self) -> bool {
-        nookly_core::barcfg::flag(&self.settings, "bar_autohide", false)
+        nookly_core::barcfg::autohide(&self.settings, self.screen())
+    }
+    /// Its screen's number (0: the main one).
+    pub fn screen(&self) -> usize {
+        nookly_core::barcfg::screen_no(&self.device)
     }
     /// Where its sections go along the edge.
     pub fn align(&self) -> Align {

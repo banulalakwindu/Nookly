@@ -440,7 +440,7 @@ fn pick(bar: &mut Bar, i: usize) {
         (Cmd::Sections, _) => command(COMMAND_SECTIONS, 0),
         (Cmd::Break(k), _) => bar.ask(COMMAND_BREAK, k),
         (Cmd::Join(k), _) => bar.ask(COMMAND_JOIN, k),
-        (Cmd::AutoHide, _) => command(COMMAND_AUTOHIDE, 0),
+        (Cmd::AutoHide, _) => bar.ask(COMMAND_AUTOHIDE, bar.screen()),
         (Cmd::TaskManager, _) => apps::launch("taskmgr.exe"),
         (Cmd::Desktop, _) => show_desktop(),
         _ => {}
