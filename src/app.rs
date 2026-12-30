@@ -854,6 +854,7 @@ impl App {
                 let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, None, Some(on_show_hide), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 let _ = RegisterShellHookWindow(hwnd);
                 hear_power(hwnd);
+                crate::watch::hear_lock(hwnd);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 if !hands_off() {
                     tray::add(hwnd);
@@ -1385,6 +1386,8 @@ impl App {
             let Some(p) = (unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() }) else { return };
             if p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                 self.screen_off = p.Data[0] == 0;
+                crate::watch::set_away(crate::watch::SCREEN_OFF, self.screen_off);
+                crate::modules::notifs::look();
                 self.sync_glass_probe();
                 self.follow_pointer();
             }
@@ -5450,6 +5453,12 @@ impl App {
             WM_TIMECHANGE => {
                 self.tick();
                 None
+            }
+            WM_WTSSESSION_CHANGE => {
+                if crate::watch::session(wp.0) {
+                    crate::modules::notifs::look();
+                }
+                Some(LRESULT(0))
             }
             WM_POWERBROADCAST => {
                 self.on_power(wp, lp);

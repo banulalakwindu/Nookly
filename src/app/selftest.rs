@@ -1179,7 +1179,7 @@ pub fn selftest() -> String {
                 // Auto-hide there: switched from the taskbar's own menu.
                 let each = a.sw_click_id(S_BAR_EACH);
                 let msg = unsafe { RegisterWindowMessageW(crate::surfaces::COMMAND_MSG) };
-                let mut ask = |k: isize| drop(a.handle(msg, WPARAM(crate::surfaces::COMMAND_AUTOHIDE), LPARAM(k)));
+                let mut ask = |k: isize| a.handle(msg, WPARAM(crate::surfaces::COMMAND_AUTOHIDE), LPARAM(k));
                 ask(2);
                 let own = [0, 2].map(|k| crate::barcfg::autohide(&a.settings, k)) == [false, true];
                 a.sw_render();
@@ -2587,38 +2587,50 @@ pub fn selftest() -> String {
                 }
             }
             let aumid = HSTRING::from(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe");
-            let sent = (|| -> windows::core::Result<std::time::Instant> {
-                use windows::Data::Xml::Dom::XmlDocument;
-                use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-                let xml = XmlDocument::new()?;
-                xml.LoadXml(h!("<toast><visual><binding template='ToastGeneric'><text>Nookly self-test</text><text>This test notification removes itself</text></binding></visual><audio silent='true'/></toast>"))?;
-                let toast = ToastNotification::CreateToastNotification(&xml)?;
-                toast.SetTag(h!("wl-selftest"))?;
-                toast.SetGroup(h!("wl"))?;
-                toast.SetSuppressPopup(true)?;
-                ToastNotificationManager::CreateToastNotifierWithId(&aumid)?.Show(&toast)?;
-                Ok(std::time::Instant::now())
-            })();
-            let mut got = None;
-            if let Ok(t0) = sent {
-                while t0.elapsed().as_secs_f64() < 5.0 && got.is_none() {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    a.tick();
-                    let hit = |t: &Toast| t.key == "notif" && t.title == "Nookly self-test";
-                    if a.toast.as_ref().map_or(false, |t| hit(&t.0)) || a.queue.iter().any(|t| hit(t)) {
-                        got = Some(t0.elapsed().as_secs_f64() * 1000.0);
+            // (Three, at different moments: each within about a second.)
+            crate::watch::set_away(crate::watch::SCREEN_OFF | crate::watch::LOCKED, false);
+            let mut times = Vec::new();
+            let mut failed = None;
+            for k in 0..3 {
+                a.toast = None;
+                a.queue.clear();
+                std::thread::sleep(std::time::Duration::from_millis(900 + 370 * k));
+                let sent = (|| -> windows::core::Result<std::time::Instant> {
+                    use windows::Data::Xml::Dom::XmlDocument;
+                    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+                    let xml = XmlDocument::new()?;
+                    xml.LoadXml(h!("<toast><visual><binding template='ToastGeneric'><text>Nookly self-test</text><text>This test notification removes itself</text></binding></visual><audio silent='true'/></toast>"))?;
+                    let toast = ToastNotification::CreateToastNotification(&xml)?;
+                    toast.SetTag(h!("wl-selftest"))?;
+                    toast.SetGroup(h!("wl"))?;
+                    toast.SetSuppressPopup(true)?;
+                    ToastNotificationManager::CreateToastNotifierWithId(&aumid)?.Show(&toast)?;
+                    Ok(std::time::Instant::now())
+                })();
+                let mut one = None;
+                if let Ok(t0) = sent {
+                    while t0.elapsed().as_secs_f64() < 2.5 && one.is_none() {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        a.tick();
+                        let hit = |t: &Toast| t.key == "notif" && t.title == "Nookly self-test";
+                        if a.toast.as_ref().map_or(false, |t| hit(&t.0)) || a.queue.iter().any(|t| hit(t)) {
+                            one = Some(t0.elapsed().as_secs_f64() * 1000.0);
+                        }
                     }
+                    let _ = windows::UI::Notifications::ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(h!("wl-selftest"), h!("wl"), &aumid));
                 }
-                let _ = windows::UI::Notifications::ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(h!("wl-selftest"), h!("wl"), &aumid));
+                times.push(one);
+                failed = failed.or(sent.err());
             }
+            let got = times.iter().copied().collect::<Option<Vec<f64>>>();
             let quiet = notifs::quiet();
-            match (ready, &sent, got) {
-                (true, Ok(_), Some(ms)) => out += &format!("OK   a real Windows notification reached the notch in {ms:.0} ms\n"),
+            match (ready, &failed, got) {
+                (true, None, Some(ms)) => out += &format!("OK   real Windows notifications reached the notch in {ms:.0?} ms\n"),
                 (_, _, None) if quiet => out += "INFO live notification test skipped: Do Not Disturb is on\n",
                 (false, _, _) if std::env::var("CI").is_ok() => out += "INFO notification access: not available on this build server\n",
                 (false, _, _) => out += "FAIL notification access: Windows didn't allow the listener\n",
-                (_, Err(e), _) => out += &format!("INFO live notification test: couldn't send a test notification ({e})\n"),
-                _ => out += "FAIL a real Windows notification never reached the notch (5 s)\n",
+                (_, Some(e), _) => out += &format!("INFO live notification test: couldn't send a test notification ({e})\n"),
+                _ => out += &format!("FAIL a real Windows notification didn't reach the notch within 2.5 s ({times:.0?} ms)\n"),
             }
             // Three arrive during a full-screen game: nothing shows until the
             // notch is back, then the newest with "+2 more". (Do Not Disturb

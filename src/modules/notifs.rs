@@ -5,9 +5,11 @@
 //! notification" event only works for packaged, signed apps. So a background
 //! thread watches the modification time of Windows' notification database
 //! (`wpndatabase.db-wal`, which changes within milliseconds of a new
-//! notification, and costs ~0.02 ms to check) every 0.4 s, and only then asks
-//! the listener for the list and reads the new entries. If that file isn't
-//! there, it simply re-reads the list every few seconds.
+//! notification, and costs well under 0.1 ms to check) once a second, or each minute
+//! with the screen off or locked, and only then asks the listener for the list
+//! and reads the new entries. (Waiting for the folder to change isn't enough:
+//! see watch.rs.) If that file isn't there, it re-reads the list every few
+//! seconds.
 //!
 //! Off until the user turns it on. Nothing is stored or sent anywhere. It
 //! stays quiet during Do Not Disturb, apps can be muted, and message text can
@@ -17,7 +19,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
@@ -310,6 +312,11 @@ pub fn asleep() -> bool {
     BEAT.load(Ordering::Relaxed) == u64::MAX
 }
 
+/// The screen is back (or off): look now.
+pub fn look() {
+    CALL.ring();
+}
+
 /// Rung when notifications are switched on or off here.
 static CALL: std::sync::LazyLock<crate::watch::Bell> = std::sync::LazyLock::new(crate::watch::Bell::new);
 
@@ -318,30 +325,23 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Notifications");
-    let folder = crate::watch::Folder::new(&dir);
-    let (mut soon, mut again) = (false, false);
-    let stat = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
+    let mut notes = crate::watch::Notes::default();
+    // Once more a moment after they changed: that can come before the list
+    // has the new one.
+    let mut again = false;
     let mut listener: Option<UserNotificationListener> = None;
     let mut seen: Option<HashSet<u32>> = None;
-    let mut last_sig = (None, None);
-    let mut last_read = Instant::now() - Duration::from_secs(60);
     loop {
-        // Asleep until Windows writes to its notifications, or a minute has
-        // passed: it tells about a file kept open only once what was written
-        // is flushed. It is for each notification, but nothing promises it.
         BEAT.store(u64::MAX, Ordering::Relaxed);
         if !ON.load(Ordering::Relaxed) {
-            crate::watch::wait(&CALL, None, u32::MAX);
+            crate::watch::wait(&CALL, u32::MAX);
+        } else if again {
+            std::thread::sleep(Duration::from_millis(700));
+            again = false;
         } else if seen.is_some() {
-            let ms = if soon { 700 } else if folder.is_some() { 60_000 } else { 3000 };
-            let woke = crate::watch::wait(&CALL, folder.as_ref(), ms);
-            // Once more a moment after the last write: it can come before
-            // the list has the new one.
-            again = soon && woke == crate::watch::Woke::Time;
-            soon = woke == crate::watch::Woke::Changed;
+            again = notes.wait(&CALL, 1000) == crate::watch::Woke::Changed;
             // (Several writes for each one.)
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(100));
         }
         if GEN.load(Ordering::Relaxed) != generation {
             return;
@@ -370,16 +370,6 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
             std::thread::sleep(Duration::from_secs(10));
             continue;
         }
-        let sig = (stat("wpndatabase.db-wal"), stat("wpndatabase.db"));
-        // (Reading the list is a lot of work for Windows with many in it, and
-        // the files' time says when there's something new: so without that,
-        // only every ten minutes.)
-        let fallback = if sig.0.is_some() && folder.is_some() { 595.0 } else { 3.0 };
-        if seen.is_some() && !again && sig == last_sig && last_read.elapsed().as_secs_f64() < fallback {
-            continue;
-        }
-        last_sig = sig;
-        last_read = Instant::now();
         let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) else { continue };
         let items: Vec<UserNotification> = list.into_iter().collect();
         let ids: HashSet<u32> = items.iter().filter_map(|n| n.Id().ok()).collect();
@@ -388,8 +378,9 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
         let mut fresh: Vec<Note> = items
             .iter()
             .filter(|n| n.Id().map_or(false, |id| !old.contains(&id)))
-            // Only notifications from the last minute (not a backlog after sleep).
-            .filter(|n| n.CreationTime().map_or(true, |t| now - t.UniversalTime < 60 * 10_000_000))
+            // Only notifications from the last minute or so (with the screen
+            // off it's looked at each minute), not a backlog after sleep.
+            .filter(|n| n.CreationTime().map_or(true, |t| now - t.UniversalTime < 90 * 10_000_000))
             .map(read_note)
             .collect();
         crate::app::dlog(format!(

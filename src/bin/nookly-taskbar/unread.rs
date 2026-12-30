@@ -1,14 +1,14 @@
 //! The number on the bell: notifications that arrived since the
 //! notification centre was last opened.
 //!
-//! Only counted: their text, sender and app are never read. Windows tells
-//! an ordinary app about new ones only through its notification database's
-//! folder changing (it sleeps until then); the list is asked for only then.
+//! Only counted: their text, sender and app are never read. Windows doesn't
+//! tell an ordinary app about new ones, but its notification files change
+//! with each: the list is asked for only then.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 
-use nookly_core::watch::{self, Bell, Folder, Woke};
+use nookly_core::watch::{self, Bell, Notes, Woke};
 
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
@@ -57,6 +57,11 @@ fn newer(times: impl Iterator<Item = i64>, seen: i64) -> u32 {
     times.filter(|&t| t > seen).count() as u32
 }
 
+/// The screen is back (or off): look now.
+pub fn look() {
+    CALL.ring();
+}
+
 /// Count while the bell is on the bar.
 pub fn enable(bar: HWND, on: bool) {
     BAR.store(bar.0 as isize, Ordering::Relaxed);
@@ -83,38 +88,25 @@ fn watch() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Notifications");
-    let stat = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
     let mut listener: Option<UserNotificationListener> = None;
-    let mut last = None;
-    let folder = Folder::new(&dir);
-    // Changed: once more a little later (the write can come before the
-    // list has the new one).
-    let mut soon = false;
+    let mut notes = Notes::default();
+    // Changed: once more a little later (that can come before the list has
+    // the new one).
+    let mut again = false;
     loop {
         if !ON.load(Ordering::Relaxed) {
-            watch::wait(&CALL, None, u32::MAX);
-        } else if !AGAIN.load(Ordering::Relaxed) {
-            // (Windows tells about a file kept open only once what was written
-            // is flushed. It is for each notification, but nothing promises
-            // it: so also a look at the files' time each minute.)
-            let ms = if folder.is_none() { 1000 } else if soon { 1500 } else { 60_000 };
-            let woke = watch::wait(&CALL, folder.as_ref(), ms);
-            if soon && woke == Woke::Time {
-                AGAIN.store(true, Ordering::Relaxed);
-            }
-            soon = woke == Woke::Changed;
+            watch::wait(&CALL, u32::MAX);
+        } else if again {
+            std::thread::sleep(Duration::from_millis(1500));
+            again = false;
+        } else if !AGAIN.swap(false, Ordering::Relaxed) {
+            again = notes.wait(&CALL, 2000) == Woke::Changed;
             // (Several writes for each one.)
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(200));
         }
         if !ON.load(Ordering::Relaxed) {
             continue;
         }
-        let sig = (stat("wpndatabase.db-wal"), stat("wpndatabase.db"));
-        if !AGAIN.swap(false, Ordering::Relaxed) && last == Some(sig) {
-            continue;
-        }
-        last = Some(sig);
         if listener.is_none() {
             listener = UserNotificationListener::Current().ok();
         }

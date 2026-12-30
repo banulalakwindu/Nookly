@@ -159,7 +159,7 @@ fn start_widgets_watch() {
                 *WIDGETS.lock().unwrap() = found;
                 // (Only while the mascot is there.)
                 let on = WATCH.load(std::sync::atomic::Ordering::Relaxed);
-                crate::watch::wait(&WATCH_BELL, None, if on { 10_000 } else { u32::MAX });
+                crate::watch::wait(&WATCH_BELL, if on { 10_000 } else { u32::MAX });
             }
         });
     });

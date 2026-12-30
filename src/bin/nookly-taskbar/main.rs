@@ -3144,6 +3144,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_APPS_CHANGED => LRESULT(0),
+        WM_WTSSESSION_CHANGE => {
+            if nookly_core::watch::session(wp.0) {
+                unread::look();
+            }
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             on_power(wp, lp);
             LRESULT(1)
@@ -3244,7 +3250,10 @@ fn on_power(wp: WPARAM, lp: LPARAM) {
     }
     if let Some(p) = unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() } {
         if p.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
-            SCREEN_OFF.store(p.Data[0] == 0, std::sync::atomic::Ordering::Relaxed);
+            let off = p.Data[0] == 0;
+            SCREEN_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+            nookly_core::watch::set_away(nookly_core::watch::SCREEN_OFF, off);
+            unread::look();
         }
     }
 }
@@ -3585,6 +3594,7 @@ fn create() -> Result<()> {
         let mut bar = Bar::new("")?;
         let hwnd = bar.hwnd;
         BAR_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        nookly_core::watch::hear_lock(hwnd);
         SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), std::sync::atomic::Ordering::Relaxed);
         let _ = RegisterShellHookWindow(hwnd);
         bar.load_settings();
