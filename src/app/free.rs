@@ -121,6 +121,8 @@ pub(super) struct Card {
 /// A card's margins, and the row with its name.
 const CARD_PAD: f32 = 16.0;
 const CARD_HEAD: f32 = 24.0;
+/// How near the screen's edge the mouse counts as pushed against it.
+const AT_EDGE: f32 = 3.0;
 /// The alerts short enough to be a pill in the row.
 const PILLS: [&str; 10] = ["volume", "brightness", "power", "net", "caps", "lang", "bt", "copy", "notes", "privacy"];
 
@@ -185,6 +187,11 @@ pub struct Free {
     mid: f32,
     /// How long the clock's island was when it was last closed.
     clock_w: f32,
+    /// The closed notch, or the islands' row, as it is when nothing makes it
+    /// step aside.
+    row: Vec<Isle>,
+    /// Working that out.
+    pub(super) as_closed: bool,
     /// The side of the clock each island is on (true: right, or below).
     sides: Vec<(String, bool)>,
     /// How wide what each live activity shows is (by its module).
@@ -458,12 +465,17 @@ impl App {
         let bare = self.settings.style == NotchStyle::Bare;
         let vertical = self.edge().vertical();
         let span = if vertical { self.canvas.1 } else { self.canvas.0 };
+        let seat = |along: f32, c: f32| c.clamp(along / 2.0 + SHADE, (span - along / 2.0 - SHADE).max(along / 2.0 + SHADE));
         if closed && self.look() == NotchStyle::Pill {
-            // Stepping aside: a thin line.
+            // Stepping aside: a thin line. (Pushing the mouse against the
+            // edge above what was there brings it back.)
+            self.free.as_closed = true;
+            let (long, depth, _) = self.target();
+            self.free.row = if self.has_isles() { self.isles_row(span, depth) } else { vec![Isle { key: CLOCK, rect: self.free_rect(seat(long, self.anchor), long, depth), what: What::Closed, plain: bare, off: 0.0 }] };
+            self.free.as_closed = false;
             let r = self.free_rect(self.anchor, along, 5.0);
             return (vec![Isle { key: if bare { LINE } else { CLOCK }, rect: r, what: What::Line, plain: bare, off: 0.0 }], target);
         }
-        let seat = |along: f32, c: f32| c.clamp(along / 2.0 + SHADE, (span - along / 2.0 - SHADE).max(along / 2.0 + SHADE));
         if !self.has_isles() {
             let what = match mode {
                 Mode::Expanded => What::Panel,
@@ -472,10 +484,15 @@ impl App {
             };
             // (Bare opens into a shape of its own.)
             let key = if bare && !closed { PANEL } else { CLOCK };
-            return (vec![Isle { key, rect: self.free_rect(seat(along, self.anchor), along, depth), what, plain: bare && closed, off: 0.0 }], target);
+            let v = vec![Isle { key, rect: self.free_rect(seat(along, self.anchor), along, depth), what, plain: bare && closed, off: 0.0 }];
+            if closed {
+                self.free.row = v.clone();
+            }
+            return (v, target);
         }
         let depth0 = if vertical { 46.0 } else { 34.0 };
         let mut isles = self.isles_row(span, depth0);
+        self.free.row = isles.clone();
         // A card, all the panels or an alert with more to say: below the
         // row, under what it belongs to. The row stays as it is.
         let hangs = match mode {
@@ -863,6 +880,12 @@ impl App {
         let glow = self.glow_isle().map(|(k, c)| (k, c, self.glow_level(t)));
         // (The panel over the others.)
         let (over, under): (Vec<&Isle>, Vec<&Isle>) = isles.iter().partition(|i| matches!(i.what, What::Panel));
+        if !live {
+            // (Too faint to see: the window takes the mouse there.)
+            for r in self.mouse_parts() {
+                self.gfx.fill_rect(r, hex(0x000000).with_a(1.0 / 255.0));
+            }
+        }
         if let Some((key, c, level)) = glow.filter(|_| !live) {
             self.draw_glow_plain(key, c, level);
         }
@@ -990,32 +1013,12 @@ impl App {
             s.go(look, &goals, &springs, still)?;
             s.glow(glow)?;
         }
-        // The notch's own window: the mouse, on the shapes and from there to
-        // the edge.
-        let edge = self.edge();
-        let (cw, ch) = (pw as f32, ph as f32);
-        let between = shape(&self.settings).between * k;
-        let parts = self
-            .free
-            .isles
-            .iter()
-            .map(|i| {
-                let r = if matches!(i.what, What::Line) { self.free_rect(self.anchor, 200.0, 8.0) } else { i.rect };
-                let (x, y, r1, b) = ((r.x * k).round(), (r.y * k).round(), (r.r() * k).round(), (r.b() * k).round());
-                // (What hangs below the row: to the row.)
-                let r = match edge {
-                    Edge::Top if i.off > 0.0 => Rect::new(x, y - between, r1 - x, b - y + between),
-                    Edge::Bottom if i.off > 0.0 => Rect::new(x, y, r1 - x, b - y + between),
-                    Edge::Left if i.off > 0.0 => Rect::new(x - between, y, r1 - x + between, b - y),
-                    Edge::Right if i.off > 0.0 => Rect::new(x, y, r1 - x + between, b - y),
-                    Edge::Top => Rect::new(x, 0.0, r1 - x, b),
-                    Edge::Bottom => Rect::new(x, y, r1 - x, ch - y),
-                    Edge::Left => Rect::new(0.0, y, r1, b - y),
-                    Edge::Right => Rect::new(x, y, cw - x, b - y),
-                };
-                (r, 0.0)
-            })
-            .collect();
+        // The notch's own window: the mouse.
+        let snap = |r: Rect| {
+            let (x, y) = ((r.x * k).round(), (r.y * k).round());
+            (Rect::new(x, y, (r.r() * k).round() - x, (r.b() * k).round() - y), 0.0)
+        };
+        let parts = self.mouse_parts().into_iter().map(snap).collect();
         let now = Some((self.window_rect(), parts));
         if now != self.free.caught {
             if let Some((r, p)) = &now {
@@ -1209,6 +1212,95 @@ impl App {
 
     // ------------------------------------------------------------ the mouse
 
+    /// This far along the edge around the notch, and this deep from the
+    /// notch's near side: with the gap between it and the edge.
+    pub(super) fn from_edge(&self, along: f32, depth: f32) -> Rect {
+        let (r, g) = (self.free_rect(self.anchor, along, depth), self.edge_gap());
+        match self.edge() {
+            Edge::Top => Rect::new(r.x, 0.0, r.w, r.h + g),
+            Edge::Bottom => Rect::new(r.x, r.y, r.w, r.h + g),
+            Edge::Left => Rect::new(0.0, r.y, r.w + g, r.h),
+            Edge::Right => Rect::new(r.x, r.y, r.w + g, r.h),
+        }
+    }
+
+    /// The very edge of the screen, along the whole notch or row.
+    fn edge_strip(&self) -> Option<Rect> {
+        // (At least as long as for the styles on the edge.)
+        let r = join(self.free.row.iter().map(|i| i.rect).reduce(join)?, self.free_rect(self.anchor, 240.0, 1.0));
+        let (cw, ch) = self.canvas;
+        Some(match self.edge() {
+            Edge::Top => Rect::new(r.x, 0.0, r.w, AT_EDGE),
+            Edge::Bottom => Rect::new(r.x, ch - AT_EDGE, r.w, AT_EDGE),
+            Edge::Left => Rect::new(0.0, r.y, AT_EDGE, r.h),
+            Edge::Right => Rect::new(cw - AT_EDGE, r.y, AT_EDGE, r.h),
+        })
+    }
+
+    /// The mouse is pushed against the screen's edge at the notch.
+    pub(super) fn at_edge(&self, x: f32, y: f32) -> bool {
+        self.edge_strip().is_some_and(|r| r.contains(x, y))
+    }
+
+    /// Around the notch or row: near enough to step aside for.
+    pub(super) fn near_free(&self) -> Rect {
+        let v = self.edge().vertical();
+        let long = self.edge_strip().map_or(0.0, |r| if v { r.h } else { r.w });
+        self.from_edge(460.0f32.max(long + 120.0), 120.0)
+    }
+
+    /// The mouse is at (x, y), stepped aside or not: would that open it? If
+    /// so, the row is there again to be opened from. (Where the mouse is now:
+    /// between two islands it goes to the nearer one.)
+    pub(super) fn poll_free(&mut self, x: f32, y: f32, rested: bool) -> Option<(f32, f32)> {
+        let isles = std::mem::replace(&mut self.free.isles, self.free.row.clone());
+        let was = std::mem::replace(&mut self.mouse, (x, y));
+        if self.has_isles() && self.isle_under(x, y).is_none() {
+            self.mouse = match self.edge() {
+                Edge::Top => (x, 0.0),
+                Edge::Bottom => (x, self.canvas.1 - 1.0),
+                Edge::Left => (0.0, y),
+                Edge::Right => (self.canvas.0 - 1.0, y),
+            };
+        }
+        let (at, opens) = (self.mouse, self.can_hover_open());
+        self.mouse = was;
+        if !opens || !rested {
+            self.free.isles = isles;
+        }
+        opens.then_some(at)
+    }
+
+    /// Where the notch's window takes the mouse: on the shapes, from there
+    /// to the edge, and all along the edge itself.
+    fn mouse_parts(&self) -> Vec<Rect> {
+        let edge = self.edge();
+        let (cw, ch) = self.canvas;
+        let between = shape(&self.settings).between;
+        let mut v: Vec<Rect> = self
+            .free
+            .isles
+            .iter()
+            .map(|i| {
+                let r = i.rect;
+                // (What hangs below the row: to the row.)
+                match edge {
+                    _ if matches!(i.what, What::Line) => self.from_edge(240.0, 16.0),
+                    Edge::Top if i.off > 0.0 => Rect::new(r.x, r.y - between, r.w, r.h + between),
+                    Edge::Bottom if i.off > 0.0 => Rect::new(r.x, r.y, r.w, r.h + between),
+                    Edge::Left if i.off > 0.0 => Rect::new(r.x - between, r.y, r.w + between, r.h),
+                    Edge::Right if i.off > 0.0 => Rect::new(r.x, r.y, r.w + between, r.h),
+                    Edge::Top => Rect::new(r.x, 0.0, r.w, r.b()),
+                    Edge::Bottom => Rect::new(r.x, r.y, r.w, ch - r.y),
+                    Edge::Left => Rect::new(0.0, r.y, r.r(), r.h),
+                    Edge::Right => Rect::new(r.x, r.y, cw - r.x, r.h),
+                }
+            })
+            .collect();
+        v.extend(self.edge_strip());
+        v
+    }
+
     fn isle_under(&self, x: f32, y: f32) -> Option<&Isle> {
         // (From the shape to the edge too, or to the row it hangs from.)
         let (gap, between) = (self.edge_gap(), shape(&self.settings).between);
@@ -1221,7 +1313,13 @@ impl App {
                 Edge::Right => Rect::new(r.x, r.y, r.w + g, r.h),
             }
         };
-        self.free.isles.iter().find(|i| grown(i.rect, i.off).contains(x, y))
+        let on = self.free.isles.iter().find(|i| grown(i.rect, i.off).contains(x, y));
+        if on.is_some() || !self.has_isles() || !self.at_edge(x, y) {
+            return on;
+        }
+        // (Between two islands, right at the edge: the nearer one.)
+        let away = |r: Rect| if self.edge().vertical() { (r.y - y).max(y - r.b()) } else { (r.x - x).max(x - r.r()) };
+        self.free.isles.iter().filter(|i| i.off == 0.0 && matches!(i.what, What::Clock | What::Item(_))).min_by(|a, b| away(a.rect).total_cmp(&away(b.rect)))
     }
 
     /// The panel of the island under the mouse.
@@ -1509,6 +1607,7 @@ impl App {
         self.step_free(1.0);
         say(melted && self.free.leaving.is_empty(), "islands: ones that end melt back into the clock");
         out += &self.view_checks();
+        out += &self.edge_checks();
 
         (self.settings, self.expanded, self.tab) = (saved.0, saved.1, saved.2);
         (self.mouse, self.hover, self.free.held) = ((-1e4, -1e4), false, false);
@@ -1581,6 +1680,92 @@ impl App {
             self.step_free(1.0 / 60.0);
         }
         self.render_free();
+    }
+
+    /// Over a maximized window: resting the mouse on the very edge of the
+    /// screen brings these styles back and opens them, all along them and on
+    /// every edge; just below it, beside them, it doesn't.
+    fn edge_checks(&mut self) -> String {
+        let o = std::sync::atomic::Ordering::Relaxed;
+        let was = (super::MAXIMIZED_OVERRIDE.swap(1, o), self.settings.make_room);
+        let tabs = self.tab_list();
+        let items: Vec<_> = (0..4).map(|k| (format!("w{k}"), ShownItem::W(Widget::new("x", "Test", glyph::BELL, col::GREEN, format!("{k}0%")), tabs[k % tabs.len()]))).collect();
+        self.settings.layout.picked.extend(items.iter().map(|i| i.0.clone()));
+        self.settings.make_room = true;
+        let rest = |a: &mut App, p: (f32, f32)| {
+            a.expanded = false;
+            a.sync_passthrough();
+            (a.poll_since, a.free.calm) = (None, 0.0);
+            a.poll_at(p.0, p.1);
+            let early = a.expanded;
+            if let Some(s) = a.poll_since.as_mut() {
+                *s -= 0.4;
+            }
+            a.poll_at(p.0, p.1);
+            (early, a.expanded)
+        };
+        let mut bad = Vec::new();
+        for style in [NotchStyle::Floating, NotchStyle::Islands, NotchStyle::Bare] {
+            for edge in Edge::ALL {
+                for aside in [true, false] {
+                    (self.settings.style, self.settings.edge) = (style, edge);
+                    self.hold_isles(items.clone());
+                    self.settle_free(1.0);
+                    (self.near_until, self.moving) = (-10.0, false);
+                    self.update_make_room();
+                    self.covered_since = if aside { self.t() } else { self.t() - 10.0 };
+                    self.step_free(1.0);
+                    self.sync_passthrough();
+                    let row = self.free.row.clone();
+                    let ends = row.iter().map(|i| i.rect).reduce(join).unwrap_or_default();
+                    let v = edge.vertical();
+                    let place = |c: f32, deep: f32| match edge {
+                        Edge::Top => (c, deep),
+                        Edge::Bottom => (c, self.canvas.1 - 1.0 - deep),
+                        Edge::Left => (deep, c),
+                        Edge::Right => (self.canvas.0 - 1.0 - deep, c),
+                    };
+                    let mut spots: Vec<(f32, Option<u32>)> = row.iter().filter(|i| matches!(i.what, What::Closed | What::Clock | What::Item(_))).map(|i| (if v { i.rect.cy() } else { i.rect.cx() }, Some(i.key))).collect();
+                    let (from, to) = if v { (ends.y, ends.b()) } else { (ends.x, ends.r()) };
+                    spots.extend([(from + 1.0, None), (to - 1.0, None)]);
+                    if style == NotchStyle::Islands {
+                        // (A gap, nearer to the first of the two.)
+                        let mut r: Vec<&Isle> = row.iter().collect();
+                        let start = |i: &Isle| if v { i.rect.y } else { i.rect.x };
+                        r.sort_by(|a, b| start(a).total_cmp(&start(b)));
+                        let i = r[0];
+                        spots.push((if v { i.rect.b() } else { i.rect.r() } + 1.0, Some(i.key)));
+                    }
+                    let spots: Vec<((f32, f32), Option<u32>)> = spots.into_iter().map(|s| (place(s.0, 0.0), s.1)).collect();
+                    let below = place(to - 1.0, self.edge_gap() + 44.0);
+                    if (self.look() == NotchStyle::Pill) != aside || !self.passthrough {
+                        bad.push(format!("{style:?} {edge:?}: not as it should be to start with"));
+                    }
+                    for (p, key) in spots {
+                        let caught = self.mouse_parts().iter().any(|r| r.contains(p.0, p.1));
+                        let (early, open) = rest(self, p);
+                        let card = self.free.card.as_ref().map_or(CLOCK, |c| c.key);
+                        if early || !open || !caught || self.passthrough || style == NotchStyle::Islands && key.is_some_and(|k| k != card) {
+                            bad.push(format!("{style:?} {edge:?} aside {aside} at {p:?}: early {early}, open {open}, takes the mouse {caught}, the right one {}", key.is_none_or(|k| k == card)));
+                        }
+                        self.expanded = false;
+                        self.near_until = -10.0;
+                        self.step_free(1.0);
+                    }
+                    if rest(self, below).1 {
+                        bad.push(format!("{style:?} {edge:?} aside {aside}: opens below it"));
+                    }
+                    self.expanded = false;
+                }
+            }
+        }
+        super::MAXIMIZED_OVERRIDE.store(was.0, o);
+        self.settings.make_room = was.1;
+        self.near_until = -10.0;
+        self.on_mouse_leave();
+        self.leave_at = None;
+        self.update_make_room();
+        format!("{:<4} floating styles: over a maximized window, resting on the screen's edge opens them (the nearest island's card), below it doesn't {bad:?}\n", if bad.is_empty() { "OK" } else { "FAIL" })
     }
 
     /// How much there is to see in what hangs below the row (pixels).
