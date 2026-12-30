@@ -23,13 +23,13 @@ fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string().to_lowercase();
     canon(a) == canon(b)
 }
 
 /// Full path of the process that owns `hwnd`.
-fn window_exe(hwnd: HWND) -> Option<PathBuf> {
+pub(crate) fn window_exe(hwnd: HWND) -> Option<PathBuf> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));

@@ -21,6 +21,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -130,19 +131,48 @@ pub fn install_dir() -> PathBuf {
     base.join("Programs").join("Nookly")
 }
 
-/// Close a running Nookly and wait for it (up to 10 s).
-fn close_running() -> bool {
+/// Close the program with this window (only one in `dir`, if given) and wait
+/// for its process to end, not only its window: until then its exe is in
+/// use, and a new Nookly would take it for one that's running and leave.
+fn close(class: PCWSTR, dir: Option<&Path>) -> bool {
     unsafe {
-        for _ in 0..100 {
-            let h = FindWindowW(w!("NooklyNotch"), None).unwrap_or_default();
-            if h.0.is_null() {
-                return true;
-            }
-            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        let Some(h) = FindWindowW(class, None).ok().filter(|h| !h.is_invalid()) else { return true };
+        if dir.is_some_and(|d| !crate::uninstall::window_exe(h).is_some_and(|p| p.parent().is_some_and(|p| crate::uninstall::same_file(p, d)))) {
+            return true;
         }
-        false
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
+        let mut gone = false;
+        for _ in 0..150 {
+            if IsWindow(Some(h)).as_bool() {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            gone = match &process {
+                Ok(p) => WaitForSingleObject(*p, 100) == WAIT_OBJECT_0,
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    !IsWindow(Some(h)).as_bool()
+                }
+            };
+            if gone {
+                break;
+            }
+        }
+        if let Ok(p) = process {
+            let _ = CloseHandle(p);
+        }
+        gone
     }
+}
+
+/// Close a running Nookly, which takes its add-ons with it, and any of them
+/// still there (up to 15 s each). The taskbar puts Windows' own back.
+fn close_running(dir: &Path) -> bool {
+    let closed = close(w!("NooklyNotch"), None);
+    close(w!("NooklyTaskbar"), Some(dir));
+    close(w!("NooklyAmbience"), Some(dir));
+    closed
 }
 
 /// The add-ons' files, in the order they have in the installer.
@@ -184,7 +214,13 @@ fn place(bytes: &[u8], to: &Path) -> std::io::Result<()> {
         let _ = std::fs::rename(&old, to);
         return Err(e);
     }
-    let _ = std::fs::remove_file(&old);
+    // (The old one can take a moment to be let go of.)
+    for _ in 0..20 {
+        if !old.exists() || std::fs::remove_file(&old).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     Ok(())
 }
 
@@ -312,7 +348,7 @@ pub fn install_spec(dir: &Path, upgrade: bool, startup: bool, desktop: bool, upd
 fn install(dir: &Path, startup: bool, desktop: bool, quiet: bool) -> std::result::Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = dir.join("nookly.exe");
-    if !close_running() {
+    if !close_running(dir) {
         return Err("Nookly is still running. Quit it from its tray icon (right-click, Exit) and try again.".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
