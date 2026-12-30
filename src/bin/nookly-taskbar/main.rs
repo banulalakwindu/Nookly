@@ -25,6 +25,7 @@
 mod apps;
 mod band;
 mod bubble;
+mod carry;
 mod drop;
 mod extras;
 mod free;
@@ -551,6 +552,10 @@ pub struct Bar {
     pub shape: nookly_core::barcfg::Shape,
     /// What the styles but Notch are drawn with (see free.rs).
     free: free::Free,
+    /// A section on its way to another place.
+    pub carry: Option<carry::Carry>,
+    /// How far each section shows from its place, gliding there.
+    pub slip: [f32; MAX_SECTIONS],
     /// The wheel changed an app's volume just now.
     pub turned: Option<extras::Turned>,
 }
@@ -624,7 +629,7 @@ impl Bar {
             return true;
         }
         let asking = !self.apps.attention.is_empty() && self.attention_at.is_some_and(|t| t.elapsed().as_secs_f32() < ATTENTION_BEATS);
-        asking || self.breaks.is_some() || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
+        asking || self.breaks.is_some() || self.carry.is_some() || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
     }
 
     fn load_settings(&mut self) {
@@ -634,6 +639,7 @@ impl Bar {
         time::SECONDS.store(false, std::sync::atomic::Ordering::Relaxed);
         self.sections = items::Sections::read(&self.settings);
         self.order = if self.is_main() { items::order(&self.settings) } else { items::other_order(&self.settings) };
+        self.carry_done();
         self.read_places();
         self.placed = nookly_core::barcfg::placed(&self.settings);
         self.shape = nookly_core::barcfg::shape(&self.settings);
@@ -942,6 +948,9 @@ impl Bar {
 
     /// Esc while the breaks are moved: the drag never was, or it's done.
     pub fn breaks_esc(&mut self) {
+        if self.cancel_carry() {
+            return;
+        }
         if let Some(Some(_)) = self.breaks {
             self.breaks = Some(None);
             self.down = None;
@@ -1028,7 +1037,7 @@ impl Bar {
         let is_menu = |p: Option<Pop>| matches!(p, Some(Pop::Menu(_)));
         if is_menu(was) != is_menu(p) {
             pointer::stop();
-            menu::listen(self.hwnd, is_menu(p) || self.breaks.is_some());
+            menu::listen(self.hwnd, is_menu(p) || self.breaks.is_some() || self.carrying());
             if !is_menu(p) {
                 self.set_menu_keys(false);
             }
@@ -1294,6 +1303,7 @@ impl Bar {
         if was != self.fullscreen {
             self.dirty = true;
             if self.fullscreen {
+                self.cancel_carry();
                 self.move_breaks(false);
                 if self.popup.is_some() {
                     self.set_pop(None);
@@ -1319,7 +1329,7 @@ impl Bar {
     }
 
     /// Settings > Appearance > Reduce motion (shared with the notch).
-    fn reduce_motion(&self) -> bool {
+    pub fn reduce_motion(&self) -> bool {
         nookly_core::barcfg::flag(&self.settings, "reduce_motion", false)
     }
 
@@ -1337,14 +1347,17 @@ impl Bar {
     /// still moves.
     fn step(&mut self) -> bool {
         let moving = self.step_inner();
-        moving || self.scroll != self.scroll_to
+        moving || self.scroll != self.scroll_to || self.carrying() || self.slip.iter().any(|v| *v != 0.0)
     }
 
     fn step_inner(&mut self) -> bool {
         let now = Instant::now();
         let dt = (now - self.last_step).as_secs_f32().min(0.05);
         self.last_step = now;
+        self.step_carry();
+        let was = self.carrying().then(|| self.plan.clone()).flatten();
         self.make_plan();
+        self.step_slip(was.as_deref(), dt);
         // Each section glides to where the wheel sent it.
         let mut room = [0.0f32; MAX_SECTIONS];
         for s in self.plan.as_ref().map_or(&[][..], |p| &p.secs) {
@@ -1465,7 +1478,7 @@ impl Bar {
         if free::held() {
             return false;
         }
-        if self.hover_opens() && !in_menu && !held && self.breaks.is_none() && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
+        if self.hover_opens() && !in_menu && !held && self.breaks.is_none() && self.carry.is_none() && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
             let target = match id {
                 Some(i) if (items::APP..items::APP + 900).contains(&i) => Some(Pop::App((i - items::APP) as usize, self.mouse.0)),
                 Some(i) if items::more_block(i).is_some() => items::more_block(i).map(|b| Pop::Overflow(b, self.mouse.0)),
@@ -2086,14 +2099,23 @@ impl Bar {
                         SetCapture(self.hwnd);
                     }
                 }
-                // Anything else: done with them (and only that).
-                None => self.move_breaks(false),
+                // A section by any part of it; anything else, or only a
+                // click: done with them (and only that).
+                None => {
+                    self.start_carry(x, y);
+                    if self.carry.is_none() {
+                        self.move_breaks(false);
+                    }
+                }
             }
             return;
         }
         self.press_closes_menu(self.down);
         dbg_log(&format!("down at {x:.0},{y:.0}: {:?}", self.down));
         self.start_drag(x, y);
+        if self.down.is_none() {
+            self.start_carry(x, y);
+        }
     }
 
     /// An app pressed, on the bar or in the "more apps" grid, can be
@@ -2113,6 +2135,7 @@ impl Bar {
     }
 
     fn drag_move(&mut self) {
+        self.carry_move();
         if let Some(d) = self.drag.as_mut() {
             let (dx, dy) = (self.mouse.0 - d.start.0, self.mouse.1 - d.start.1);
             if !d.active && dx * dx + dy * dy > 36.0 {
@@ -2130,6 +2153,13 @@ impl Bar {
 
     fn on_up(&mut self, x: f32, y: f32) {
         self.dirty = true;
+        let pressed = self.carry.is_some();
+        if self.end_carry() {
+            return;
+        }
+        if pressed && self.breaks.is_some() {
+            return self.move_breaks(false);
+        }
         if let Some(Some((left, right))) = self.breaks {
             self.mouse = (x, y);
             let to = self.break_target();
@@ -2284,7 +2314,7 @@ impl Bar {
         }
     }
 
-    fn end_peek(&mut self) {
+    pub fn end_peek(&mut self) {
         self.peeked = None;
         self.peek_hover = None;
         peek::stop();
@@ -2666,6 +2696,7 @@ impl Bar {
             && self.popup.is_none()
             && self.drag.is_none()
             && self.breaks.is_none()
+            && self.carry.is_none()
             && self.down.is_none()
             && self.keys.is_none()
             && self.tray_hold.is_none()
@@ -2765,7 +2796,7 @@ impl Bar {
         unsafe {
             let Some(p) = ptr::at() else { return };
             // Dragging: the bar has the mouse, wherever it is.
-            if self.drag.is_some() || matches!(self.breaks, Some(Some(_))) {
+            if self.drag.is_some() || self.carry.is_some() || matches!(self.breaks, Some(Some(_))) {
                 return;
             }
             let under = WindowFromPoint(p);
@@ -3008,6 +3039,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Some(d) = b.breaks.as_mut() {
                     b.dirty |= d.take().is_some();
                 }
+                b.cancel_carry();
                 if b.drag.take().is_some() {
                     b.down = None;
                     b.dirty = true;
@@ -3476,6 +3508,8 @@ impl Bar {
                 pop_leave: None,
                 shape: nookly_core::barcfg::shape(&Settings::load()),
                 free: free::Free::default(),
+                carry: None,
+                slip: [0.0; MAX_SECTIONS],
                 turned: None,
             })
         }

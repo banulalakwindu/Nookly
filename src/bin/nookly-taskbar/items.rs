@@ -110,7 +110,7 @@ const BTN: f32 = 38.0;
 pub const TILE: f32 = 40.0;
 pub const TILE_GAP: f32 = 2.0;
 const GAP: f32 = 4.0;
-const PAD: f32 = 10.0;
+pub const PAD: f32 = 10.0;
 const SPACE: f32 = 8.0;
 /// App icon size (DIPs).
 const ICON: f32 = 24.0;
@@ -360,7 +360,14 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let pad = shape.pad(PAD);
     // What there is to show, by section (one with nothing isn't there).
     let mut parts: Vec<(usize, Vec<(Item, f32)>)> = Vec::new();
-    for (it, sec) in bar.order.clone() {
+    // (One that's carried is where it would go.)
+    let mut things = bar.order.clone();
+    let carried = bar.carry_order().map(<[usize]>::to_vec);
+    if let Some(o) = &carried {
+        things.sort_by_key(|t| o.iter().position(|k| *k == t.1).unwrap_or(o.len()));
+    }
+    let end = carried.and_then(|o| o.last().copied()).unwrap_or(bar.sections.end);
+    for (it, sec) in things {
         if let Item::App(k) = it {
             let Some(i) = at_own.get(k).copied().flatten() else { continue };
             let last = parts.last().filter(|p| p.0 == sec).and_then(|p| p.1.last()).map(|x| x.0);
@@ -471,7 +478,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
     let total = widths.iter().sum::<f32>() + gap * k.saturating_sub(1) as f32;
     let wide = align.wide() && k > 1;
     let span = if wide || split { max_w - 2.0 * ends } else { total };
-    let at = layout::place(align, &widths, gap, span, p.secs.last().filter(|s| s.id == bar.sections.end).map(|_| 2.0 * ends + crate::free::ISLE_GAP));
+    let at = layout::place(align, &widths, gap, span, p.secs.last().filter(|s| s.id == end).map(|_| 2.0 * ends + crate::free::ISLE_GAP));
     p.width = if wide { max_w } else { (total + 2.0 * ends).max(120.0) };
     let free = bar.is_free();
     // (In several shapes they're placed on the screen, else in the bar.)
@@ -559,15 +566,30 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
     for x in &plan.lines {
         ui.fill_rr(Rect::new(body.x + x - 0.5, cy - 10.0, 1.0, 20.0), 0.5, col::TEXT.with_a(0.22));
     }
-    for (i, sec) in plan.secs.iter().enumerate() {
+    // (What's carried last, over the others.)
+    let held = bar.carried();
+    let (over, under): (Vec<_>, Vec<_>) = plan.secs.iter().enumerate().partition(|(_, s)| Some(s.id) == held);
+    let lifted = bar.live() && bar.shape.split();
+    for (i, sec) in under.into_iter().chain(over) {
+        let off = if lifted { 0.0 } else { bar.off(sec.id) };
+        let sec = &Sec { x: sec.x + off, ..*sec };
+        if Some(sec.id) == held {
+            let pad = if bar.shape.split() { bar.shape.pad(PAD) } else { 8.0 };
+            let r = Rect::new(body.x + sec.x - pad, body.y, sec.view + 2.0 * pad, body.h).inset_xy(0.0, if bar.shape.split() { 0.0 } else { 5.0 });
+            if !lifted {
+                ui.fill_rr(r, 14.0, col::NOTCH.with_a(0.92));
+            }
+            ui.fill_rr(r, if bar.shape.split() { bar.shape.radius.min(r.h / 2.0) } else { 14.0 }, col::TEXT.with_a(0.12));
+        }
         let room = sec.room();
-        let at = if room > 0.0 { bar.scroll[sec.id] } else { 0.0 };
+        let at = if room > 0.0 { bar.scroll[sec.id] } else { 0.0 } - off;
+        let turned = at + off;
         let clip = (room > 0.0).then(|| Rect::new(body.x + sec.x - 1.0, body.y, sec.view + 2.0, body.h));
         let from = ui.hits.len();
         if let Some(c) = clip {
             // Fade out at an edge only where more is hidden past it.
             let hint = 26.0f32.min(sec.view / 3.0);
-            ui.push_fade(c, if at > 0.5 { hint } else { 0.0 }, if at < room - 0.5 { hint } else { 0.0 });
+            ui.push_fade(c, if turned > 0.5 { hint } else { 0.0 }, if turned < room - 0.5 { hint } else { 0.0 });
         }
         for (_, &(it, x, w)) in plan.of.iter().zip(&plan.slots).filter(|(of, _)| **of == i) {
             draw_item(bar, ui, body, plan, it, x - at, w, down);
@@ -577,16 +599,16 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
         }
         end_strip(ui, clip, from);
         // More that way: a small arrow on the faded end.
-        for (more, x, icon) in [(at > 0.5, sec.x, "\u{E76B}"), (at < room - 0.5, sec.x + sec.view - 8.0, "\u{E76C}")] {
+        for (more, x, icon) in [(turned > 0.5, sec.x, "\u{E76B}"), (turned < room - 0.5, sec.x + sec.view - 8.0, "\u{E76C}")] {
             if more {
                 ui.icon(icon, Rect::new(body.x + x, cy - 8.0, 8.0, 16.0), 8.0, col::TEXT.with_a(0.7));
             }
         }
         // Where it's scrolled to: a thin line under it, only while the mouse
         // is on it (or it's still gliding).
-        if ui.hovered(Rect::new(body.x + sec.x, body.y, sec.view, body.h)) || (at - bar.scroll_to[sec.id]).abs() > 0.3 {
+        if ui.hovered(Rect::new(body.x + sec.x, body.y, sec.view, body.h)) || (turned - bar.scroll_to[sec.id]).abs() > 0.3 {
             let thumb = (sec.view * sec.view / sec.content).max(24.0f32.min(sec.view));
-            let tx = body.x + sec.x + (at / room).clamp(0.0, 1.0) * (sec.view - thumb);
+            let tx = body.x + sec.x + (turned / room).clamp(0.0, 1.0) * (sec.view - thumb);
             ui.fill_rr(Rect::new(body.x + sec.x, body.b() - 3.5, sec.view, 2.0), 1.0, col::TEXT.with_a(0.08));
             ui.fill_rr(Rect::new(tx, body.b() - 3.5, thumb, 2.0), 1.0, col::TEXT.with_a(0.35));
         }

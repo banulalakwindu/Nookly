@@ -82,6 +82,9 @@ pub const COMMAND_MOVE_BREAK: usize = 6;
 pub const COMMAND_APP: usize = 7;
 /// The pinned apps changed (barcfg::read_pins): Settings shows them.
 pub const COMMAND_PINS: usize = 8;
+/// A section goes to another place (barcfg::move_section): lParam is the
+/// section, and its new place << 4.
+pub const COMMAND_MOVE_SECTION: usize = 9;
 
 /// Notch -> taskbar: use it from the keyboard (its shortcut was pressed).
 pub const KEYS_MSG: PCWSTR = w!("Nookly.BarKeys");

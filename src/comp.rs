@@ -240,12 +240,18 @@ pub struct Goal {
     pub from: (f32, f32),
     /// Only its body, under all the others: no content, no shadow.
     pub flat: bool,
+    /// How far it's moved from its content's place on the picture: held by
+    /// the mouse (it comes at once, over the others).
+    pub shift: f32,
     /// Closing: its content goes, and the shape goes back to `from`.
     pub closing: bool,
 }
 
 /// (stiffness, damping ratio) of the centre, the width and the height.
 pub type Springs = [(f32, f32); 3];
+
+/// Across, for what the mouse holds: right behind it.
+const HELD: (f32, f32) = (70.0, 1.0);
 
 struct Blob {
     goal: Goal,
@@ -457,10 +463,15 @@ impl Stage {
             }
             self.blobs[i].goal = *g;
             let b = &self.blobs[i];
+            let held_now = g.shift != 0.0;
+            if held_now && was.shift == 0.0 {
+                self.root.Children()?.Remove(&b.root)?;
+                self.root.Children()?.InsertAtTop(&b.root)?;
+            }
             let (w, h) = if g.closing { g.from } else { (g.w, g.h) };
             // (Up and down too, where that's the way the shapes stand.)
             let down = g.up == 0.5;
-            for (name, v, s) in [(h!("x"), held(g), springs[0]), (h!("w"), w, springs[1]), (h!("h"), h, springs[2]), (h!("b"), g.base, springs[0])].into_iter().take(if down { 4 } else { 3 }) {
+            for (name, v, s) in [(h!("x"), held(g), if held_now { HELD } else { springs[0] }), (h!("w"), w, springs[1]), (h!("h"), h, springs[2]), (h!("b"), g.base, springs[0])].into_iter().take(if down { 4 } else { 3 }) {
                 if still {
                     b.props.StopAnimation(name)?;
                     b.props.InsertScalar(name, v)?;
@@ -505,6 +516,13 @@ impl Stage {
         a.InsertKeyFrame(1.0, to)?;
         a.SetDuration(TimeSpan { Duration: ms * 10_000 })?;
         props.StartAnimation(h!("a"), &a)
+    }
+
+    /// The shapes go by other keys from now on.
+    pub fn rekey(&mut self, f: &dyn Fn(u32) -> u32) {
+        for b in self.blobs.iter_mut() {
+            b.goal.key = f(b.goal.key);
+        }
     }
 
     /// Two shapes trade places: each goes on as the other, from where it is
@@ -805,7 +823,7 @@ fn aim_art(b: &Blob, at: (f32, f32)) -> Result<()> {
         return Ok(());
     }
     let top = (g.base - g.up * g.h).round();
-    b.brush.SetOffset(Vector2 { X: at.0 - g.x, Y: at.1 - top })
+    b.brush.SetOffset(Vector2 { X: at.0 - g.x + g.shift, Y: at.1 - top })
 }
 
 fn fill(s: &CompositionDrawingSurface, ctx: &ID3D11DeviceContext, w: u32, h: u32, px: &[u8]) -> Result<()> {

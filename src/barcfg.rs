@@ -601,6 +601,9 @@ pub fn command(st: &mut Settings, what: usize, at: usize, pins: &[Pin]) -> bool 
         COMMAND_MOVE_BREAK => {
             move_break(st, at >> 4 & 15, at & 15, at >> 8);
         }
+        COMMAND_MOVE_SECTION => {
+            move_section(st, at & 15, at >> 4 & 15);
+        }
         COMMAND_APP => {
             let Some(p) = pins.get(at & 0xFFF) else { return false };
             let (to, sec) = (at >> 12 & 0x3FF, at >> 22 & 15);

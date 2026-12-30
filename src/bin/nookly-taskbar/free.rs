@@ -231,6 +231,19 @@ impl Bar {
         (far * self.scale).round() as i32
     }
 
+    /// Its shapes go by other keys (sections changed places).
+    pub fn rekey(&mut self, f: &dyn Fn(u32) -> u32) {
+        if !self.shape.split() {
+            return;
+        }
+        if let Some(s) = self.free.stage.as_mut() {
+            s.rekey(f);
+        }
+        for s in self.free.springs.iter_mut() {
+            s.0 = f(s.0);
+        }
+    }
+
     pub fn solid(&self) -> bool {
         self.free.solid
     }
@@ -271,7 +284,7 @@ impl Bar {
 
     /// Does the mouse moving here change anything that's drawn?
     pub fn sees_move(&self, to: (f32, f32)) -> bool {
-        self.drag.is_some() || matches!(self.breaks, Some(Some(_))) || self.scrolls_at(to.0) != self.scrolls_at(self.mouse.0) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
+        self.drag.is_some() || self.carrying() || matches!(self.breaks, Some(Some(_))) || self.scrolls_at(to.0) != self.scrolls_at(self.mouse.0) || self.hit_at(to.0, to.1) != self.hit_at(self.mouse.0, self.mouse.1)
     }
 
     pub fn step_free(&mut self, dt: f32, out: bool) -> bool {
@@ -482,11 +495,14 @@ impl Bar {
             let over = if classic { 40.0 } else { 0.0 };
             let sinks = self.free.sinks.is_some_and(|t| t.elapsed().as_secs_f32() < 1.0);
             let whole = solid || sinks || turns && bare;
+            let held = self.carried().filter(|_| self.shape.split());
             let mut goals: Vec<comp::Goal> = isles
                 .iter()
                 .map(|&(key, x, w)| {
+                    let shift = held.filter(|h| *h as u32 == key).map_or(0.0, |h| (self.off(h) * k).round());
+                    let x = x + shift / k;
                     let (x, w) = ((x * k).round() - over, (w * k).round() + over * 2.0);
-                    comp::Goal { key, x, w, h: bh, base: bar_y, from: (if whole { w } else { w * 0.6 }, bh), plain: solid || turns && bare, ..Default::default() }
+                    comp::Goal { key, x, w, h: bh, base: bar_y, from: (if whole { w } else { w * 0.6 }, bh), plain: solid || turns && bare, shift, ..Default::default() }
                 })
                 .collect();
             if solid || sinks {
@@ -566,7 +582,7 @@ impl Bar {
         g.theme = theme;
         g.begin(k);
         let away = (1.0 - self.depth.pos / self.shape.height) * self.h * if self.shape.top { -1.0 } else { 1.0 };
-        let shapes: Vec<Rect> = self.free.springs.iter().map(|(_, c, w)| Rect::new(c.pos - w.pos / 2.0, self.bar_y() + away, w.pos.max(0.0), self.shape.height)).collect();
+        let shapes: Vec<Rect> = self.free.springs.iter().map(|(key, c, w)| Rect::new(c.pos - w.pos / 2.0 + self.carried().filter(|h| self.shape.split() && *h as u32 == *key).map_or(0.0, |h| self.off(h)), self.bar_y() + away, w.pos.max(0.0), self.shape.height)).collect();
         if self.depth.pos < 0.5 {
             self.hits.clear();
             if let (false, Some(a), Some(b)) = (self.fullscreen, shapes.first(), shapes.last()) {
