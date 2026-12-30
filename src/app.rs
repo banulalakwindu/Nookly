@@ -282,6 +282,10 @@ pub struct App {
     /// When the mouse entered the window (for the per-style hover delay).
     hover_since: f64,
     last_leave: f64,
+    /// Windows tells when the mouse leaves (asked for with each new hover).
+    leave_asked: bool,
+    /// When resting on the click-through notch opened it.
+    rested_at: f64,
     mouse: (f32, f32),
     press: Option<(Hit, (f32, f32))>,
     pub drag_files: bool,
@@ -700,6 +704,8 @@ impl App {
                 hover: false,
                 hover_since: 0.0,
                 last_leave: -1.0,
+                leave_asked: false,
+                rested_at: -1.0,
                 mouse: (-1e4, -1e4),
                 press: None,
                 drag_files: false,
@@ -1120,9 +1126,8 @@ impl App {
         // where the mouse really is.
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
         if self.hover && !testing && self.inner_drag.is_none() && self.rdrag.is_none() && !self.drag_files {
-            let mut p = POINT::default();
             let pretend = cfg!(feature = "selftest") && PRETEND_MOUSE.load(std::sync::atomic::Ordering::Relaxed);
-            if !pretend && unsafe { GetCursorPos(&mut p) }.is_ok() && unsafe { WindowFromPoint(p) } != self.hwnd {
+            if !pretend && !self.mouse_on() {
                 self.on_mouse_leave();
             }
         }
@@ -2181,7 +2186,7 @@ impl App {
         }
         match self.settings.style {
             NotchStyle::Pill | NotchStyle::Hidden => self.settings.style,
-            _ if self.yielding() => NotchStyle::Pill,
+            _ if self.yielding() && !self.free.as_closed => NotchStyle::Pill,
             s => s,
         }
     }
@@ -2953,22 +2958,27 @@ impl App {
     pub fn poll_at(&mut self, x: f32, y: f32) {
         // The notch's own place (even while it steps aside): resting there
         // opens it. Around it (the address bar, tabs): it steps aside.
-        let zone = if self.yielding() { self.edge_rect(240.0, 16.0) } else { self.edge_rect(240.0, 38.0) };
-        if !zone.contains(x, y) {
+        // (The free styles aren't at the edge: the gap counts too, and the
+        // edge itself all along them.)
+        let free = self.is_free();
+        let depth = if self.yielding() { 16.0 } else { 38.0 };
+        let zone = if free { self.from_edge(240.0, depth) } else { self.edge_rect(240.0, depth) };
+        if !(zone.contains(x, y) || free && self.at_edge(x, y)) {
             self.poll_since = None;
             self.hover_block = false;
-            if self.edge_rect(460.0, 120.0).contains(x, y) {
+            let near = if free { self.near_free() } else { self.edge_rect(460.0, 120.0) };
+            if near.contains(x, y) {
                 self.near_until = self.t() + SMART_NEAR;
                 self.sync_yield();
             }
             return;
         }
-        if !self.can_hover_open() {
-            return;
-        }
         let t = self.t();
-        let since = *self.poll_since.get_or_insert(t);
-        if t - since >= NotchStyle::Pill.hover_delay() {
+        let rested = self.poll_since.is_some_and(|s| t - s >= NotchStyle::Pill.hover_delay());
+        let at = if free { self.poll_free(x, y, rested) } else { self.can_hover_open().then_some((x, y)) };
+        let Some((x, y)) = at else { return };
+        self.poll_since.get_or_insert(t);
+        if rested {
             self.poll_since = None;
             self.passthrough = false;
             unsafe {
@@ -2976,9 +2986,17 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex & !(WS_EX_TRANSPARENT.0 as isize));
                 let _ = KillTimer(Some(self.hwnd), TIMER_POLL);
             }
+            self.rested_at = t;
             self.on_mouse_move(x, y);
             self.open_from_hover();
         }
+    }
+
+    /// The mouse is on the notch, or was when it opened a moment ago (it's
+    /// still growing under it).
+    fn mouse_on(&self) -> bool {
+        let mut p = POINT::default();
+        self.t() - self.rested_at < 0.3 || unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd }
     }
 
     /// Hide while a game, video or presentation fills the notch's screen.
@@ -4778,8 +4796,8 @@ impl App {
     fn on_mouse_move(&mut self, x: f32, y: f32) {
         let (old, entered) = (self.mouse, !self.hover);
         self.mouse = (x, y);
-        if !self.hover {
-            self.hover = true;
+        if !self.hover || !self.leave_asked {
+            self.leave_asked = true;
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -4789,6 +4807,9 @@ impl App {
                 };
                 let _ = TrackMouseEvent(&mut tme);
             }
+        }
+        if !self.hover {
+            self.hover = true;
             // A leave/enter blip (cursor jittering on a thin edge strip) keeps
             // the hover timer running instead of restarting it.
             if self.t() - self.last_leave > 0.2 {
@@ -5457,7 +5478,13 @@ impl App {
                 None
             }
             WM_MOUSELEAVE => {
-                self.on_mouse_leave();
+                self.leave_asked = false;
+                // (Opened by resting on it while it let the mouse through:
+                // to Windows, a mouse that hasn't moved since is still on
+                // what's behind. The clock looks after that one.)
+                if !(self.hover && self.t() - self.rested_at < 1.0 && self.mouse_on()) {
+                    self.on_mouse_leave();
+                }
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN => {
