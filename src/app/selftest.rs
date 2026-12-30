@@ -784,7 +784,9 @@ pub fn selftest() -> String {
             let worst = gaps.iter().cloned().fold(0.0, f64::max) * 1000.0;
             let avg_cost = costs.iter().sum::<f64>() / costs.len().max(1) as f64 * 1000.0;
             let max_cost = costs.iter().cloned().fold(0.0, f64::max) * 1000.0;
-            let ok = refresh_all && ambient_after && fps >= 55.0 && worst < 40.0 && avg_cost < 4.0;
+            // (Most of the time to draw one is waiting for a graphics card
+            // that's half asleep; it has to fit between two frames.)
+            let ok = refresh_all && ambient_after && fps >= 58.0 && worst < 40.0 && avg_cost < 11.0;
             out += &format!(
                 "{:<4} tab switch frame rate {fps:.0} fps over {} frames, worst gap {worst:.1} ms, draw {avg_cost:.2} ms avg / {max_cost:.2} ms max\n",
                 if ok { "OK" } else { "FAIL" },
