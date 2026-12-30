@@ -389,6 +389,9 @@ pub struct SettingsWin {
     /// (light glass), whether to take a new one and when it was taken, the
     /// last look around the window and the timer's pace.
     behind: Option<Behind>,
+    /// The glass is live, and where the window was when it last looked
+    /// around.
+    live_at: Option<(i32, i32)>,
     glass_light: bool,
     behind_due: bool,
     behind_at: std::time::Instant,
@@ -489,6 +492,7 @@ impl SettingsWin {
                 bar_group: 0,
                 animating: 0,
                 behind: None,
+                live_at: None,
                 glass_light: false,
                 behind_due: false,
                 behind_at: std::time::Instant::now(),
@@ -516,7 +520,7 @@ impl SettingsWin {
     /// Liquid Glass: have the picture of what's behind the window (a new one
     /// when it's due, or the window moved), and pick light or dark glass.
     fn look_behind(&mut self) {
-        let fresh = self.behind.as_ref().is_some_and(|b| b.generation == self.gfx.generation && b.pos == self.pos);
+        let fresh = self.live_at.is_some() && (self.moving || self.live_at == Some(self.pos)) || self.behind.as_ref().is_some_and(|b| b.generation == self.gfx.generation && b.pos == self.pos);
         if fresh && !self.behind_due {
             return;
         }
@@ -526,6 +530,19 @@ impl SettingsWin {
         let win = self.area();
         // Only what's on a screen: past it a grab is black.
         let r = RECT { left: win.left.max(all.left), top: win.top.max(all.top), right: win.right.min(all.right), bottom: win.bottom.min(all.bottom) };
+        if crate::comp::Pane::possible() {
+            // (The glass itself is live: only light or dark is to be found out.)
+            if let Some((lum, _)) = crate::glass::look_around(win, &[win]) {
+                if lum > 0.62 {
+                    self.glass_light = true;
+                } else if lum < 0.5 {
+                    self.glass_light = false;
+                }
+            }
+            self.live_at = Some(self.pos);
+            return;
+        }
+        self.live_at = None;
         let (w, h, mut px, lum, r) = if crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             // Renders and tests: a made-up background, as for the notch.
             let (w, h) = ((self.gfx.pw / 4).max(2) as u32, (self.gfx.ph / 4).max(2) as u32);
@@ -535,13 +552,13 @@ impl SettingsWin {
             (w, h, px, lum, win)
         } else if self.moving {
             if self.desktop.is_none() {
-                self.desktop = crate::glass::capture_behind(self.hwnd, all).map(|b| (all, b));
+                self.desktop = crate::glass::capture_behind(all, &[win]).map(|b| (all, b));
             }
             let Some((from, b)) = &self.desktop else { return };
             let Some(part) = crate::glass::part(b, *from, r) else { return };
             part
         } else {
-            let Some((w, h, px, lum)) = crate::glass::capture_behind(self.hwnd, r) else { return };
+            let Some((w, h, px, lum)) = crate::glass::capture_behind(r, &[win]) else { return };
             (w, h, px, lum, r)
         };
         // (A little hysteresis: no flicker between the two.)
@@ -901,7 +918,7 @@ impl App {
     /// Self-test: the theme the window was last drawn in, and whether it
     /// had a picture of what's behind it.
     pub(super) fn sw_theme(&self) -> Option<(crate::gfx::Theme, bool)> {
-        self.swin.as_ref().map(|sw| (sw.gfx.theme, sw.behind.is_some()))
+        self.swin.as_ref().map(|sw| (sw.gfx.theme, sw.behind.is_some() || sw.live_at.is_some()))
     }
 
     /// Self-test: a line about the last drawn window, like `snap`.
@@ -1511,9 +1528,10 @@ impl App {
         let mut theme = crate::gfx::pick_theme(&st, &st.theme, false);
         if theme.glass {
             sw.look_behind();
-            theme = if sw.behind.is_some() { sheet_glass(crate::gfx::pick_theme(&st, &st.theme, sw.glass_light)) } else { crate::gfx::THEMES[0] };
+            theme = if sw.behind.is_some() || sw.live_at.is_some() { sheet_glass(crate::gfx::pick_theme(&st, &st.theme, sw.glass_light)) } else { crate::gfx::THEMES[0] };
         } else {
             sw.behind = None;
+            sw.live_at = None;
         }
         sw.gfx.theme = theme;
         sw.hits.clear();
@@ -1521,11 +1539,15 @@ impl App {
         {
             let mut ui = Ui { g: &mut sw.gfx, hits: &mut sw.hits, module: SETTINGS, mouse, t };
             let win = Rect::new(0.0, 0.0, SW_W, SW_H);
-            match sw.behind.as_ref().zip(ui.round_geometry(win, 22.0)) {
+            let glass = if theme.glass { ui.round_geometry(win, 22.0) } else { None };
+            match glass {
                 // Liquid Glass, as on the notch: what's behind, a tint, light.
-                Some((b, shape)) => {
+                Some(shape) => {
+                    let live = sw.live_at.is_some() && ui.live_glass(&shape, 1e6, [win.w, win.h, 22.0, 0.0, 0.0, 0.0, 0.0]);
                     ui.push_layer(Some(&shape), 1.0);
-                    ui.image_rr(&b.bmp, b.at, 0.0);
+                    if let Some(b) = sw.behind.as_ref().filter(|_| !live) {
+                        ui.image_rr(&b.bmp, b.at, 0.0);
+                    }
                     ui.fill_rect(win, col::NOTCH);
                     ui.glass_rim(&shape, sw.glass_light, 40.0);
                     ui.glass_sheen(Rect::new(win.x, win.y, win.w, 120.0), if sw.glass_light { 0.14 } else { 0.07 });

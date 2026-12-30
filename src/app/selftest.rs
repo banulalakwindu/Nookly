@@ -2901,6 +2901,59 @@ fn bar_faces(a: &mut App, dir: &std::path::Path, themes: &[(&str, bool)]) {
     a.settings = saved;
 }
 
+/// Look behind the notch again and again for a while, as Liquid Glass does
+/// over something that moves, while another thread keeps asking Windows
+/// whether any window of ours is excluded from capture.
+fn recordable(hwnd: HWND) -> String {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId};
+    use windows::core::BOOL;
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static LOOKS: AtomicU32 = AtomicU32::new(0);
+    static BAD: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn each(h: HWND, _: windows::Win32::Foundation::LPARAM) -> BOOL {
+        let (mut pid, mut how) = (0u32, 0u32);
+        // Safe: plain questions about a window, which may be gone already.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && GetWindowDisplayAffinity(h, &mut how).is_ok() {
+                LOOKS.fetch_add(1, Ordering::Relaxed);
+                if how != 0 {
+                    BAD.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        true.into()
+    }
+    STOP.store(false, Ordering::Relaxed);
+    let watch = std::thread::spawn(|| {
+        while !STOP.load(Ordering::Relaxed) {
+            unsafe {
+                let _ = EnumWindows(Some(each), windows::Win32::Foundation::LPARAM(0));
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    let r = RECT { right: r.right.min(r.left + 800), bottom: r.bottom.min(r.top + 300), ..r };
+    let pane = crate::comp::Pane::new(hwnd);
+    let has = pane.is_some() || !crate::comp::live_glass();
+    let (t, mut n, mut got) = (std::time::Instant::now(), 0, 0);
+    while t.elapsed().as_secs_f32() < 3.0 {
+        n += 1;
+        got += (crate::glass::look_around(r, &[r]).is_some() && crate::glass::capture_behind(r, &[r]).is_some()) as i32;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    STOP.store(true, Ordering::Relaxed);
+    let _ = watch.join();
+    drop(pane);
+    let (looks, bad) = (LOOKS.load(Ordering::Relaxed), BAD.load(Ordering::Relaxed));
+    format!("{:<4} Liquid Glass finds out what's behind the notch ({got} of {n} looks, live glass {has}), and no window is ever excluded from recordings ({bad} of {looks} checks)\n", if has && got == n && bad == 0 && looks > 200 { "OK" } else { "FAIL" })
+}
+
 pub fn render_docs(dir: &std::path::Path) -> String {
     let _ = std::fs::create_dir_all(dir);
     with_app(|a| {
@@ -4370,6 +4423,9 @@ fn look_tests(a: &mut App) -> String {
     // Liquid Glass follows the notch at once: while it changes size (a
     // panel switch) it shows the matching part of one grab, with no new
     // grab until it rests, and the glass covers exactly the new shape.
+    // First: it sees through itself, and no window of ours is ever left out
+    // of screen recordings for it, not even for a moment.
+    out += &recordable(a.hwnd);
     {
         a.settings.theme = "glass".into();
         a.backdrop = None;
@@ -4817,6 +4873,7 @@ pub fn run_tests(args: &[String]) {
         // Docs renders: demo data, fixed clock, no window shown.
         if args.iter().any(|a| a == "--selftest" || a == "--render-demo" || a == "--render-docs") {
             crate::modules::agents::ISOLATED.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::comp::MADE_UP.store(true, std::sync::atomic::Ordering::Relaxed);
             // His screen may have a maximized window open: renders and tests
             // assume none unless a test says otherwise.
             MAXIMIZED_OVERRIDE.store(2, std::sync::atomic::Ordering::Relaxed);

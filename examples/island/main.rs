@@ -122,7 +122,7 @@ struct Dib {
 impl Dib {
     /// Liquid Glass as the taskbar does it: look at what's above twice a
     /// second, and grab what's behind when that changed (or every 8 s).
-    fn look(&mut self, hwnd: HWND, r: RECT) -> bool {
+    fn look(&mut self, _: HWND, r: RECT) -> bool {
         let now = Instant::now();
         let mut grab = self.backdrop.is_none() || now >= self.next_grab;
         if now >= self.next_probe {
@@ -135,7 +135,7 @@ impl Dib {
             return false;
         }
         self.next_grab = now + Duration::from_secs(8);
-        let Some((w, h, mut px, _)) = glass::capture_behind(hwnd, r) else { return false };
+        let Some((w, h, mut px, _)) = glass::capture_behind(r, &[r]) else { return false };
         glass::tame(&mut px, false);
         self.backdrop = self.g.make_bitmap(w, h, &px);
         true

@@ -909,10 +909,8 @@ impl App {
         self.glass_dirty = false;
         self.free.looked = t;
         let r = self.main_rect();
-        let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
-        let r = RECT { left: (ox + r.x * k) as i32, top: (oy + r.y * k) as i32, right: (ox + r.r() * k) as i32, bottom: (oy + r.b() * k) as i32 };
-        let Some(hwnd) = self.free.stage.as_ref().map(|s| s.hwnd) else { return };
-        if let Some((lum, unrest)) = crate::glass::look_behind(hwnd, r) {
+        let covers: Vec<RECT> = self.free.isles.iter().map(|i| self.on_screen(i.rect)).collect();
+        if let Some((lum, unrest)) = crate::glass::look_around(self.on_screen(r), &covers) {
             dlog(format!("behind: {lum:.2} {unrest:.1}"));
             self.free.busy = unrest > 9.0;
             // (A little hysteresis: no flicker.)

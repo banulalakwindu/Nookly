@@ -308,7 +308,7 @@ impl Bubble {
         // darker line).
         let base = self.last.base - self.origin.1;
         self.gfx.push_clip(Rect::new(-1e4, -1e4, 2e4, base + 1e4));
-        if theme.glass {
+        if theme.glass && !(!crate::demo() && self.gfx.live_glass(&geo, base, [s.x, s.y, s.w, s.h, rad, ear, 1.0])) {
             if let Some((bmp, r, _)) = self.backdrop.clone() {
                 let lr = self.local(r);
                 self.gfx.push_layer(Some(&geo), 1.0);
@@ -340,7 +340,8 @@ impl Bubble {
     /// The same for one that floats: rounded all around.
     fn draw_floating(&mut self, theme: &Theme, glass_light: bool, s: Rect) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
         let geo = self.gfx.round_geometry(s, RAD.min(s.h / 2.0).min(s.w / 2.0))?;
-        let behind = self.backdrop.clone().filter(|_| theme.glass).map(|(b, r, _)| (b, self.local(r)));
+        let live = theme.glass && !crate::demo() && self.gfx.live_glass(&geo, 1e6, [s.x, s.y, s.w, s.h, RAD, 0.0, 2.0]);
+        let behind = self.backdrop.clone().filter(|_| theme.glass && !live).map(|(b, r, _)| (b, self.local(r)));
         crate::free::draw_shape(&mut self.gfx, &geo, s, theme, glass_light, 1.0, behind);
         Some(geo)
     }

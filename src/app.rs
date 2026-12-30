@@ -148,6 +148,9 @@ const TIMER_GLASS_PROBE: usize = 9;
 /// How often the ring is checked (ms): at rest, and while what's behind is
 /// moving (until it has been still for GLASS_LIVE seconds).
 const GLASS_PROBE_MS: u32 = 200;
+/// Live glass: how often at most to find out whether it's light or dark
+/// there (seconds), however much moves.
+const LOOK_EVERY: f64 = 1.5;
 const GLASS_IDLE_MS: u32 = 1000;
 /// Nobody has touched the PC for two minutes.
 const GLASS_AWAY_MS: u32 = 4000;
@@ -427,6 +430,8 @@ pub struct App {
     /// What's behind the notch changed (a window switched, moved, opened or
     /// closed, or the notch is opening): grab it again on the next frame.
     glass_dirty: bool,
+    /// When it last looked how bright it is around (live glass; -1: never).
+    glass_looked: f64,
     /// The notch was open (or showing a toast) last frame.
     glass_was_open: bool,
     glass_light: bool,
@@ -447,7 +452,6 @@ pub struct App {
     /// rest may be old), and whether the notch was at rest last frame.
     glass_patched: Option<Rect>,
     glass_was_rest: bool,
-    excluded: bool,
     /// Hit under the mouse with a tooltip: (module, id, since, suppressed by a click).
     tip: Option<(usize, u32, f64, bool)>,
     pub deferred: Vec<Deferred>,
@@ -780,6 +784,7 @@ impl App {
                 backdrop: None,
                 glass_raw: None,
                 glass_dirty: false,
+                glass_looked: -1.0,
                 glass_was_open: false,
                 glass_light: false,
                 glass_shape: None,
@@ -792,7 +797,6 @@ impl App {
                 glass_full: false,
                 glass_patched: None,
                 glass_was_rest: false,
-                excluded: false,
                 tip: None,
                 deferred: Vec::new(),
                 pet: None,
@@ -2471,17 +2475,39 @@ impl App {
     fn apply_theme(&mut self) {
         let th = crate::gfx::pick_theme(&self.settings, &self.free_theme(), self.glass_light);
         self.gfx.theme = th;
-        // Never left excluded from capture (screen recorders refuse to run
-        // then); Liquid Glass hides the notch only while grabbing its
-        // backdrop.
-        if self.excluded {
-            crate::glass::exclude_from_capture(self.hwnd, false);
-            self.excluded = false;
-        }
         if !th.glass {
             // Not glass: let go of the grab too.
             self.backdrop = None;
             self.glass_raw = None;
+        }
+    }
+
+    /// A part of the notch's window, in the screen's pixels.
+    fn on_screen(&self, r: Rect) -> RECT {
+        let (ox, oy, k) = (self.origin.0 as f32, self.origin.1 as f32, self.scale);
+        RECT { left: (ox + r.x * k).floor() as i32, top: (oy + r.y * k).floor() as i32, right: (ox + r.r() * k).ceil() as i32, bottom: (oy + r.b() * k).ceil() as i32 }
+    }
+
+    /// The glass is live: only whether it's light or dark is to be found
+    /// out, when something around the notch changed.
+    fn look_around(&mut self, notch: Rect, t: f64) {
+        if !self.glass_dirty && self.glass_looked >= 0.0 || (self.glass_looked >= 0.0 && t - self.glass_looked < LOOK_EVERY) {
+            return;
+        }
+        self.glass_dirty = false;
+        self.glass_full = false;
+        self.glass_looked = t;
+        let r = self.on_screen(notch);
+        let Some((lum, _)) = crate::glass::look_around(r, &[r]) else { return };
+        let was = self.glass_light;
+        // (A little hysteresis: no flicker.)
+        if lum > 0.62 {
+            self.glass_light = true;
+        } else if lum < 0.5 {
+            self.glass_light = false;
+        }
+        if was != self.glass_light {
+            self.request_frame();
         }
     }
 
@@ -2520,6 +2546,7 @@ impl App {
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
         if stale && !whole && !testing {
             self.glass_dirty = false;
+            let cover = self.on_screen(notch);
             if let Some(raw) = self.glass_raw.as_mut() {
                 // The notch's part of the grab, with a margin, in grab pixels.
                 let k = raw.w as f32 / (pw as f32 / self.scale);
@@ -2531,7 +2558,7 @@ impl App {
                 let (ox, oy) = self.origin;
                 let r = RECT { left: ox + bx0 * 4, top: oy + by0 * 4, right: ox + bx1 * 4, bottom: oy + by1 * 4 };
                 let t0 = std::time::Instant::now();
-                let grab = crate::glass::capture_behind(self.hwnd, r);
+                let grab = crate::glass::capture_behind(r, &[cover]);
                 dlog(format!("glass grab: notch part {}x{} px, {:.1} ms", r.right - r.left, r.bottom - r.top, t0.elapsed().as_secs_f32() * 1000.0));
                 if let Some((w, h, px, _)) = grab {
                     let (w, h) = (w.min((bx1 - bx0) as u32) as usize, h.min((by1 - by0) as u32) as usize);
@@ -2562,7 +2589,7 @@ impl App {
             } else {
                 let (ox, oy) = self.origin;
                 let t0 = std::time::Instant::now();
-                let g = crate::glass::capture_behind(self.hwnd, RECT { left: ox, top: oy, right: ox + pw, bottom: oy + ph });
+                let g = crate::glass::capture_behind(RECT { left: ox, top: oy, right: ox + pw, bottom: oy + ph }, &[self.on_screen(notch)]);
                 dlog(format!("glass grab: whole {pw}x{ph} px, {:.1} ms (dist {dist:.1})", t0.elapsed().as_secs_f32() * 1000.0));
                 g
             };
@@ -2670,10 +2697,18 @@ impl App {
         let Some(h) = crate::glass::probe(&ring) else { return };
         let before = std::mem::replace(&mut self.glass_probe, h);
         let t = self.t();
+        let live = crate::comp::Pane::possible();
         if before != 0 && before != h {
             self.glass_dirty = true;
-            self.glass_live_until = t + GLASS_LIVE;
-            self.request_frame();
+            if !live {
+                self.glass_live_until = t + GLASS_LIVE;
+                self.request_frame();
+            }
+        }
+        if live && self.glass_dirty {
+            // (Live glass needs no new picture, only perhaps dark text in
+            // place of light.)
+            self.look_around(n, t);
         }
         // Moving behind: look again every frame or two; still: slow down.
         let fast = t < self.glass_live_until;
@@ -3379,7 +3414,7 @@ impl App {
         let tick = std::mem::take(&mut self.tick_frame);
         let shows = if tick && key.is_some() { self.closed_key() } else { None };
         // (What's behind only matters to glass, and to Bare.)
-        let dirty = self.glass_dirty && self.looks_behind();
+        let dirty = self.glass_dirty && self.looks_behind() && (free || !crate::comp::Pane::possible());
         let mut same = dist <= 0.0 && key.is_some() && key == self.mascot_drawn && (!asked || (tick && !dirty && shows.is_some() && shows == self.closed_drawn));
         same &= !(free && self.free.gone);
         if asked && same {
@@ -3688,10 +3723,14 @@ impl App {
                     // Liquid Glass: what is behind, blurred (glass.rs),
                     // under a light tint.
                     let goal = self.edge_rect(target.0, target.1);
-                    self.update_backdrop(notch, goal, t, dist, ear, edge);
                     self.glass_shape = if dist <= 0.0 { Some(notch) } else { None };
-                    if let Some((b, _, _, at)) = self.backdrop.clone() {
-                        self.gfx.image_in(&b, at, &geo);
+                    if self.gfx.live_glass(&geo, 1e6, [notch.x, notch.y, notch.w, notch.h, rad, ear, edge as i32 as f32]) {
+                        self.look_around(notch, t);
+                    } else {
+                        self.update_backdrop(notch, goal, t, dist, ear, edge);
+                        if let Some((b, _, _, at)) = self.backdrop.clone() {
+                            self.gfx.image_in(&b, at, &geo);
+                        }
                     }
                 }
                 // The song's colour as a soft glow around the closed notch,
