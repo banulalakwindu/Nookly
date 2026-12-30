@@ -1179,6 +1179,24 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
+            // Something else took the mouse in the middle of a drag (Alt+Tab,
+            // a prompt): it never was.
+            WM_CAPTURECHANGED => {
+                let row = sw.list_drag.take().is_some();
+                let held = std::mem::take(&mut sw.dragging);
+                if row {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_DRAG);
+                    }
+                }
+                if sw.order_drag.take().is_some() || row || held {
+                    if let Some(w) = self.widgets_index().filter(|_| held) {
+                        self.call(w, |m, c| m.drag_drop(-1e4, -1e4, c));
+                    }
+                    self.sw_render();
+                }
+                None
+            }
             WM_LBUTTONUP => {
                 if let Some((_, from)) = sw.list_drag.take() {
                     unsafe {

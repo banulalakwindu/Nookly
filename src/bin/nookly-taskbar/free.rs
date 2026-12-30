@@ -250,7 +250,8 @@ impl Bar {
         self.dirty = true;
     }
 
-    fn drop_pops(&mut self) {
+    /// Close what's open and give its windows back.
+    pub fn drop_pops(&mut self) {
         self.set_pop(None);
         for b in [self.pop_b.take(), self.sub_b.take()].into_iter().flatten() {
             let mut b = b;
