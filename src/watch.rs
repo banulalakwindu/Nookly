@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -129,6 +129,8 @@ pub struct Notes {
     open: Option<File>,
     last: Option<[u32; 6]>,
     read_at: Instant,
+    /// After the last change, once more: the list can be late.
+    late: Option<Instant>,
 }
 
 /// A file that's only asked when it was written to. Kept open for a minute:
@@ -172,7 +174,7 @@ impl Default for Notes {
 impl Notes {
     fn new(dir: PathBuf) -> Notes {
         let at = |f: &str| HSTRING::from(dir.join(f).as_path());
-        Notes { log: at("wpndatabase.db-wal"), main: at("wpndatabase.db"), open: None, last: None, read_at: Instant::now() }
+        Notes { log: at("wpndatabase.db-wal"), main: at("wpndatabase.db"), open: None, last: None, read_at: Instant::now(), late: None }
     }
 
     /// Written to since the last time it was asked?
@@ -197,7 +199,11 @@ impl Notes {
             let news = self.changed();
             // (Without the files there's only the list itself.)
             let most = if self.last.is_some() { 600 } else { 3 };
-            if woke == Woke::Rung || news || self.read_at.elapsed().as_secs() >= most {
+            if news {
+                self.late = Some(Instant::now() + Duration::from_millis(2500));
+            }
+            let late = !news && self.late.take_if(|t| *t <= Instant::now()).is_some();
+            if woke == Woke::Rung || news || late || self.read_at.elapsed().as_secs() >= most {
                 self.read_at = Instant::now();
                 return if news { Woke::Changed } else { woke };
             }
@@ -280,7 +286,6 @@ impl Drop for Signal {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
-    use std::time::Duration;
 
     fn temp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("nookly-watch-{name}-{}", std::process::id()));
@@ -343,6 +348,9 @@ mod tests {
             assert_eq!(n.wait(&b, 20), Woke::Changed);
             assert!(t.elapsed().as_millis() < 1000);
         }
+        // Once more a while after the last one, then no more.
+        assert_eq!(n.wait(&b, 100), Woke::Time);
+        assert!(n.late.is_none() && n.read_at.elapsed().as_millis() < 1000);
         b.ring();
         assert_eq!(n.wait(&b, 5000), Woke::Rung);
         // Deleted and made again while it's being watched: no trouble.

@@ -329,6 +329,8 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
     // Once more a moment after they changed: that can come before the list
     // has the new one.
     let mut again = false;
+    // How often in a row Windows didn't give the list.
+    let mut failed = 0u32;
     let mut listener: Option<UserNotificationListener> = None;
     let mut seen: Option<HashSet<u32>> = None;
     loop {
@@ -336,7 +338,7 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
         if !ON.load(Ordering::Relaxed) {
             crate::watch::wait(&CALL, u32::MAX);
         } else if again {
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(700 << failed.min(6)));
             again = false;
         } else if seen.is_some() {
             again = notes.wait(&CALL, 1000) == crate::watch::Woke::Changed;
@@ -370,7 +372,12 @@ fn watch(inbox: Arc<Mutex<Vec<Note>>>, hwnd: isize, generation: u32) {
             std::thread::sleep(Duration::from_secs(10));
             continue;
         }
-        let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) else { continue };
+        let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) else {
+            // Try again, less and less often: what came isn't lost.
+            (again, failed) = (true, failed + 1);
+            continue;
+        };
+        failed = 0;
         let items: Vec<UserNotification> = list.into_iter().collect();
         let ids: HashSet<u32> = items.iter().filter_map(|n| n.Id().ok()).collect();
         let Some(old) = seen.replace(ids.clone()) else { continue };
