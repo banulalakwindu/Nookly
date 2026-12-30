@@ -187,8 +187,8 @@ def glass_scene(data: Path, w=1560, h=720):
     (data / "scene.raw").write_bytes(struct.pack("<II", w, h) + bgra.tobytes())
 
 
-def run(args, data: Path):
-    env = dict(os.environ, NOOKLY_DATA_DIR=str(data), NOOKLY_DEMO_ART=str(data / "art.png"), NOOKLY_GLASS_SCENE=str(data / "scene.raw"))
+def run(args, data: Path, **more):
+    env = dict(os.environ, **more, NOOKLY_DATA_DIR=str(data), NOOKLY_DEMO_ART=str(data / "art.png"), NOOKLY_GLASS_SCENE=str(data / "scene.raw"))
     subprocess.run([str(EXE), *args], env=env, check=True, timeout=1800)
 
 

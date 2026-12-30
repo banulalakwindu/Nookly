@@ -295,10 +295,13 @@ def make(data, run, read_raw, wallpaper, fake_windows, rounded_mask, font):
     single("health", "panel_health", "Health", "Screen time today, eye breaks, stand-up reminders and battery care.", ["Screen time", "20-20-20", "Stand up", "Unplug at 80%"])
     single("notifications", "toast_notification", "Windows notifications", "Other apps' notifications drop out of the notch, with their icon and colour.", ["Click to open the app", "Mute an app", "Respects Do Not Disturb"], min_h=300)
 
-    # Styles: five small cards, two per row.
+    # Styles: eight small cards, two per row. (The last three come from a run
+    # of their own each: every still there is in that style.)
+    for s in ("floating", "islands", "bare"):
+        run(["--render-docs", str(out / s)], data, NOOKLY_RENDER_STYLE=s)
     cw = (W - 2 * PAD - 30) // 2
-    grid = Image.new("RGBA", (W - 2 * PAD, 3 * 230 + 60), (0, 0, 0, 0))
-    styles = [("collapsed_full_music", "Full"), ("collapsed_slim_music", "Slim"), ("collapsed_compact_music", "Compact"), ("collapsed_pill_music", "Pill"), (None, "Hidden")]
+    grid = Image.new("RGBA", (W - 2 * PAD, 4 * 230 + 90), (0, 0, 0, 0))
+    styles = [("collapsed_full_music", "Full"), ("collapsed_slim_music", "Slim"), ("collapsed_compact_music", "Compact"), ("collapsed_pill_music", "Pill"), (None, "Hidden"), ("floating/collapsed_full_music", "Floating"), ("islands/collapsed_full_music", "Islands"), ("bare/collapsed_full_music", "Bare")]
     for i, (raw, label) in enumerate(styles):
         wp = wallpaper(cw, 230, i * 0.7)
         if raw:
