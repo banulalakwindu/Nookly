@@ -62,6 +62,8 @@
 
 <img src="images/styles.png" alt="Styles">
 
+<img src="images/settings-styles.png" alt="Settings > Appearance: the Islands style and its options">
+
 Open **Settings** and pick one under **Notch style**:
 
 | Style | Looks like | Best for |
@@ -236,7 +238,7 @@ The page always shows the place in use, by name, so you can see when it's wrong.
 
 ### Notes
 
-- A panel turned off in **Settings > Features** drops out of Settings > Widgets too.
+- A panel turned off in **Settings > Features** drops out of Settings > Live & status too.
 - Clicking the closed notch opens the panel of what it's showing.
 - With the mascot in the **Slim** style: in the middle it takes the clock's place; at the left or right it takes that side, and the notch stays the same size. Only beside an item using both sides does the notch grow to make room.
 - **Bluetooth** shows the battery Windows knows for connected headsets, mice and keyboards. AirPods don't share theirs with Windows, so Nookly listens for about 3 seconds once a minute to the battery broadcast AirPods send (left, right and case, in 10% steps). It only does this while the Bluetooth widget is on (or the Widgets tab is open) and AirPods are connected. Nothing is saved or sent. In a crowded place it may sometimes pick up someone else's AirPods.
@@ -458,6 +460,10 @@ Everything is stored as plain text in `%APPDATA%\Nookly` (`settings.txt`, `todo.
 A taskbar that replaces Windows' own, in the notch's shape and theme or a style of its own. It comes with Nookly, switched off: turn it on at the top left of **Settings > Taskbar**. Until then nothing of it runs. While it's on it's its own small process; Windows' taskbar is hidden and always comes back when you switch it off, when it quits or if it crashes.
 
 - **Style** (Settings > Taskbar > Style): **Notch** (grown out of the edge, like the notch), **Islands** (a few rounded islands; clicks between them reach what's behind), **Floating** (one rounded bar a little off the edge), **Classic** (along the whole edge, like Windows' own) and **Bare** (no background). All but Notch have options of their own, such as thickness, corners, gap and background, depending on the style, and go on any **screen edge** (bottom, top, left or right).
+
+<img src="images/taskbar-styles.png" alt="Taskbar styles">
+
+<img src="images/taskbar-edges.png" alt="The taskbar on the left and the right edge">
 
 - **Sections** (Settings > Taskbar > Sections): everything on the bar in one list, in sections of your own. Drag a row by its six dots, or a section's start to take everything in it along; click a section's name to rename it. Each section has its own width and either scrolls with the wheel or shrinks when it's full, and they can sit at the start, in the middle, at the end or spread out. **Split apps between sections** puts pinned apps in any of them. On the bar, drag an island by an empty part of it. Items (Start, Search, Hidden icons, keyboard language, Wi-Fi / sound / battery, Date and time, Notifications) have an on / off switch; widgets have their sizes and an x to take them off.
 - **Widgets** (Settings > Taskbar > Add widgets): 32 in five groups; click one to add it, again to remove it. Sizes S, M, L and W: the bigger, the more it shows. Hover (or click, if **Open on hover** is off) to open its own view in a bubble; inside, buttons go to the right place (Task Manager, Wi-Fi settings, Storage settings, Timer...). World clock and Currency are set up in their bubbles: pick up to four cities, or the base and the currency the widget shows.

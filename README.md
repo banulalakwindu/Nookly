@@ -71,6 +71,8 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 
 <img src="docs/images/taskbar-widgets.png" alt="Nookly Taskbar widgets: every widget at every size">
 
+<img src="docs/images/taskbar-styles.png" alt="Nookly Taskbar styles: Notch, Islands, Floating, Classic and Bare">
+
 **Only if you want it.** The taskbar comes with Nookly, switched off: until you turn it on in **Settings > Taskbar** nothing of it runs, so it takes no memory and no CPU. It updates together with Nookly.
 
 **When it's on**, it's a separate small process (under 0.1% CPU at rest and 15 to 40 MB of memory), so a problem in it can never take the notch down. Windows' own taskbar is hidden while it runs and always comes back: when you switch it off, when it quits, and even if it crashes, the notch puts Windows' taskbar back.
