@@ -2727,6 +2727,22 @@ pub fn selftest() -> String {
             let rel = parse_release(json);
             let ok = rel.as_ref().map_or(false, |r| r.version == "9.9.9" && r.installer.as_ref().map_or(false, |i| i.size == Some(123)));
             out += &format!("{:<4} update release JSON parsing\n", if ok { "OK" } else { "FAIL" });
+            // Offered once, then only the dot in Settings; an important one
+            // again after a day, even when an older one was skipped.
+            let plain = Release { version: "9.9.9".into(), page: String::new(), installer: None, important: false };
+            let big = Release { important: true, ..plain.clone() };
+            let day = 24.0 * 3600.0;
+            let once = offer_now(&plain, false, "", "9.9.8", day) && !offer_now(&plain, false, "", "9.9.9", day * 9.0) && !offer_now(&plain, false, "9.9.9", "", day) && offer_now(&plain, true, "9.9.9", "9.9.9", 0.0);
+            let again = !offer_now(&big, false, "", "9.9.9", 3600.0) && offer_now(&big, false, "9.9.9", "9.9.9", day);
+            let marked = parse_release(br#"{"tag_name":"v9.9.9","body":"Fixes\n<!-- important -->"}"#).is_some_and(|r| r.important) && rel.as_ref().is_some_and(|r| !r.important);
+            out += &format!("{:<4} an update is offered once, an important one again after a day\n", if once && again && marked { "OK" } else { "FAIL" });
+            let mut st = crate::store::Settings::load();
+            let mut dot = |v: &str| {
+                st.extra.insert("update_waiting".into(), v.into());
+                waiting(&st).map(str::to_string)
+            };
+            let ok = dot("9.9.9").as_deref() == Some("9.9.9") && dot(VERSION).is_none() && dot(&format!("after-{VERSION}")).as_deref() == Some("") && dot("after-0.0.1").is_none();
+            out += &format!("{:<4} the dot in Settings goes once the update is installed\n", if ok { "OK" } else { "FAIL" });
             let ok = sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
             out += &format!("{:<4} SHA-256 matches the standard test vector\n", if ok { "OK" } else { "FAIL" });
             let html = format!(
@@ -2779,7 +2795,7 @@ pub fn selftest() -> String {
                 // A tampered file must be refused.
                 if let Ok(Some(mut i)) = fetch_web().map(|r| r.installer) {
                     i.sha256 = Some("0".repeat(64));
-                    let bad = Release { version: "0.0.0".into(), page: String::new(), installer: Some(i) };
+                    let bad = Release { version: "0.0.0".into(), page: String::new(), installer: Some(i), important: false };
                     let refused = matches!(download_installer(&bad), Err(e) if e.contains("doesn't match"));
                     out += &format!("{:<4} a download that doesn't match its checksum is refused\n", if refused { "OK" } else { "FAIL" });
                 }

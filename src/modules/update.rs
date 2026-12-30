@@ -4,6 +4,14 @@
 //! address between lots of customers) the normal release pages. If it's newer, it shows a toast with
 //! Update / Later / Skip. "Update" downloads the installer, runs it silently
 //! and quits; the installer upgrades in place and starts Nookly again.
+//!
+//! The Microsoft Store's Nookly looks and asks the same, but the Store is
+//! asked instead of GitHub, and it installs the update (`packaged.rs`).
+//!
+//! Each version is offered once. After that a dot in Settings (and the button
+//! in Settings > General) stays until it's installed or skipped. Only an
+//! important one is offered again, once a day: its release notes have the
+//! line `<!-- important -->`, or it's "mandatory" in Partner Center.
 
 use std::sync::{Arc, Mutex};
 
@@ -27,17 +35,41 @@ const A_UPDATE: u32 = 2;
 const A_LATER: u32 = 3;
 const A_SKIP: u32 = 4;
 const A_OPEN_PAGE: u32 = 5;
+/// The button in Settings while an update waits.
+pub const A_INSTALL: u32 = 6;
 
 const FIRST_CHECK_AFTER: f64 = 20.0;
 const CHECK_EVERY: f64 = 12.0 * 3600.0;
 /// After a failed automatic check, try again this soon.
 const RETRY_AFTER: f64 = 3600.0;
+/// An important update is offered again after this (a little under a day, so
+/// every second check does it).
+const REMIND_AFTER: f64 = 23.0 * 3600.0;
+/// In a GitHub release's notes (not shown there): offer it again every day.
+const IMPORTANT_MARK: &str = "<!-- important -->";
+
+/// Settings: the version that waits to be installed (the dot), the last one
+/// offered, and when.
+const WAITING: &str = "update_waiting";
+const SEEN: &str = "update_seen";
+const SEEN_AT: &str = "update_seen_at";
+/// The Store has an update but doesn't say which: it's "the one after this".
+const AFTER: &str = concat!("after-", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
     pub page: String,
     pub installer: Option<Installer>,
+    /// Worth reminding of again (see the top of this file).
+    pub important: bool,
+}
+
+impl Release {
+    /// "Nookly 1.2.3", or just "Nookly" when the Store didn't say.
+    fn name(&self) -> String {
+        if self.version == AFTER { "Nookly".into() } else { format!("Nookly {}", self.version) }
+    }
 }
 
 /// The release's installer and what to check the download against.
@@ -59,6 +91,8 @@ enum State {
     Downloading(Release),
     Ready(String),
     DownloadFailed(Release, String),
+    /// The Store is done with it.
+    Store(crate::packaged::Installed),
 }
 
 /// "v0.1.10" -> (0, 1, 10)
@@ -77,6 +111,21 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
         (Some(a), Some(b)) => a > b,
         _ => false,
     }
+}
+
+/// The update that waits to be installed: Some("1.2.3"), or Some("") when the
+/// Store didn't say which. (One left from before this version is over.)
+pub fn waiting(st: &crate::store::Settings) -> Option<&str> {
+    match st.extra.get(WAITING)?.as_str() {
+        AFTER => Some(""),
+        v => is_newer(v, VERSION).then_some(v),
+    }
+}
+
+/// Offer it now? Always when the user asked, else once for each version (and
+/// an important one again after a day).
+pub fn offer_now(rel: &Release, manual: bool, skipped: &str, seen: &str, since: f64) -> bool {
+    manual || if rel.important { rel.version != seen || since >= REMIND_AFTER } else { rel.version != skipped && rel.version != seen }
 }
 
 /// Parse the GitHub "latest release" JSON.
@@ -101,7 +150,8 @@ pub fn parse_release(body: &[u8]) -> Option<Release> {
             }
         })
     });
-    Some(Release { version, page, installer })
+    let important = v.get("body").and_then(|b| b.as_str()).is_some_and(|b| b.contains(IMPORTANT_MARK));
+    Some(Release { version, page, installer, important })
 }
 
 /// Blocking: ask GitHub for the latest release (API first, then the pages).
@@ -135,7 +185,8 @@ pub fn fetch_web() -> std::result::Result<Release, String> {
     let installer = http::get("github.com", &format!("/{REPO}/releases/expanded_assets/{tag}"))
         .filter(|r| r.status == 200)
         .and_then(|r| parse_assets_html(&String::from_utf8_lossy(&r.body), &tag));
-    Some(Release { version, page, installer }).ok_or_else(|| "unexpected reply".into())
+    // (The notes aren't read here: never important this way.)
+    Some(Release { version, page, installer, important: false }).ok_or_else(|| "unexpected reply".into())
 }
 
 /// Find the installer link (and its SHA-256) in a release's asset list HTML.
@@ -328,13 +379,15 @@ pub struct Updater {
     next_check: f64,
     /// Version the user chose to skip (settings `update_skip`).
     skip: String,
-    shown: Option<String>,
+    /// What the Store has for us (the Store's Nookly only).
+    store: Arc<Mutex<Option<crate::packaged::StoreUpdate>>>,
     /// The release offered in the last toast (what Update/Skip act on).
     offer: Option<Release>,
 }
 
 impl Updater {
     pub fn new(hwnd: HWND) -> Updater {
+        crate::packaged::restart_after_update();
         let skip = crate::store::Settings::load().extra.get("update_skip").cloned().unwrap_or_default();
         Updater {
             hwnd: hwnd.0 as isize,
@@ -342,7 +395,7 @@ impl Updater {
             started: unix_now(),
             next_check: unix_now() + FIRST_CHECK_AFTER,
             skip,
-            shown: None,
+            store: Arc::new(Mutex::new(None)),
             offer: None,
         }
     }
@@ -357,6 +410,23 @@ impl Updater {
         }
         self.next_check = unix_now() + CHECK_EVERY;
         let (slot, hwnd) = (self.state.clone(), self.hwnd);
+        if crate::packaged::is() {
+            let store = self.store.clone();
+            crate::packaged::check(HWND(hwnd as *mut _), parse_version(VERSION).unwrap_or_default(), move |got| {
+                let next = match got {
+                    Ok(Some(up)) => {
+                        let rel = Release { version: up.version.clone().unwrap_or_else(|| AFTER.into()), page: String::new(), installer: None, important: up.important };
+                        *store.lock().unwrap() = Some(up);
+                        State::Found { rel, manual }
+                    }
+                    Ok(None) => State::UpToDate { manual },
+                    Err(why) => State::Failed { manual, why },
+                };
+                *slot.lock().unwrap() = next;
+                wake(hwnd);
+            });
+            return;
+        }
         std::thread::spawn(move || {
             let next = match fetch_latest() {
                 Ok(rel) if is_newer(&rel.version, VERSION) => State::Found { rel, manual },
@@ -383,7 +453,43 @@ impl Updater {
         });
     }
 
+    /// Install the offered update: the Store does it, or its installer.
+    fn install(&mut self, rel: Release, ctx: &mut Ctx) {
+        if crate::packaged::is() {
+            let store = self.store.lock().unwrap();
+            let Some(up) = store.as_ref() else { return };
+            *self.state.lock().unwrap() = State::Downloading(rel.clone());
+            ctx.toast(Toast::new("update", "\u{E896}", col::GREEN, "Getting the update", format!("{} from the Microsoft Store", rel.name())).secs(10.0));
+            let (slot, hwnd) = (self.state.clone(), self.hwnd);
+            crate::packaged::install(HWND(hwnd as *mut _), up, move |how| {
+                *slot.lock().unwrap() = State::Store(how);
+                wake(hwnd);
+            });
+        } else if rel.installer.is_none() {
+            self.open_page();
+        } else {
+            ctx.toast(Toast::new("update", "\u{E896}", col::GREEN, "Downloading update", rel.name()).secs(60.0));
+            self.download(rel);
+        }
+    }
+
+    /// Remember (or forget) the update that waits, for the dot in Settings.
+    fn set_waiting(&self, ctx: &mut Ctx, version: Option<&str>) {
+        if ctx.settings.extra.get(WAITING).map(String::as_str) == version {
+            return;
+        }
+        match version {
+            Some(v) => ctx.settings.extra.insert(WAITING.into(), v.into()),
+            None => ctx.settings.extra.remove(WAITING),
+        };
+        ctx.settings.save();
+    }
+
     fn open_page(&self) {
+        if crate::packaged::is() {
+            crate::app::open_later("ms-windows-store://downloadsandupdates");
+            return;
+        }
         crate::app::open_later(format!("https://github.com/{REPO}/releases/latest"));
     }
 }
@@ -393,8 +499,9 @@ impl Module for Updater {
         match id {
             A_CHECK_NOW => "Look for a new version now",
             A_UPDATE => "Download and install the new version",
-            A_LATER => "Remind me later",
+            A_LATER => "Not now: a dot in Settings keeps it in mind",
             A_SKIP => "Skip this version",
+            A_OPEN_PAGE if crate::packaged::is() => "Open the Microsoft Store's updates",
             A_OPEN_PAGE => "See what's new on GitHub",
             _ => "",
         }
@@ -410,10 +517,6 @@ impl Module for Updater {
         if crate::time::demo() {
             return;
         }
-        // The Store's Nookly is updated by the Store.
-        if crate::packaged::is() {
-            return;
-        }
         // Automatic checks only when allowed (Settings > General, or the
         // installer's "Check for updates automatically" box).
         if ctx.settings.update_check && unix_now() >= self.next_check && unix_now() - self.started >= FIRST_CHECK_AFTER {
@@ -423,18 +526,29 @@ impl Module for Updater {
         match state {
             State::Found { rel, manual } => {
                 *self.state.lock().unwrap() = State::Idle;
-                let fresh = self.shown.as_deref() != Some(rel.version.as_str());
-                if manual || (rel.version != self.skip && fresh) {
-                    self.shown = Some(rel.version.clone());
-                    let mut t = Toast::new("update", "\u{E895}", col::GREEN, "Update available", format!("Nookly {} is out (you have {VERSION})", rel.version))
-                        .secs(30.0);
-                    t = if rel.installer.is_some() { t.action("Update", A_UPDATE) } else { t.action("Open page", A_OPEN_PAGE) };
-                    ctx.toast(t.action("Later", A_LATER).action("Skip", A_SKIP));
-                    self.offer = Some(rel);
+                let skipped = rel.version == self.skip && !rel.important;
+                self.set_waiting(ctx, (!skipped).then_some(rel.version.as_str()));
+                let (seen, at) = {
+                    let get = |k: &str| ctx.settings.extra.get(k).cloned().unwrap_or_default();
+                    (get(SEEN), get(SEEN_AT).parse::<f64>().unwrap_or(0.0))
+                };
+                if offer_now(&rel, manual, &self.skip, &seen, unix_now() - at) {
+                    ctx.settings.extra.insert(SEEN.into(), rel.version.clone());
+                    ctx.settings.extra.insert(SEEN_AT.into(), format!("{:.0}", unix_now()));
+                    ctx.settings.save();
+                    let what = if rel.version == AFTER { format!("A newer Nookly is out (you have {VERSION})") } else { format!("{} is out (you have {VERSION})", rel.name()) };
+                    let title = if rel.important { "Important update" } else { "Update available" };
+                    let mut t = Toast::new("update", "\u{E895}", col::GREEN, title, what).secs(30.0);
+                    t = if rel.installer.is_some() || crate::packaged::is() { t.action("Update", A_UPDATE) } else { t.action("Open page", A_OPEN_PAGE) };
+                    t = t.action("Later", A_LATER);
+                    ctx.toast(if rel.important { t } else { t.action("Skip", A_SKIP) });
                 }
+                // (Kept for the button in Settings too.)
+                self.offer = Some(rel);
             }
             State::UpToDate { manual: true } => {
                 *self.state.lock().unwrap() = State::Idle;
+                self.set_waiting(ctx, None);
                 ctx.toast(Toast::new("update", glyph::CHECK, col::GREEN, "You're up to date", format!("Nookly {VERSION} is the latest")));
             }
             State::Failed { manual, why } => {
@@ -446,7 +560,17 @@ impl Module for Updater {
                     ctx.toast(Toast::new("update", "\u{E895}", col::YELLOW, "Couldn't check for updates", why));
                 }
             }
-            State::UpToDate { manual: false } => *self.state.lock().unwrap() = State::Idle,
+            State::UpToDate { manual: false } => {
+                *self.state.lock().unwrap() = State::Idle;
+                self.set_waiting(ctx, None);
+            }
+            State::Store(how) => {
+                *self.state.lock().unwrap() = State::Idle;
+                // (Done: Windows closes this one. Canceled: the dot stays.)
+                if let crate::packaged::Installed::Failed(why) = how {
+                    ctx.toast(Toast::new("update", "\u{E895}", col::YELLOW, "Update failed", why).secs(10.0).action("Open Store", A_OPEN_PAGE));
+                }
+            }
             State::Ready(path) => {
                 *self.state.lock().unwrap() = State::Idle;
                 // Run the installer silently; it waits for us to exit (AppMutex),
@@ -477,23 +601,27 @@ impl Module for Updater {
     fn action(&mut self, id: u32, _rel: Rel, ctx: &mut Ctx) {
         let offered = self.offer.clone();
         match id {
-            A_CHECK_NOW if crate::packaged::is() => crate::app::open_later("ms-windows-store://downloadsandupdates"),
             A_CHECK_NOW => self.check(true),
-            A_UPDATE => {
-                if let Some(rel) = offered {
-                    ctx.toast(Toast::new("update", "\u{E896}", col::GREEN, "Downloading update", format!("Nookly {}", rel.version)).secs(60.0));
-                    self.download(rel);
+            A_UPDATE | A_INSTALL => {
+                let busy = matches!(*self.state.lock().unwrap(), State::Checking { .. } | State::Downloading(_));
+                match offered {
+                    Some(rel) if !busy => self.install(rel, ctx),
+                    // Found before this start: look again, which offers it.
+                    None if id == A_INSTALL => self.check(true),
+                    _ => {}
                 }
             }
             A_SKIP => {
                 if let Some(rel) = offered {
                     self.skip = rel.version.clone();
                     ctx.settings.extra.insert("update_skip".into(), rel.version);
+                    ctx.settings.extra.remove(WAITING);
                     ctx.settings.save();
                 }
                 self.offer = None;
             }
-            A_LATER => self.offer = None,
+            // The dot in Settings stays, and its button still installs it.
+            A_LATER => {}
             A_OPEN_PAGE => self.open_page(),
             _ => {}
         }

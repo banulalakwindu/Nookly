@@ -102,8 +102,10 @@ information to them:
    The automatic checks can be turned off in the installer ("Check for
    updates automatically") or in Settings > General; **Check for updates**
    still works when you click it.
-   Nookly from the Microsoft Store doesn't do any of this: Windows updates
-   it, and the add-ons come with it.
+   Nookly from the Microsoft Store asks the Store instead of GitHub, through
+   Windows, and the Store installs the update when you click **Update** (or
+   by itself, as you set it there). The add-ons come with it. Microsoft's
+   privacy statement applies to those requests.
 3. **[Open-Meteo](https://open-meteo.com)** (weather), only while you have
    the **Weather** widget switched on in Settings > Widgets: about every 30
    minutes it asks for the current weather at your place (Settings > Location),

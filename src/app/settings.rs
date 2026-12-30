@@ -1451,6 +1451,8 @@ impl App {
         let st = self.settings.clone();
         let startup = self.startup_cache;
         let checking = t - self.updates_clicked < 4.0;
+        // A new version waits: a dot on the way to its button in General.
+        let waiting = crate::modules::update::waiting(&st);
         let muted = crate::modules::notifs::muted(&st.extra).len();
         let on_taskbar = st.extra.get("taskbar_pet").map_or(false, |v| v == "1");
         let notch_on = self.notch_on();
@@ -1575,6 +1577,9 @@ impl App {
                 if k == 2 {
                     beta_tag(&mut ui, r.x, r.cy());
                 }
+                if k == 0 && !sel && waiting.is_some() {
+                    ui.circle(cell.r() - 9.0, cell.y + 9.0, 3.0, col::GREEN);
+                }
                 ui.hit_tip(cell, if k == 2 { S_TAB_AMBIENCE } else { S_TAB + k as u32 }, "");
             }
 
@@ -1654,6 +1659,9 @@ impl App {
                     ui.icon(g, ic, 12.0, if sel { accent } else { col::DIM });
                     ui.text(name, c, 12.5, if sel { col::TEXT } else { col::DIM }, Weight::Semi, Align::Left);
                     fit(&mut ui, &mut tight, name, 12.5, Weight::Semi, c.w);
+                    if k == SEC_GENERAL as usize && waiting.is_some() {
+                        ui.circle(r.r() - 14.0, r.cy(), 3.5, col::GREEN);
+                    }
                     ui.hit_tip(r, S_SECTION + k as u32, "");
                 }
 
@@ -1935,13 +1943,17 @@ impl App {
                         } else {
                             let r = c.cut_top(ROW_H, 14.0).columns(2, 8.0);
                             switch_row(&mut ui, &mut tight, r[0], "Start with Windows", "Open Nookly when you sign in", startup, S_STARTUP);
-                            if crate::packaged::is() {
-                                ui.text("Updates come from the Microsoft Store.", r[1], 11.5, col::DIM, Weight::Regular, Align::Center);
-                            } else {
-                                switch_row(&mut ui, &mut tight, r[1], "Check for updates", "Twice a day, automatically", st.update_check, S_UPDATE_AUTO);
-                            }
+                            let how = if crate::packaged::is() { "Twice a day, in the Microsoft Store" } else { "Twice a day, automatically" };
+                            switch_row(&mut ui, &mut tight, r[1], "Check for updates", how, st.update_check, S_UPDATE_AUTO);
                             let b = cols(&mut c, 3, 32.0, 8.0);
-                            ui.button(b[0], if checking { "Checking..." } else { "Check for updates" }, S_UPDATES);
+                            match waiting {
+                                Some(_) if checking => ui.button(b[0], "One moment...", S_UPDATES),
+                                Some(v) => {
+                                    let label = if v.is_empty() { "Update Nookly".to_string() } else { format!("Update to {v}") };
+                                    ui.button_accent(b[0], &label, S_UPDATES, accent);
+                                }
+                                None => ui.button(b[0], if checking { "Checking..." } else { "Check for updates" }, S_UPDATES),
+                            }
                             ui.button(b[1], "Open data folder", S_DATA);
                             ui.button(b[2], "Welcome tour", S_TOUR);
                             let b = cols(&mut c, 2, 32.0, 14.0);
@@ -2216,7 +2228,8 @@ impl App {
             S_UPDATES => {
                 self.updates_clicked = self.t();
                 if let Some(i) = self.modules.iter().position(|m| m.title() == "Updates") {
-                    self.call(i, |m, c| m.action(crate::modules::update::A_CHECK_NOW, (0.0, 0.0), c));
+                    let what = if crate::modules::update::waiting(&self.settings).is_some() { crate::modules::update::A_INSTALL } else { crate::modules::update::A_CHECK_NOW };
+                    self.call(i, |m, c| m.action(what, (0.0, 0.0), c));
                 }
             }
             S_MASTER_TASKBAR => self.toggle_addon(BAR),
@@ -3749,7 +3762,7 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_STARTUP => "Start Nookly when you sign in to Windows",
         S_VOLUME => "Show a bar when you change the volume",
         S_UPDATE_AUTO => "Look for new versions twice a day",
-        S_UPDATES => "Look for a new version now",
+        S_UPDATES => "Look for a new version now, or install the one that's waiting",
         S_DATA => "Open the folder where your data is kept",
         S_GITHUB => "Source code, releases and issues",
         S_POLICY => "What Nookly keeps and reads",
