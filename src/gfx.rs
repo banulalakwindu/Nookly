@@ -1164,9 +1164,14 @@ impl Gfx {
     /// left edge and `right` at its right (0 = a straight cut). Ends with
     /// `pop_layer`.
     pub fn push_fade(&mut self, r: Rect, left: f32, right: f32) {
+        self.push_fade_along(r, left, right, false);
+    }
+
+    /// The same, or from top to bottom (`down`).
+    pub fn push_fade_along(&mut self, r: Rect, left: f32, right: f32, down: bool) {
         unsafe {
             let Ok(layer) = self.rt.CreateLayer(None) else { return };
-            let w = r.w.max(1.0);
+            let w = if down { r.h } else { r.w }.max(1.0);
             let (a, b) = ((left / w).clamp(0.0, 0.5), (1.0 - right / w).clamp(0.5, 1.0));
             let c = |o: f32| D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: o };
             let stops = [
@@ -1176,7 +1181,7 @@ impl Gfx {
                 D2D1_GRADIENT_STOP { position: 1.0, color: c(if right > 0.0 { 0.0 } else { 1.0 }) },
             ];
             let brush = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok().and_then(|coll| {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(r.x, r.y), endPoint: pt(r.r(), r.y) };
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(r.x, r.y), endPoint: if down { pt(r.x, r.b()) } else { pt(r.r(), r.y) } };
                 self.rt.CreateLinearGradientBrush(&props, None, &coll).ok()
             });
             let params = D2D1_LAYER_PARAMETERS {

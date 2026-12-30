@@ -157,7 +157,7 @@ pub(super) const S_BAR_WALL: u32 = 3935;
 /// The options of the styles but Notch: setting, label, its choices.
 type BarOption = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 pub(super) const BAR_OPTIONS: [BarOption; 5] = [
-    ("bar_edge", "Screen edge", &[("bottom", "Bottom"), ("top", "Top")]),
+    ("bar_edge", "Screen edge", &[("bottom", "Bottom"), ("top", "Top"), ("left", "Left"), ("right", "Right")]),
     ("bar_thick", "Thickness", &[("s", "Slim"), ("m", "Normal"), ("l", "Thick")]),
     ("bar_corners", "Corners", &[("round", "Round"), ("soft", "Soft"), ("square", "Square")]),
     ("bar_gap", "Gap from the edge", &[("0", "None"), ("4", "Small"), ("8", "Normal"), ("14", "Large")]),
@@ -2800,22 +2800,26 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
     let k = 0.25;
     let h = s.height * k;
     let gap = s.gap * k;
-    let y = if s.top { screen.y + gap } else { screen.b() - gap - h };
+    // (On a side edge it's all turned: down is along, across is out.)
+    let (long, deep) = if s.side { (screen.h, screen.w) } else { (screen.w, screen.h) };
+    let turn = |r: Rect| if s.side { Rect::new(screen.x + r.y, screen.y + r.x, r.h, r.w) } else { Rect::new(screen.x + r.x, screen.y + r.y, r.w, r.h) };
+    let y = if s.top { gap } else { deep - gap - h };
     // Start, the apps, the right end.
-    let parts = [(16.0, 2), (36.0, 5), (16.0, 2)];
+    let parts = if s.side { [(10.0, 1), (32.0, 4), (10.0, 1)] } else { [(16.0, 2), (36.0, 5), (16.0, 2)] };
     let space = match s.style {
         Style::Islands => 3.0,
         _ => 1.0,
     };
     let total: f32 = parts.iter().map(|p| p.0).sum::<f32>() + space * 2.0;
     // (Where they go, as the taskbar works it out.)
-    let span = screen.w - 8.0;
+    let span = long - 8.0;
     let at = crate::barcfg::place(align, &parts.map(|p| p.0), space, span, Some(space));
     let wide = align.wide();
-    let from = screen.x + 4.0 + if wide { 0.0 } else { at[0] };
+    let from = 4.0 + if wide { 0.0 } else { at[0] };
     let fill = if th.glass { hex(0xFFFFFF).with_a(0.24) } else { th.bg.with_a(s.opacity) };
     let rad = (s.radius * k).min(h / 2.0);
     let shape = |ui: &mut Ui, r: Rect, rad: f32| {
+        let r = turn(r);
         ui.fill_rr_raw(r, rad, fill);
         ui.stroke_rr_raw(r, rad, hex(0xFFFFFF).with_a(if th.glass { 0.5 } else { 0.16 }), 0.8);
     };
@@ -2826,17 +2830,17 @@ fn style_card(ui: &mut Ui, tight: &mut Tight, cell: Rect, s: &crate::barcfg::Sha
             shape(ui, Rect::new(whole.x, whole.y, whole.w, h + 8.0), 4.0);
         }
         Style::Floating => shape(ui, whole, rad),
-        Style::Classic => shape(ui, Rect::new(screen.x - 2.0, y + if s.top { -2.0 } else { 0.0 }, screen.w + 4.0, h + 2.0), 0.0),
+        Style::Classic => shape(ui, Rect::new(-2.0, y + if s.top { -2.0 } else { 0.0 }, long + 4.0, h + 2.0), 0.0),
         Style::Islands | Style::Bare => {}
     }
     for (p, (w, n)) in parts.into_iter().enumerate() {
-        let r = Rect::new(screen.x + 4.0 + at[p], y, w, h);
+        let r = Rect::new(4.0 + at[p], y, w, h);
         if s.style == Style::Islands {
             shape(ui, r, rad);
         }
         let step = (w - 4.0) / n as f32;
         for i in 0..n {
-            let ic = Rect::new(r.x + 2.0 + step * i as f32 + (step - 4.0) / 2.0, r.cy() - 2.0, 4.0, 4.0);
+            let ic = turn(Rect::new(r.x + 2.0 + step * i as f32 + (step - 4.0) / 2.0, r.cy() - 2.0, 4.0, 4.0));
             let color = match (p, i) {
                 (0, 0) => hex(0x4AA8FF),
                 (1, 1) => hex(0xFFB43C),
@@ -3130,8 +3134,9 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
                     fit(ui, tight, name, 12.0, Weight::Semi, cell.w - 10.0);
                 }
             }
-            if now.top {
-                ui.text("The notch moves to the bottom while the taskbar has the top.", c.cut_top(18.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
+            if now.side || now.top {
+                let say = if now.side { "Widgets are small on a side, and open their full view beside it. If the notch has the same side, it moves across." } else { "The notch moves to the bottom while the taskbar has the top." };
+                ui.text_wrap(say, c.cut_top(30.0, 0.0), 11.0, col::FAINT, Weight::Regular, Align::Left);
             }
         }
         BAR_OTHER => {
@@ -3278,7 +3283,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             let split = crate::barcfg::split_apps(st);
             let known = if split { crate::barcfg::read_pins() } else { Vec::new() };
             let entries = &l.items;
-            let style = crate::barcfg::shape(st).style;
+            let crate::barcfg::Shape { style, side, .. } = crate::barcfg::shape(st);
             let is = crate::barcfg::align(st, style);
             let mut row = c.cut_top(28.0, 8.0);
             let name = row.cut_left(96.0, 8.0);
@@ -3286,8 +3291,9 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             ui.text(&label, name, 12.5, col::TEXT, Weight::Semi, Align::Left);
             let last = row.cut_right(94.0, 5.0);
             for (i, (cell, a)) in row.columns(4, 5.0).into_iter().chain([last]).zip(crate::barcfg::Align::ALL).enumerate() {
-                ui.chip(cell, a.name(), S_SEC_ALIGN + i as u32, a == is, accent);
-                fit(ui, tight, a.name(), 11.5, Weight::Semi, cell.w - 8.0);
+                let name = a.name_on(side);
+                ui.chip(cell, name, S_SEC_ALIGN + i as u32, a == is, accent);
+                fit(ui, tight, name, 11.5, Weight::Semi, cell.w - 8.0);
             }
             let mut row = c.cut_top(28.0, 8.0);
             ui.button(row.cut_right(78.0, 6.0), "Reset", S_SEC_RESET);
@@ -3428,6 +3434,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             match note {
                 Some(n) => ui.text_wrap(n, foot, 11.5, col::RED, Weight::Semi, Align::Left),
                 None if split && known.is_empty() => ui.text_wrap("Your pinned apps show here while the taskbar is on. Then drag them by the six dots to any section.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
+                None if style == crate::barcfg::Style::Islands => ui.text_wrap("Drag by the six dots, or drag an island on the taskbar by an empty part of it. Click a section's name to rename it. Keyboard: the arrows, and Alt with them to move.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
                 None => ui.text_wrap("Drag by the six dots: a section takes everything in it along. Click its name to rename it. With the keyboard: the arrows, and Alt with them to move.", foot, 11.0, col::FAINT, Weight::Regular, Align::Left),
             }
         }
@@ -3637,11 +3644,11 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_BAR_CUSTOM => "The taskbar's own colours: pick a background and a text colour",
         S_BAR_CFIX => "Make the text readable on this background",
         i if (S_SEC_ALIGN..S_SEC_ALIGN + 5).contains(&i) => match i - S_SEC_ALIGN {
-            0 => "All sections at the left. Each style remembers its own",
+            0 => "All sections at the start. Each style remembers its own",
             1 => "All sections in the middle. Each style remembers its own",
-            2 => "All sections at the right. Each style remembers its own",
-            3 => "The first at the left edge, the last at the right, the rest spread between",
-            _ => "In the middle, with the last section at the right edge",
+            2 => "All sections at the end. Each style remembers its own",
+            3 => "The first at one end, the last at the other, the rest spread between",
+            _ => "In the middle, with the last section at the far end",
         },
         S_SEC_SPLIT => "Put pinned apps in any section, one by one (off: all your apps stay in one place)",
         i if (S_APP_BACK..S_APP_BACK + 256).contains(&i) => "Put it back with the other apps (it stays pinned)",

@@ -23,6 +23,9 @@ pub const ITEMS: [(&str, &str, &str); 8] = [
 /// widget): (item, face id, width in DIPs).
 pub const SYS: [(&str, &str, f32); 3] = [("lang", "sys_lang", 34.0), ("quick", "sys_quick", 68.0), ("clock", "sys_clock", 66.0)];
 
+/// The same on a side edge, where the bar is only as wide as an app.
+pub const SYS_SIDE: [(&str, &str, f32); 3] = [("lang", "sys_lang", 34.0), ("quick", "sys_quickn", 44.0), ("clock", "sys_clockn", 44.0)];
+
 /// The three places things had before there were sections (`bar_layout`,
 /// still read, and written until a section is changed): pinned at the left
 /// end, in the middle, pinned at the right end.
@@ -601,6 +604,9 @@ pub fn command(st: &mut Settings, what: usize, at: usize, pins: &[Pin]) -> bool 
         COMMAND_MOVE_BREAK => {
             move_break(st, at >> 4 & 15, at & 15, at >> 8);
         }
+        COMMAND_MOVE_SECTION => {
+            move_section(st, at & 15, at >> 4 & 15);
+        }
         COMMAND_APP => {
             let Some(p) = pins.get(at & 0xFFF) else { return false };
             let (to, sec) = (at >> 12 & 0x3FF, at >> 22 & 15);
@@ -753,6 +759,14 @@ impl Align {
             Align::Right => "Right",
             Align::Spread => "Spaced",
             Align::End => "Like Windows",
+        }
+    }
+    /// On a side edge, where they go from top to bottom.
+    pub fn name_on(self, side: bool) -> &'static str {
+        match self {
+            Align::Left if side => "Top",
+            Align::Right if side => "Bottom",
+            _ => self.name(),
         }
     }
     /// From one end of the screen to the other.
@@ -996,8 +1010,11 @@ pub struct Shape {
     pub gap: f32,
     /// How solid its background is (0 .. 1).
     pub opacity: f32,
-    /// Along the top edge (else the bottom).
+    /// Along the top edge (else the bottom); with `side`, the left one (else
+    /// the right).
     pub top: bool,
+    /// Along the left or right edge: from top to bottom.
+    pub side: bool,
 }
 
 impl Shape {
@@ -1033,7 +1050,7 @@ pub fn option(st: &Settings, style: Style, key: &str) -> String {
 pub fn shape(st: &Settings) -> Shape {
     let style = st.extra.get("bar_style").and_then(|k| Style::ALL.into_iter().find(|s| s.key() == k)).unwrap_or(Style::Notch);
     if style == Style::Notch {
-        return Shape { style, height: 48.0, radius: 16.0, gap: 0.0, opacity: 1.0, top: false };
+        return Shape { style, height: 48.0, radius: 16.0, gap: 0.0, opacity: 1.0, top: false, side: false };
     }
     let opt = |k: &str| option(st, style, k);
     let num = |k: &str, d: f32, lo: f32, hi: f32| opt(k).parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(d).clamp(lo, hi);
@@ -1050,7 +1067,8 @@ pub fn shape(st: &Settings) -> Shape {
     };
     let gap = if style == Style::Classic { 0.0 } else { num("bar_gap", 8.0, 0.0, 24.0) };
     let opacity = if style.has("bar_opacity") { num("bar_opacity", 100.0, 20.0, 100.0) / 100.0 } else { 1.0 };
-    Shape { style, height, radius, gap, opacity, top: opt("bar_edge") == "top" }
+    let edge = opt("bar_edge");
+    Shape { style, height, radius, gap, opacity, top: matches!(edge.as_str(), "top" | "left"), side: matches!(edge.as_str(), "left" | "right") }
 }
 
 // ------------------------------------------------------------ widgets
@@ -1231,16 +1249,24 @@ impl Placed {
     }
     /// Its width in DIPs.
     pub fn width(&self) -> f32 {
-        SYS.iter().find(|s| s.1 == self.id).map_or(self.size.width(), |s| s.2)
+        SYS.iter().chain(&SYS_SIDE).find(|s| s.1 == self.id).map_or(self.size.width(), |s| s.2)
     }
 }
 
-/// The widgets on the taskbar, in the layout's order (each once).
+/// Is there a picture of it as small as an app? (On a side edge the others
+/// are their icon.)
+pub fn narrow(id: &str) -> bool {
+    def(id).is_some_and(|d| d.sizes.contains(&Size::S))
+}
+
+/// The widgets on the taskbar, in the layout's order (each once), at the
+/// size they show: on a side edge the smallest.
 pub fn placed(st: &Settings) -> Vec<Placed> {
+    let side = shape(st).side;
     layout(st)
         .into_iter()
         .filter_map(|e| match e.thing {
-            Thing::Widget(id, size) => Some(Placed { id, size }),
+            Thing::Widget(id, size) => Some(Placed { size: if side && narrow(&id) { Size::S } else { size }, id }),
             _ => None,
         })
         .collect()
@@ -1304,15 +1330,19 @@ pub fn faces(st: &Settings) -> Vec<Placed> {
     }
     let on = |key: &str| anywhere(st, key);
     let mut v = placed(st);
+    let side = shape(st).side;
+    if side {
+        v.retain(|p| narrow(&p.id));
+    }
     // In a section that shrinks, the smaller ones too.
     let l = sections(st);
-    for e in l.items.iter().filter(|e| l.secs[e.sec].fit == Fit::Shrink) {
+    for e in l.items.iter().filter(|e| !side && l.secs[e.sec].fit == Fit::Shrink) {
         if let Thing::Widget(id, size) = &e.thing {
             v.extend(smaller(id, *size).into_iter().map(|size| Placed { id: id.clone(), size }));
         }
     }
     // The right end's language, Wi-Fi / sound / battery and clock.
-    for (item, id, _) in SYS {
+    for (item, id, _) in if side { SYS_SIDE } else { SYS } {
         if on(item) {
             v.push(Placed { id: id.to_string(), size: Size::S });
         }
@@ -1337,6 +1367,35 @@ pub fn bar_wants(st: &Settings, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a side edge: small widgets, no picture for those that have none so
+    /// small, and nothing changes for the other edges.
+    #[test]
+    fn side_edges() {
+        let mut s = st();
+        for (k, v) in [("taskbar_on", "1"), ("bar_style", "islands"), ("bar_layout", "@weather:l:m,@datetime:l:m,start:l,apps:m,quick:r,clock:r")] {
+            s.extra.insert(k.into(), v.into());
+        }
+        let names = |s: &Settings| faces(s).iter().map(Placed::face).collect::<Vec<_>>();
+        let was = names(&s);
+        assert!(was.contains(&"weather@l".to_string()) && was.contains(&"sys_quick@s".to_string()));
+        for (edge, top, side) in [("bottom", false, false), ("top", true, false), ("left", true, true), ("right", false, true)] {
+            s.extra.insert("bar_edge".into(), edge.into());
+            let sh = shape(&s);
+            assert_eq!((sh.top, sh.side), (top, side));
+            let now = names(&s);
+            if side {
+                assert!(now.contains(&"weather@s".to_string()) && now.contains(&"sys_quickn@s".to_string()) && now.contains(&"sys_clockn@s".to_string()));
+                assert!(!now.iter().any(|f| f.starts_with("datetime") || f == "sys_clock@s"));
+                assert!(faces(&s).iter().all(|p| p.width() <= 44.0));
+            } else {
+                assert_eq!(now, was);
+            }
+        }
+        // (The notch style has only the bottom.)
+        s.extra.insert("bar_style".into(), "notch".into());
+        assert!(!shape(&s).side);
+    }
 
     fn st() -> Settings {
         let mut s = Settings::load();

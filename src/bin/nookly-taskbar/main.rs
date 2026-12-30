@@ -25,6 +25,7 @@
 mod apps;
 mod band;
 mod bubble;
+mod carry;
 mod drop;
 mod extras;
 mod free;
@@ -551,6 +552,10 @@ pub struct Bar {
     pub shape: nookly_core::barcfg::Shape,
     /// What the styles but Notch are drawn with (see free.rs).
     free: free::Free,
+    /// A section on its way to another place.
+    pub carry: Option<carry::Carry>,
+    /// How far each section shows from its place, gliding there.
+    pub slip: [f32; MAX_SECTIONS],
     /// The wheel changed an app's volume just now.
     pub turned: Option<extras::Turned>,
 }
@@ -624,7 +629,7 @@ impl Bar {
             return true;
         }
         let asking = !self.apps.attention.is_empty() && self.attention_at.is_some_and(|t| t.elapsed().as_secs_f32() < ATTENTION_BEATS);
-        asking || self.breaks.is_some() || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
+        asking || self.breaks.is_some() || self.carry.is_some() || self.keys.is_some() || self.tray_hold.is_some() || self.over.inside || self.popup.is_some() || self.left_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.7) || self.down.is_some() || self.shell_open
     }
 
     fn load_settings(&mut self) {
@@ -634,6 +639,7 @@ impl Bar {
         time::SECONDS.store(false, std::sync::atomic::Ordering::Relaxed);
         self.sections = items::Sections::read(&self.settings);
         self.order = if self.is_main() { items::order(&self.settings) } else { items::other_order(&self.settings) };
+        self.carry_done();
         self.read_places();
         self.placed = nookly_core::barcfg::placed(&self.settings);
         self.shape = nookly_core::barcfg::shape(&self.settings);
@@ -717,10 +723,9 @@ impl Bar {
     /// The window: the screen's width and the bar's height. (Pop-ups have
     /// a window of their own, so this one never changes size for them.)
     fn size_window(&mut self) {
-        let pw = self.mon.right - self.mon.left;
-        let ph = self.strip_px();
-        self.w = pw as f32 / self.scale;
-        self.h = ph as f32 / self.scale;
+        let (pw, ph) = self.window_px();
+        self.w = if self.shape.side { ph } else { pw } as f32 / self.scale;
+        self.h = self.strip_px() as f32 / self.scale;
         if let Some(g) = self.gfx.as_mut() {
             if g.pw != pw || g.ph != ph {
                 let _ = g.resize(pw, ph);
@@ -788,10 +793,10 @@ impl Bar {
         let in_pop = matches!(self.popup, Some(Pop::Overflow(..))) && self.pop_b.as_ref().is_some_and(|b| b.goal.is_some() && b.shape().contains(mx, my));
         if in_pop {
             let cell = |id: u32| (items::POP_APP..items::POP_APP + 1000).contains(&id);
-            let h = self
-                .hits
+            let (mx, my) = self.turn_pt((mx, my));
+            let seen: Vec<Hit> = self.hits.iter().filter(|h| cell(h.id)).map(|h| Hit { rect: self.turn(h.rect), module: 0, id: h.id, tip: "" }).collect();
+            let h = seen
                 .iter()
-                .filter(|h| cell(h.id))
                 .map(|h| (h, (mx - h.rect.cx()).powi(2) + (my - (h.rect.y + h.rect.h / 2.0)).powi(2)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|x| x.0)?;
@@ -885,6 +890,10 @@ impl Bar {
     /// The breaks between the sections that show: the sections beside each
     /// (their places in the settings), and where it is.
     pub fn break_grips(&self) -> Vec<(usize, usize, f32)> {
+        // (None while a section is carried: they'd be in its way.)
+        if self.carrying() {
+            return Vec::new();
+        }
         let x0 = self.content().x;
         self.plan.as_ref().map_or(Vec::new(), |p| p.secs.windows(2).map(|w| (w[0].id, w[1].id, x0 + (w[0].x + w[0].view + w[1].x) / 2.0)).collect())
     }
@@ -942,6 +951,9 @@ impl Bar {
 
     /// Esc while the breaks are moved: the drag never was, or it's done.
     pub fn breaks_esc(&mut self) {
+        if self.cancel_carry() {
+            return;
+        }
         if let Some(Some(_)) = self.breaks {
             self.breaks = Some(None);
             self.down = None;
@@ -1028,7 +1040,7 @@ impl Bar {
         let is_menu = |p: Option<Pop>| matches!(p, Some(Pop::Menu(_)));
         if is_menu(was) != is_menu(p) {
             pointer::stop();
-            menu::listen(self.hwnd, is_menu(p) || self.breaks.is_some());
+            menu::listen(self.hwnd, is_menu(p) || self.breaks.is_some() || self.carrying());
             if !is_menu(p) {
                 self.set_menu_keys(false);
             }
@@ -1141,6 +1153,7 @@ impl Bar {
         }
         let (w, h) = items::windows_size(self, &app);
         let w = w.min(self.max_bar_w() - 4.0 * HOLD);
+        let (w, h) = self.turn_pt((w, h));
         if self.sub_b.is_none() {
             self.sub_b = bubble::Bubble::new(self.is_free());
             if let Some(b) = &self.sub_b {
@@ -1190,7 +1203,12 @@ impl Bar {
     }
 
     fn appbar_data(&self) -> APPBARDATA {
-        APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, uCallbackMessage: WM_APPBAR, uEdge: if self.shape.top { ABE_TOP } else { ABE_BOTTOM }, ..Default::default() }
+        APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, uCallbackMessage: WM_APPBAR, uEdge: match (self.shape.side, self.shape.top) {
+            (false, false) => ABE_BOTTOM,
+            (false, true) => ABE_TOP,
+            (true, true) => ABE_LEFT,
+            (true, false) => ABE_RIGHT,
+        }, ..Default::default() }
     }
 
     /// Fixed mode reserves the bar's strip of the screen; auto-hide doesn't.
@@ -1213,14 +1231,14 @@ impl Bar {
             }
             if self.appbar {
                 let hpx = self.reserve_px();
-                let top = if self.shape.top { self.mon.top } else { self.mon.bottom - hpx };
-                d.rc = RECT { left: self.mon.left, top, right: self.mon.right, bottom: top + hpx };
+                d.rc = self.edge_px(hpx);
                 let r = tray::step_aside(|| SHAppBarMessage(ABM_QUERYPOS, &mut d));
                 dbg_log(&format!("appbar query: {r} {:?} (set {:?})", d.rc, self.appbar_rc));
-                if self.shape.top {
-                    d.rc.bottom = d.rc.top + hpx;
-                } else {
-                    d.rc.top = d.rc.bottom - hpx;
+                match (self.shape.side, self.shape.top) {
+                    (false, true) => d.rc.bottom = d.rc.top + hpx,
+                    (false, false) => d.rc.top = d.rc.bottom - hpx,
+                    (true, true) => d.rc.right = d.rc.left + hpx,
+                    (true, false) => d.rc.left = d.rc.right - hpx,
                 }
                 // Setting it again makes Windows tell every app bar (us
                 // included) and re-lay windows out: only when it changed.
@@ -1243,7 +1261,13 @@ impl Bar {
         }
         self.strip_at = Instant::now();
         let (area, rc) = (self.work_area(), self.appbar_rc);
-        if if self.shape.top { area.top >= rc.bottom } else { area.bottom <= rc.top } {
+        let free = match (self.shape.side, self.shape.top) {
+            (false, true) => area.top >= rc.bottom,
+            (false, false) => area.bottom <= rc.top,
+            (true, true) => area.left >= rc.right,
+            (true, false) => area.right <= rc.left,
+        };
+        if free {
             self.strip_tries = 0;
             self.strip_new = false;
         } else if self.strip_tries < 5 {
@@ -1294,6 +1318,7 @@ impl Bar {
         if was != self.fullscreen {
             self.dirty = true;
             if self.fullscreen {
+                self.cancel_carry();
                 self.move_breaks(false);
                 if self.popup.is_some() {
                     self.set_pop(None);
@@ -1319,7 +1344,7 @@ impl Bar {
     }
 
     /// Settings > Appearance > Reduce motion (shared with the notch).
-    fn reduce_motion(&self) -> bool {
+    pub fn reduce_motion(&self) -> bool {
         nookly_core::barcfg::flag(&self.settings, "reduce_motion", false)
     }
 
@@ -1337,14 +1362,17 @@ impl Bar {
     /// still moves.
     fn step(&mut self) -> bool {
         let moving = self.step_inner();
-        moving || self.scroll != self.scroll_to
+        moving || self.scroll != self.scroll_to || self.carrying() || self.slip.iter().any(|v| *v != 0.0)
     }
 
     fn step_inner(&mut self) -> bool {
         let now = Instant::now();
         let dt = (now - self.last_step).as_secs_f32().min(0.05);
         self.last_step = now;
+        self.step_carry();
+        let was = self.carrying().then(|| self.plan.clone()).flatten();
         self.make_plan();
+        self.step_slip(was.as_deref(), dt);
         // Each section glides to where the wheel sent it.
         let mut room = [0.0f32; MAX_SECTIONS];
         for s in self.plan.as_ref().map_or(&[][..], |p| &p.secs) {
@@ -1465,7 +1493,7 @@ impl Bar {
         if free::held() {
             return false;
         }
-        if self.hover_opens() && !in_menu && !held && self.breaks.is_none() && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
+        if self.hover_opens() && !in_menu && !held && self.breaks.is_none() && self.carry.is_none() && self.down.is_none() && self.drag.is_none() && self.hover_block.is_none() {
             let target = match id {
                 Some(i) if (items::APP..items::APP + 900).contains(&i) => Some(Pop::App((i - items::APP) as usize, self.mouse.0)),
                 Some(i) if items::more_block(i).is_some() => items::more_block(i).map(|b| Pop::Overflow(b, self.mouse.0)),
@@ -1612,6 +1640,7 @@ impl Bar {
     /// Tell Nookly Ambience what of the bar can be seen (things land on
     /// it): its body on the screen, or nothing while it's slid away.
     fn tell_shape(&self, body: Rect) {
+        let body = self.turn(body);
         let mut win = RECT::default();
         let seen = self.shown() >= 0.5 && body.w > 0.0 && unsafe { GetWindowRect(self.hwnd, &mut win) }.is_ok();
         let r = seen.then(|| RECT {
@@ -1714,7 +1743,7 @@ impl Bar {
         self.tell_shape(body);
         let ear = BAR_H / 4.0;
         let t = self.t();
-        let mouse = self.mouse;
+        let mouse = if self.carried().is_some() { (-1e4, -1e4) } else { self.mouse };
         if self.depth.pos < 0.5 {
             // Hidden: a near-invisible sliver along the edge still catches
             // the mouse (fully transparent pixels let clicks through).
@@ -1785,12 +1814,13 @@ impl Bar {
             return;
         }
         let bar_origin = self.origin();
+        b.side = self.shape.side;
         let (sx, sy) = b.place(self.scale, bar_origin);
         // Liquid Glass: what's behind it (taken once it's shown in place).
         if theme.glass && b.visible && b.backdrop.as_ref().is_none_or(|x| x.2 != b.gfx.generation) {
             // All of where it's going as well as where it is: it's still
             // moving, and what it comes to rest on must have its picture too.
-            let c = b.reach();
+            let c = self.turn(b.reach());
             let k = self.scale;
             let r = RECT {
                 left: (bar_origin.0 + (c.x * k).floor() as i32).max(self.mon.left),
@@ -1816,7 +1846,8 @@ impl Bar {
         let child = if sub { None } else { self.sub_b.as_ref().filter(|s| s.visible && s.active()).map(|s| s.silhouette()) };
         if let Some(geo) = b.draw_shape(&theme, self.glass_light, child) {
             let content = b.local(b.content());
-            let mouse = (self.mouse.0 - b.origin.0, self.mouse.1 - b.origin.1);
+            let mouse = self.turn_pt(self.mouse);
+            let mouse = (mouse.0 - b.origin.0, mouse.1 - b.origin.1);
             let shape = b.local(b.shape());
             b.gfx.push_layer(Some(&geo), alpha);
             {
@@ -1836,7 +1867,7 @@ impl Bar {
         }
         if alpha > 0.3 {
             for mut h in hits {
-                h.rect = Rect::new(h.rect.x + b.origin.0, h.rect.y + b.origin.1, h.rect.w, h.rect.h);
+                h.rect = self.turn(Rect::new(h.rect.x + b.origin.0, h.rect.y + b.origin.1, h.rect.w, h.rect.h));
                 self.hits.push(h);
             }
         }
@@ -1918,17 +1949,19 @@ impl Bar {
     /// the bar, at negative y).
     fn to_bar(&self, hwnd: HWND, lp: LPARAM) -> (f32, f32) {
         let (x, y) = dips(lp, self.scale);
+        // (Its own coordinates run along the edge.)
         for b in [self.pop_b.as_ref(), self.sub_b.as_ref()].into_iter().flatten() {
             if b.hwnd == hwnd {
-                return (x + b.origin.0, y + b.origin.1);
+                return self.turn_pt((x + b.origin.0, y + b.origin.1));
             }
         }
-        (x, y)
+        self.turn_pt((x, y))
     }
 
     /// A point of the bar (DIPs) on the screen (pixels).
     pub fn to_screen(&self, x: f32, y: f32) -> (i32, i32) {
         let at = self.origin();
+        let (x, y) = self.turn_pt((x, y));
         (at.0 + (x * self.scale) as i32, at.1 + (y * self.scale) as i32)
     }
 
@@ -1944,6 +1977,7 @@ impl Bar {
     /// Send the mouse to the notch when it's in an open widget's full view.
     fn forward(&self, what: usize, x: f32, y: f32, wheel: i16) -> bool {
         let Some(r) = items::full_rect(self) else { return false };
+        let (x, y) = self.turn_pt((x, y));
         if what != nookly_core::surfaces::INPUT_LEAVE && !r.contains(x, y) {
             return false;
         }
@@ -2063,7 +2097,7 @@ impl Bar {
         // already (see ptr::Over).
         if let Some(p) = ptr::at().filter(|_| ptr::on(self.hwnd)) {
             let at = self.origin();
-            self.mouse = ((p.x - at.0) as f32 / self.scale, (p.y - at.1) as f32 / self.scale);
+            self.mouse = self.turn_pt(((p.x - at.0) as f32 / self.scale, (p.y - at.1) as f32 / self.scale));
             self.over.left(true);
             return;
         }
@@ -2086,14 +2120,23 @@ impl Bar {
                         SetCapture(self.hwnd);
                     }
                 }
-                // Anything else: done with them (and only that).
-                None => self.move_breaks(false),
+                // A section by any part of it; anything else, or only a
+                // click: done with them (and only that).
+                None => {
+                    self.start_carry(x, y);
+                    if self.carry.is_none() {
+                        self.move_breaks(false);
+                    }
+                }
             }
             return;
         }
         self.press_closes_menu(self.down);
         dbg_log(&format!("down at {x:.0},{y:.0}: {:?}", self.down));
         self.start_drag(x, y);
+        if self.down.is_none() {
+            self.start_carry(x, y);
+        }
     }
 
     /// An app pressed, on the bar or in the "more apps" grid, can be
@@ -2113,6 +2156,7 @@ impl Bar {
     }
 
     fn drag_move(&mut self) {
+        self.carry_move();
         if let Some(d) = self.drag.as_mut() {
             let (dx, dy) = (self.mouse.0 - d.start.0, self.mouse.1 - d.start.1);
             if !d.active && dx * dx + dy * dy > 36.0 {
@@ -2130,6 +2174,13 @@ impl Bar {
 
     fn on_up(&mut self, x: f32, y: f32) {
         self.dirty = true;
+        let pressed = self.carry.is_some();
+        if self.end_carry() {
+            return;
+        }
+        if pressed && self.breaks.is_some() {
+            return self.move_breaks(false);
+        }
         if let Some(Some((left, right))) = self.breaks {
             self.mouse = (x, y);
             let to = self.break_target();
@@ -2284,7 +2335,7 @@ impl Bar {
         }
     }
 
-    fn end_peek(&mut self) {
+    pub fn end_peek(&mut self) {
         self.peeked = None;
         self.peek_hover = None;
         peek::stop();
@@ -2414,7 +2465,7 @@ impl Bar {
         for h in &self.hits {
             let ours = pop != (0.0..self.h).contains(&(h.rect.y + h.rect.h / 2.0));
             if ours && h.id != 0 && h.id != items::DESKTOP && h.id < menu::ID && !v.iter().any(|x| x.0 == h.id) {
-                v.push((h.id, h.rect));
+                v.push((h.id, self.turn(h.rect)));
             }
         }
         v
@@ -2471,6 +2522,15 @@ impl Bar {
             }
             return true;
         }
+        // On a side edge the arrows are turned too: up and down along it.
+        let vk = match vk {
+            _ if !self.shape.side || self.popup.is_some() => vk,
+            VK_UP => VK_LEFT,
+            VK_DOWN => VK_RIGHT,
+            VK_LEFT | VK_RIGHT if (vk == VK_RIGHT) == self.shape.top => VK_UP,
+            VK_LEFT | VK_RIGHT => return true,
+            _ => vk,
+        };
         match vk {
             VK_LEFT => self.key_move(-1, 0),
             VK_RIGHT => self.key_move(1, 0),
@@ -2572,7 +2632,7 @@ impl Bar {
             return false;
         };
         let at = self.origin();
-        let (x, y) = ((sx - at.0) as f32 / self.scale, (sy - at.1) as f32 / self.scale);
+        let (x, y) = self.turn_pt(((sx - at.0) as f32 / self.scale, (sy - at.1) as f32 / self.scale));
         self.mouse = (x, y);
         self.over.inside = over;
         self.left_at = if over { None } else { Some(Instant::now()) };
@@ -2666,6 +2726,7 @@ impl Bar {
             && self.popup.is_none()
             && self.drag.is_none()
             && self.breaks.is_none()
+            && self.carry.is_none()
             && self.down.is_none()
             && self.keys.is_none()
             && self.tray_hold.is_none()
@@ -2765,7 +2826,7 @@ impl Bar {
         unsafe {
             let Some(p) = ptr::at() else { return };
             // Dragging: the bar has the mouse, wherever it is.
-            if self.drag.is_some() || matches!(self.breaks, Some(Some(_))) {
+            if self.drag.is_some() || self.carry.is_some() || matches!(self.breaks, Some(Some(_))) {
                 return;
             }
             let under = WindowFromPoint(p);
@@ -3008,6 +3069,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Some(d) = b.breaks.as_mut() {
                     b.dirty |= d.take().is_some();
                 }
+                b.cancel_carry();
                 if b.drag.take().is_some() {
                     b.down = None;
                     b.dirty = true;
@@ -3476,6 +3538,8 @@ impl Bar {
                 pop_leave: None,
                 shape: nookly_core::barcfg::shape(&Settings::load()),
                 free: free::Free::default(),
+                carry: None,
+                slip: [0.0; MAX_SECTIONS],
                 turned: None,
             })
         }
@@ -3668,8 +3732,8 @@ fn run_loop() {
                     // edge even where no sliver catches it.
                     if b.autohide() && !b.over.inside {
                         let p = ptr::at().unwrap_or_default();
-                        let edge = if b.shape.top { p.y >= b.mon.top && p.y < b.mon.top + 2 } else { p.y >= b.mon.bottom - 2 && p.y <= b.mon.bottom };
-                        if edge && p.x >= b.mon.left && p.x < b.mon.right {
+                        let e = b.edge_px(2);
+                        if p.x >= e.left && p.x < e.right && p.y >= e.top && p.y <= e.bottom {
                             b.left_at = Some(Instant::now());
                         }
                     }

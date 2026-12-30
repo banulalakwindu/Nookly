@@ -159,7 +159,7 @@ impl Bar {
         true
     }
 
-    /// The level goes again; how long until then (ms).
+    /// The level goes again.
     pub fn step_turned(&mut self) {
         if self.turned.as_ref().is_some_and(|t| t.at.elapsed().as_secs_f32() >= SHOWN) {
             self.turned = None;

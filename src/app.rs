@@ -2148,15 +2148,20 @@ impl App {
     /// the taskbar mascot).
     fn edge(&self) -> Edge {
         if self.dock_x.is_some() {
-            Edge::Bottom
-        } else if self.settings.edge == Edge::Bottom && self.bar_wanted() && !crate::barcfg::shape(&self.settings).top {
-            // The Nookly taskbar has the bottom edge.
-            Edge::Top
-        } else if self.settings.edge == Edge::Top && self.bar_wanted() && crate::barcfg::shape(&self.settings).top {
-            // Or the top one.
-            Edge::Bottom
-        } else {
-            self.settings.edge
+            return Edge::Bottom;
+        }
+        let own = self.settings.edge;
+        if !self.bar_wanted() {
+            return own;
+        }
+        // Across from the Nookly taskbar, if that has the same edge.
+        let bar = crate::barcfg::shape(&self.settings);
+        match (own, bar.side, bar.top) {
+            (Edge::Bottom, false, false) => Edge::Top,
+            (Edge::Top, false, true) => Edge::Bottom,
+            (Edge::Left, true, true) => Edge::Right,
+            (Edge::Right, true, false) => Edge::Left,
+            _ => own,
         }
     }
 
