@@ -471,9 +471,10 @@ impl Module for Notifs {
     fn next(&mut self, now: f64, _seen: bool, _st: &crate::store::Settings) -> f64 {
         // Held back by Do Not Disturb: Windows doesn't say when that ends.
         let held = if self.backlog.is_empty() { crate::when::NEVER } else { now + 5.0 };
-        // The watcher is busy: see that it finishes.
+        // The watcher is busy: see that it finishes. (Off: there's none.)
         match BEAT.load(Ordering::Relaxed) {
             u64::MAX => held,
+            _ if !self.started || !ON.load(Ordering::Relaxed) => held,
             t => held.min((t as f64 + 32.0).max(now + 1.0)),
         }
     }
