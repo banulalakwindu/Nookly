@@ -69,6 +69,8 @@ pub struct Free {
     /// then: it sinks into the edge.
     solid: bool,
     sinks: Option<Instant>,
+    /// The edge it was set up for.
+    edge: (bool, bool),
     /// When it was last painted (None: the memory for it is given back).
     painted: Option<Instant>,
 }
@@ -82,6 +84,23 @@ pub fn shapes(p: &items::Plan, x0: f32, around: f32, style: Style, w: f32, k: f3
         Style::Classic => vec![(0, 0.0, w)],
         Style::Islands | Style::Bare => p.secs.iter().map(|s| (s.id as u32, snap(s.x - around), snap(s.view + 2.0 * around))).collect(),
         _ => vec![(0, snap(x0), snap(p.width))],
+    }
+}
+
+/// The same shape for a bar on a side edge: laid out as if along the top or
+/// bottom, with across and down changed.
+fn turn_goal(g: comp::Goal) -> comp::Goal {
+    let across = g.base - g.up * g.h;
+    comp::Goal {
+        x: across,
+        w: g.h,
+        h: g.w,
+        base: g.x + g.w / 2.0,
+        up: 0.5,
+        // What stood on its base does so sideways.
+        hold: g.up * 2.0 - 1.0,
+        from: (g.from.1, g.from.0),
+        ..g
     }
 }
 
@@ -137,21 +156,54 @@ impl Bar {
         self.strip_px() + (self.shape.gap * self.scale).round() as i32
     }
 
+    /// On a side edge everything here goes on as if it were along the top (the
+    /// left one) or the bottom (the right one): x runs down, y across. This
+    /// turns a place on the bar to where it is in its window, and back.
+    pub fn turn(&self, r: Rect) -> Rect {
+        bubble::turned(self.shape.side, r)
+    }
+
+    pub fn turn_pt(&self, p: (f32, f32)) -> (f32, f32) {
+        if self.shape.side { (p.1, p.0) } else { p }
+    }
+
+    /// Its window's size (pixels).
+    pub fn window_px(&self) -> (i32, i32) {
+        let (w, h) = (self.mon.right - self.mon.left, self.mon.bottom - self.mon.top);
+        if self.shape.side { (self.strip_px(), h) } else { (w, self.strip_px()) }
+    }
+
+    /// This much of the screen along the bar's edge (pixels).
+    pub fn edge_px(&self, n: i32) -> RECT {
+        let m = self.mon;
+        match (self.shape.side, self.shape.top) {
+            (false, true) => RECT { bottom: m.top + n, ..m },
+            (false, false) => RECT { top: m.bottom - n, ..m },
+            (true, true) => RECT { right: m.left + n, ..m },
+            (true, false) => RECT { left: m.right - n, ..m },
+        }
+    }
+
     /// Its window's top left on the screen.
     pub fn origin(&self) -> (i32, i32) {
-        (self.mon.left, if self.shape.top { self.mon.top } else { self.mon.bottom - self.strip_px() })
+        let r = self.edge_px(self.strip_px());
+        (r.left, r.top)
     }
 
     /// The strip of the screen it's on.
     pub fn strip(&self) -> RECT {
         let hpx = if self.is_free() { self.strip_px() } else { (crate::BAR_H * self.scale).round() as i32 };
-        let top = if self.shape.top { self.mon.top } else { self.mon.bottom - hpx };
-        RECT { left: self.mon.left, top, right: self.mon.right, bottom: top + hpx }
+        self.edge_px(hpx)
     }
 
     /// A line of the screen just past a strip (to see if anything changed).
     pub fn past(&self, r: RECT) -> RECT {
-        if self.shape.top { RECT { top: r.bottom + 2, bottom: r.bottom + 6, ..r } } else { RECT { top: r.top - 6, bottom: r.top - 2, ..r } }
+        match (self.shape.side, self.shape.top) {
+            (false, true) => RECT { top: r.bottom + 2, bottom: r.bottom + 6, ..r },
+            (false, false) => RECT { top: r.top - 6, bottom: r.top - 2, ..r },
+            (true, true) => RECT { left: r.right + 2, right: r.right + 6, ..r },
+            (true, false) => RECT { left: r.left - 6, right: r.left - 2, ..r },
+        }
     }
 
     /// Set up (or put away) what the style is drawn with.
@@ -159,7 +211,9 @@ impl Bar {
         let on = self.is_free();
         let glass = self.theme().glass;
         let live = on && !crate::demo() && !self.free.failed && (!glass || comp::live_glass());
-        if on != self.free.on || live != self.live() {
+        let edge = (self.shape.side, self.shape.top);
+        if on != self.free.on || live != self.live() || on && edge != self.free.edge {
+            self.free.edge = edge;
             self.drop_pops();
             self.free.on = on;
             self.free.caught = None;
@@ -213,10 +267,11 @@ impl Bar {
     pub fn place_stage(&mut self) {
         let mut r = self.strip();
         let shade = self.shade();
-        if self.shape.top {
-            r.bottom += shade;
-        } else {
-            r.top -= shade;
+        match (self.shape.side, self.shape.top) {
+            (false, true) => r.bottom += shade,
+            (false, false) => r.top -= shade,
+            (true, true) => r.right += shade,
+            (true, false) => r.left -= shade,
         }
         let above = self.hwnd;
         if let Some(s) = self.free.stage.as_mut() {
@@ -354,7 +409,9 @@ impl Bar {
     /// Point the pop-up at `p`: over its tile, a little off the bar, on the
     /// screen.
     pub fn aim_pop_free(&mut self, p: Pop) {
-        let (w, h) = items::pop_size(self, p);
+        // (Beside a bar on a side edge: as long as it's tall, and as far out
+        // as it's wide.)
+        let (w, h) = self.turn_pt(items::pop_size(self, p));
         let ax = match p {
             Pop::App(_, x) | Pop::Overflow(_, x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
         };
@@ -414,7 +471,8 @@ impl Bar {
     fn draw_content(&mut self, g: &mut Gfx, t: f64) {
         let mut hits = Vec::new();
         let content = self.content();
-        let mouse = self.mouse;
+        // (Nothing lights up under a section on its way.)
+        let mouse = if self.carried().is_some() { (-1e4, -1e4) } else { self.turn_pt(self.mouse) };
         let plan = self.plan.clone();
         if let Some(p) = &plan {
             let mut ui = Ui { g: &mut *g, hits: &mut hits, module: 0, mouse, t };
@@ -422,23 +480,27 @@ impl Bar {
         }
         // The screen's far corner, as Windows' own has it: the desktop.
         if self.shape.style == Style::Classic && !self.autohide() {
-            let r = Rect::new(self.w - 8.0, 0.0, 8.0, self.h);
+            let r = self.turn(Rect::new(self.w - 8.0, 0.0, 8.0, self.h));
             if r.contains(mouse.0, mouse.1) {
-                g.fill_rr_raw(Rect::new(self.w - 4.0, self.h / 2.0 - 10.0, 2.0, 20.0), 1.0, g.theme.text.with_a(0.7));
+                g.fill_rr_raw(self.turn(Rect::new(self.w - 4.0, self.h / 2.0 - 10.0, 2.0, 20.0)), 1.0, g.theme.text.with_a(0.7));
             }
             hits.push(Hit { rect: r, module: 0, id: items::DESKTOP, tip: "" });
         }
         if let Some(r) = self.corner() {
             let m = self.corner_mark(r);
+            let r = self.turn(r);
             let hot = r.contains(mouse.0, mouse.1);
-            g.fill_rr_raw(Rect::new(m.cx() - 1.0, m.y + 5.0, 2.0, m.h - 10.0), 1.0, g.theme.text.with_a(if hot { 0.95 } else { 0.5 }));
+            g.fill_rr_raw(self.turn(Rect::new(m.cx() - 1.0, m.y + 5.0, 2.0, m.h - 10.0)), 1.0, g.theme.text.with_a(if hot { 0.95 } else { 0.5 }));
             hits.push(Hit { rect: r, module: 0, id: items::DESKTOP, tip: "" });
+        }
+        for h in hits.iter_mut() {
+            h.rect = self.turn(h.rect);
         }
         self.hits = hits;
     }
 
     fn fit_gfx(&mut self) -> Gfx {
-        let (w, h) = (self.mon.right - self.mon.left, self.strip_px());
+        let (w, h) = self.window_px();
         let mut g = self.gfx.take().expect("gfx");
         let _ = g.resize(w, h);
         g
@@ -488,7 +550,7 @@ impl Bar {
                     (false, _) => 0,
                     (true, true) => -1,
                     (true, false) => 1,
-                },
+                } * if self.shape.side { 2 } else { 1 },
                 scale: k,
             };
             // (Classic's sides are off the screen.)
@@ -521,9 +583,13 @@ impl Bar {
                     comp::Goal { key, x: (x * k - gw / 2.0).round(), w: gw, h: gh, base, from: (gw * 0.4, gh), ..Default::default() }
                 }));
             }
+            if self.shape.side {
+                goals = goals.into_iter().map(turn_goal).collect();
+            }
+            let at = self.turn_pt((0.0, top));
             if let Some(s) = self.free.stage.as_mut() {
                 s.settled = turns;
-                s.paint(w, h, &px, (0.0, top))?;
+                s.paint(w, h, &px, at)?;
                 s.go(look, &goals, &BAR_SPRINGS, still)?;
             }
         } else {
@@ -531,18 +597,18 @@ impl Bar {
         }
         let away = (self.strip_px() + shade) as f32 * if self.shape.top { -1.0 } else { 1.0 };
         if let Some(s) = self.free.stage.as_mut() {
-            s.slide(if out { 0.0 } else { away }, SLIDE, still)?;
+            s.slide(if out { 0.0 } else { away }, SLIDE, still, self.shape.side)?;
         }
         // Its own window: the mouse, on the shapes and from there to the edge.
         let strip = self.strip();
-        let h = (strip.bottom - strip.top) as f32;
+        let (long, h) = self.turn_pt(((strip.right - strip.left) as f32, (strip.bottom - strip.top) as f32));
         // (The breaks too, while they're moved.)
         let parts: Vec<(Rect, f32)> = if out && self.free.solid {
-            vec![(Rect::new(0.0, 0.0, (strip.right - strip.left) as f32, h), 0.0)]
+            vec![(Rect::new(0.0, 0.0, long, h), 0.0)]
         } else if out {
             let corner = self.corner().map(|r| {
                 let x = (r.x * k).floor();
-                (Rect::new(x, 0.0, (strip.right - strip.left) as f32 - x, h), 0.0)
+                (Rect::new(x, 0.0, long - x, h), 0.0)
             });
             isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).chain(grips.iter().map(|x| (Rect::new(((x - 8.0) * k).round(), 0.0, (16.0 * k).round(), h), 0.0))).chain(corner).collect()
         } else if self.fullscreen {
@@ -551,6 +617,7 @@ impl Bar {
             let span = isles.iter().fold((f32::MAX, 0.0f32), |s, i| (s.0.min(i.1), s.1.max(i.1 + i.2)));
             vec![(Rect::new(span.0 * k, if self.shape.top { 0.0 } else { h - 2.0 }, (span.1 - span.0).max(0.0) * k, 2.0), 0.0)]
         };
+        let parts = parts.into_iter().map(|p| (self.turn(p.0), p.1)).collect();
         let now = Some((strip, parts));
         if now != self.free.caught {
             crate::dbg_log(&format!("catches {:?} (out {out}, depth {:.1})", now.as_ref().map(|n| n.1.iter().map(|p| (p.0.x, p.0.w)).collect::<Vec<_>>()), self.depth.pos));
@@ -587,12 +654,12 @@ impl Bar {
             self.hits.clear();
             if let (false, Some(a), Some(b)) = (self.fullscreen, shapes.first(), shapes.last()) {
                 let y = if self.shape.top { 0.0 } else { self.h - 2.0 };
-                g.fill_rect(Rect::new(a.x, y, b.r() - a.x, 2.0), hex(0x000000).with_a(0.012));
+                g.fill_rect(self.turn(Rect::new(a.x, y, b.r() - a.x, 2.0)), hex(0x000000).with_a(0.012));
             }
         } else {
             for r in &shapes {
                 // (From the shape to the edge, for the mouse.)
-                g.fill_rect(Rect::new(r.x, 0.0, r.w, self.h), hex(0x000000).with_a(0.012));
+                g.fill_rect(self.turn(Rect::new(r.x, 0.0, r.w, self.h)), hex(0x000000).with_a(0.012));
                 let classic = self.shape.style == Style::Classic;
                 let r = if self.free.solid {
                     // (Its corners off the screen; as far up as the window is.)
@@ -603,19 +670,20 @@ impl Bar {
                 } else {
                     *r
                 };
+                let r = self.turn(r);
                 let rad = self.shape.radius.min(r.h / 2.0).min(r.w / 2.0);
                 let Some(geo) = g.round_geometry(r, rad) else { continue };
                 if self.shape.style == Style::Bare && !self.free.solid {
                     g.fill_geometry(&geo, col::NOTCH.with_a(0.30));
                     continue;
                 }
-                let behind = self.backdrop.clone().filter(|_| theme.glass).map(|b| (b, Rect::new(0.0, 0.0, self.w, self.h)));
+                let behind = self.backdrop.clone().filter(|_| theme.glass).map(|b| (b, self.turn(Rect::new(0.0, 0.0, self.w, self.h))));
                 draw_shape(&mut g, &geo, r, &theme, self.glass_light, self.shape.opacity, behind);
             }
             if let Some(m) = self.corner().filter(|_| !self.free.solid) {
-                g.fill_rect(m, hex(0x000000).with_a(0.012));
+                g.fill_rect(self.turn(m), hex(0x000000).with_a(0.012));
                 let m = self.corner_mark(m);
-                g.fill_rr_raw(Rect::new(m.x, m.y + away, m.w, m.h), 2.5, col::NOTCH.with_a(self.shape.opacity.max(0.5)));
+                g.fill_rr_raw(self.turn(Rect::new(m.x, m.y + away, m.w, m.h)), 2.5, col::NOTCH.with_a(self.shape.opacity.max(0.5)));
             }
             g.push_layer(None, self.shown().powi(2));
             self.draw_content(&mut g, t);
@@ -653,7 +721,8 @@ impl Bar {
         let k = self.scale;
         let g = b.last;
         let up = g.float != Some(false);
-        let r = Rect::new(g.cx - g.w / 2.0, if up { g.base - g.h } else { g.base }, g.w, g.h);
+        let side = self.shape.side;
+        let r = self.turn(Rect::new(g.cx - g.w / 2.0, if up { g.base - g.h } else { g.base }, g.w, g.h));
         let at = self.origin();
         let px = RECT {
             left: at.0 + (r.x * k).round() as i32,
@@ -672,7 +741,8 @@ impl Bar {
             b.gfx.theme = theme;
             b.gfx.begin(k);
             let mut hits = Vec::new();
-            let mouse = (self.mouse.0 - r.x, self.mouse.1 - r.y);
+            let mouse = self.turn_pt(self.mouse);
+            let mouse = (mouse.0 - r.x, mouse.1 - r.y);
             let whole = Rect::new(0.0, 0.0, r.w, r.h);
             {
                 let mut ui = Ui { g: &mut b.gfx, hits: &mut hits, module: 0, mouse, t };
@@ -695,7 +765,7 @@ impl Bar {
                 }
             }
             for mut h in hits {
-                h.rect = Rect::new(h.rect.x + r.x, h.rect.y + r.y, h.rect.w, h.rect.h);
+                h.rect = self.turn(Rect::new(h.rect.x + r.x, h.rect.y + r.y, h.rect.w, h.rect.h));
                 self.hits.push(h);
             }
             if b.caught != Some(px) {
@@ -723,6 +793,12 @@ impl Bar {
             from: ((g.from_w * k).round(), 0.0),
             closing: !open,
             ..Default::default()
+        };
+        // Out of the bar sideways: the side toward it stays put.
+        let goal = if side {
+            comp::Goal { base: sy + goal.h / 2.0, up: 0.5, hold: if up { 1.0 } else { -1.0 }, from: (0.0, goal.from.0), ..goal }
+        } else {
+            goal
         };
         let still = self.reduce_motion();
         let (mon, above) = (self.mon, b.hwnd);
@@ -915,6 +991,7 @@ unsafe extern "system" fn open_one(_: HWND, _: u32, id: usize, _: u32) {
             }
             // As if a window were maximized, and not, in turn.
             "solid" => return b.set_solid(!b.solid()),
+            "breaks" => return b.move_breaks(true),
             "hide" => {
                 b.fullscreen = !b.fullscreen;
                 b.dirty = true;

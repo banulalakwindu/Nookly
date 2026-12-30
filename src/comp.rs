@@ -439,7 +439,7 @@ impl Stage {
         while k < self.blobs.len() {
             // (One that stands another way now is made again.)
             let b = self.blobs[k].goal;
-            if goals.iter().any(|g| g.key == b.key && (g.closing || g.hold == b.hold && g.plain == b.plain)) {
+            if goals.iter().any(|g| g.key == b.key && (g.closing || g.hold == b.hold && g.plain == b.plain && (g.up == 0.5) == (b.up == 0.5))) {
                 k += 1;
             } else {
                 let b = self.blobs.remove(k);
@@ -471,7 +471,7 @@ impl Stage {
             let (w, h) = if g.closing { g.from } else { (g.w, g.h) };
             // (Up and down too, where that's the way the shapes stand.)
             let down = g.up == 0.5;
-            for (name, v, s) in [(h!("x"), held(g), if held_now { HELD } else { springs[0] }), (h!("w"), w, springs[1]), (h!("h"), h, springs[2]), (h!("b"), g.base, springs[0])].into_iter().take(if down { 4 } else { 3 }) {
+            for (name, v, s) in [(h!("x"), held(g), if held_now { HELD } else { springs[0] }), (h!("w"), w, springs[1]), (h!("h"), h, springs[2]), (h!("b"), g.base, if held_now { HELD } else { springs[0] })].into_iter().take(if down { 4 } else { 3 }) {
                 if still {
                     b.props.StopAnimation(name)?;
                     b.props.InsertScalar(name, v)?;
@@ -624,20 +624,22 @@ impl Stage {
     }
 
     /// Move everything this far down (off the screen's edge, or back).
-    pub fn slide(&mut self, y: f32, spring: (f32, f32), still: bool) -> Result<()> {
+    /// (`side`: across instead.)
+    pub fn slide(&mut self, y: f32, spring: (f32, f32), still: bool, side: bool) -> Result<()> {
+        let name = if side { h!("Offset.X") } else { h!("Offset.Y") };
         if y == self.slide {
             return Ok(());
         }
         self.slide = y;
         if still {
-            self.root.StopAnimation(h!("Offset.Y"))?;
-            return self.root.SetOffset(Vector3 { X: 0.0, Y: y, Z: 0.0 });
+            self.root.StopAnimation(name)?;
+            return self.root.SetOffset(if side { Vector3 { X: y, Y: 0.0, Z: 0.0 } } else { Vector3 { X: 0.0, Y: y, Z: 0.0 } });
         }
         let a = self.s.c.CreateSpringScalarAnimation()?;
         a.SetDampingRatio(spring.1)?;
         a.SetPeriod(TimeSpan { Duration: (1e7 / spring.0) as i64 })?;
         a.SetFinalValue(&single(y)?)?;
-        self.root.StartAnimation(h!("Offset.Y"), &a)
+        self.root.StartAnimation(name, &a)
     }
 
     /// Give back what painting holds (what's shown stays with DWM).
@@ -783,9 +785,14 @@ impl Stage {
             let t = k.round().max(1.0);
             let c0 = if l.glass { white(if l.light { 0.55 } else { 0.28 }) } else { white(0.10) };
             v.SetBrush(&c.CreateColorBrushWithColor(ui(c0))?)?;
-            let y = if l.line > 0 { Y.to_string() } else { format!("{Y} + {H} - {t}") };
-            v.StartAnimation(h!("Offset"), &expr(format!("Vector3({X}, {y}, 0)"))?)?;
-            v.StartAnimation(h!("Size"), &expr(format!("Vector2({W}, {t})"))?)?;
+            let (x, y, w, h) = match l.line {
+                2 => (X.to_string(), Y.to_string(), t.to_string(), H.to_string()),
+                -2 => (format!("{X} + {W} - {t}"), Y.to_string(), t.to_string(), H.to_string()),
+                1 => (X.to_string(), Y.to_string(), W.to_string(), t.to_string()),
+                _ => (X.to_string(), format!("{Y} + {H} - {t}"), W.to_string(), t.to_string()),
+            };
+            v.StartAnimation(h!("Offset"), &expr(format!("Vector3({x}, {y}, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &expr(format!("Vector2({w}, {h})"))?)?;
             body.Children()?.InsertAtTop(&v)?;
         } else if !bare {
             // The rim: a line of light along the edge (a faint one when solid,
@@ -823,7 +830,7 @@ fn aim_art(b: &Blob, at: (f32, f32)) -> Result<()> {
         return Ok(());
     }
     let top = (g.base - g.up * g.h).round();
-    b.brush.SetOffset(Vector2 { X: at.0 - g.x + g.shift, Y: at.1 - top })
+    b.brush.SetOffset(if g.up == 0.5 { Vector2 { X: at.0 - g.x, Y: at.1 - top + g.shift } } else { Vector2 { X: at.0 - g.x + g.shift, Y: at.1 - top } })
 }
 
 fn fill(s: &CompositionDrawingSurface, ctx: &ID3D11DeviceContext, w: u32, h: u32, px: &[u8]) -> Result<()> {

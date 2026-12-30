@@ -285,21 +285,32 @@ fn gap_between(a: Item, b: Item) -> f32 {
 
 /// The face a right-end item shows (its language, Wi-Fi / sound /
 /// battery, clock).
-fn sys_face(it: Item) -> Option<&'static str> {
+fn sys_face(it: Item, side: bool) -> Option<&'static str> {
     match it {
         Item::Lang => Some("sys_lang@s"),
-        Item::Quick => Some("sys_quick@s"),
-        Item::Clock => Some("sys_clock@s"),
+        Item::Quick => Some(if side { "sys_quickn@s" } else { "sys_quick@s" }),
+        Item::Clock => Some(if side { "sys_clockn@s" } else { "sys_clock@s" }),
         _ => None,
     }
 }
 
 /// Width of a thing other than the apps (0: nothing to show yet).
 fn item_w(bar: &Bar, _g: &mut Gfx, it: Item) -> f32 {
+    // On a side edge: how tall it is.
+    if bar.shape.side {
+        let there = match it {
+            Item::Lang | Item::Quick | Item::Clock => sys_face(it, true).is_some_and(|f| bar.faces.get(f).is_some()),
+            Item::Widget(pos) => bar.placed.get(pos).is_some_and(|p| !barcfg::narrow(&p.id) || bar.faces.get(&p.face()).is_some()),
+            _ => false,
+        };
+        if matches!(it, Item::Lang | Item::Quick | Item::Clock | Item::Widget(_)) {
+            return if there { nookly_core::surfaces::FACE_H } else { 0.0 };
+        }
+    }
     match it {
         Item::Start | Item::Search | Item::Notifs => BTN,
         Item::Tray => 28.0,
-        Item::Lang | Item::Quick | Item::Clock => sys_face(it).and_then(|f| bar.faces.get(f)).map_or(0.0, |f| f.dip_w),
+        Item::Lang | Item::Quick | Item::Clock => sys_face(it, false).and_then(|f| bar.faces.get(f)).map_or(0.0, |f| f.dip_w),
         Item::Widget(pos) => bar.placed.get(pos).and_then(|p| bar.faces.get(&p.face())).map_or(0.0, |f| f.dip_w),
         Item::Apps | Item::App(_) | Item::Run(_) => 0.0,
     }
@@ -435,7 +446,7 @@ pub fn plan(bar: &mut Bar, g: &mut Gfx, max_w: f32) -> Plan {
         let shrinks = s.1 == barcfg::Fit::Shrink;
         let here = in_part(v);
         let groups = if has_apps(v) { gw } else { 0.0 };
-        if shrinks {
+        if shrinks && !bar.shape.side {
             let keep = if here.is_empty() { 0.0 } else { groups + all(v).min(4.0 * (TILE + TILE_GAP)) };
             let to = got[i] - gaps(v) - keep;
             shrink(bar, v, to, &mut small);
@@ -526,6 +537,13 @@ fn draw_face(bar: &mut Bar, ui: &mut Ui, id: &str, x: f32, cy: f32, w: f32) {
     }
 }
 
+/// The same in the middle of its place (as wide as that, or as it is where
+/// the bar runs down a side).
+fn put_face(bar: &mut Bar, ui: &mut Ui, id: &str, r: Rect) {
+    let w = if bar.shape.side { bar.faces.get(id).map_or(r.w, |f| f.dip_w) } else { r.w };
+    draw_face(bar, ui, id, r.cx() - w / 2.0, r.cy(), w);
+}
+
 /// A hover/press highlight behind a button.
 fn highlight(ui: &mut Ui, r: Rect, id: u32, down: Option<u32>) {
     if down == Some(id) && ui.hovered(r) {
@@ -564,7 +582,7 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
     // A section scrolls inside its window when it doesn't fit: drawn moved
     // by the scroll, clipped, and only what shows can be hovered or clicked.
     for x in &plan.lines {
-        ui.fill_rr(Rect::new(body.x + x - 0.5, cy - 10.0, 1.0, 20.0), 0.5, col::TEXT.with_a(0.22));
+        ui.fill_rr(bar.turn(Rect::new(body.x + x - 0.5, cy - 10.0, 1.0, 20.0)), 0.5, col::TEXT.with_a(0.22));
     }
     // (What's carried last, over the others.)
     let held = bar.carried();
@@ -576,20 +594,23 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
         if Some(sec.id) == held {
             let pad = if bar.shape.split() { bar.shape.pad(PAD) } else { 8.0 };
             let r = Rect::new(body.x + sec.x - pad, body.y, sec.view + 2.0 * pad, body.h).inset_xy(0.0, if bar.shape.split() { 0.0 } else { 5.0 });
+            let r = bar.turn(r);
             if !lifted {
-                ui.fill_rr(r, 14.0, col::NOTCH.with_a(0.92));
+                // (Solid on glass too: what it's over would show through.)
+                let solid = ui.g.theme.bg.with_a(0.96);
+                ui.g.fill_rr_raw(r, 14.0, solid);
             }
-            ui.fill_rr(r, if bar.shape.split() { bar.shape.radius.min(r.h / 2.0) } else { 14.0 }, col::TEXT.with_a(0.12));
+            ui.fill_rr(r, if bar.shape.split() { bar.shape.radius.min(r.h.min(r.w) / 2.0) } else { 14.0 }, col::TEXT.with_a(0.12));
         }
         let room = sec.room();
         let at = if room > 0.0 { bar.scroll[sec.id] } else { 0.0 } - off;
         let turned = at + off;
-        let clip = (room > 0.0).then(|| Rect::new(body.x + sec.x - 1.0, body.y, sec.view + 2.0, body.h));
+        let clip = (room > 0.0).then(|| bar.turn(Rect::new(body.x + sec.x - 1.0, body.y, sec.view + 2.0, body.h)));
         let from = ui.hits.len();
         if let Some(c) = clip {
             // Fade out at an edge only where more is hidden past it.
             let hint = 26.0f32.min(sec.view / 3.0);
-            ui.push_fade(c, if turned > 0.5 { hint } else { 0.0 }, if turned < room - 0.5 { hint } else { 0.0 });
+            ui.push_fade_along(c, if turned > 0.5 { hint } else { 0.0 }, if turned < room - 0.5 { hint } else { 0.0 }, bar.shape.side);
         }
         for (_, &(it, x, w)) in plan.of.iter().zip(&plan.slots).filter(|(of, _)| **of == i) {
             draw_item(bar, ui, body, plan, it, x - at, w, down);
@@ -599,23 +620,23 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
         }
         end_strip(ui, clip, from);
         // More that way: a small arrow on the faded end.
-        for (more, x, icon) in [(turned > 0.5, sec.x, "\u{E76B}"), (turned < room - 0.5, sec.x + sec.view - 8.0, "\u{E76C}")] {
+        for (more, x, icon) in [(turned > 0.5, sec.x, if bar.shape.side { "\u{E70E}" } else { "\u{E76B}" }), (turned < room - 0.5, sec.x + sec.view - 8.0, if bar.shape.side { "\u{E70D}" } else { "\u{E76C}" })] {
             if more {
-                ui.icon(icon, Rect::new(body.x + x, cy - 8.0, 8.0, 16.0), 8.0, col::TEXT.with_a(0.7));
+                ui.icon(icon, bar.turn(Rect::new(body.x + x, cy - 8.0, 8.0, 16.0)), 8.0, col::TEXT.with_a(0.7));
             }
         }
         // Where it's scrolled to: a thin line under it, only while the mouse
         // is on it (or it's still gliding).
-        if ui.hovered(Rect::new(body.x + sec.x, body.y, sec.view, body.h)) || (turned - bar.scroll_to[sec.id]).abs() > 0.3 {
+        if ui.hovered(bar.turn(Rect::new(body.x + sec.x, body.y, sec.view, body.h))) || (turned - bar.scroll_to[sec.id]).abs() > 0.3 {
             let thumb = (sec.view * sec.view / sec.content).max(24.0f32.min(sec.view));
             let tx = body.x + sec.x + (turned / room).clamp(0.0, 1.0) * (sec.view - thumb);
-            ui.fill_rr(Rect::new(body.x + sec.x, body.b() - 3.5, sec.view, 2.0), 1.0, col::TEXT.with_a(0.08));
-            ui.fill_rr(Rect::new(tx, body.b() - 3.5, thumb, 2.0), 1.0, col::TEXT.with_a(0.35));
+            ui.fill_rr(bar.turn(Rect::new(body.x + sec.x, body.b() - 3.5, sec.view, 2.0)), 1.0, col::TEXT.with_a(0.08));
+            ui.fill_rr(bar.turn(Rect::new(tx, body.b() - 3.5, thumb, 2.0)), 1.0, col::TEXT.with_a(0.35));
         }
     }
     // Where a dragged app would go in a section without apps beside it.
     if let Some(crate::Drop::Spot { x, .. }) = bar.drop_at() {
-        drop_line(ui, x, cy - TILE / 2.0);
+        drop_line(ui, bar.turn(Rect::new(x, cy - TILE / 2.0, 0.0, TILE)));
     }
     draw_breaks(bar, ui, cy);
     draw_dragged(bar, ui);
@@ -626,29 +647,34 @@ pub fn draw(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan) {
 /// dragged would go.
 fn draw_breaks(bar: &mut Bar, ui: &mut Ui, cy: f32) {
     let Some(drag) = bar.breaks else { return };
+    let side = bar.shape.side;
+    let turn = |r: Rect| crate::bubble::turned(side, r);
     let pill = |ui: &mut Ui, r: Rect, on: bool| {
-        ui.fill_rr(r.inset(-1.5), r.w / 2.0 + 1.5, hex(0x000000).with_a(0.45));
-        ui.fill_rr(r, r.w / 2.0, col::ACCENT.with_a(if on { 1.0 } else { 0.85 }));
+        let r = turn(r);
+        let half = r.w.min(r.h) / 2.0;
+        ui.fill_rr(r.inset(-1.5), half + 1.5, hex(0x000000).with_a(0.45));
+        ui.fill_rr(r, half, col::ACCENT.with_a(if on { 1.0 } else { 0.85 }));
         for k in -1..=1 {
-            ui.circle(r.cx(), cy + k as f32 * 5.0, 1.2, hex(0x000000).with_a(0.75));
+            let off = k as f32 * 5.0;
+            ui.circle(r.cx() + if side { off } else { 0.0 }, r.cy() + if side { 0.0 } else { off }, 1.2, hex(0x000000).with_a(0.75));
         }
     };
     for (k, (left, right, x)) in bar.break_grips().into_iter().enumerate() {
         let r = Rect::new(x - 5.0, cy - 14.0, 10.0, 28.0);
         if drag == Some((left, right)) {
-            ui.fill_rr(Rect::new(x - 1.0, cy - 14.0, 2.0, 28.0), 1.0, col::ACCENT.with_a(0.35));
+            ui.fill_rr(turn(Rect::new(x - 1.0, cy - 14.0, 2.0, 28.0)), 1.0, col::ACCENT.with_a(0.35));
             continue;
         }
-        let hit = r.inset(-3.0);
+        let hit = turn(r.inset(-3.0));
         pill(ui, r, ui.hovered(hit));
         ui.hit(hit, BREAK_AT + k as u32);
     }
     if drag.is_some() {
         if let Some((_, x)) = bar.break_target() {
-            ui.fill_rr(Rect::new(x - 2.5, cy - 20.0, 5.0, 40.0), 2.5, hex(0x000000).with_a(0.45));
-            ui.fill_rr(Rect::new(x - 1.5, cy - 19.0, 3.0, 38.0), 1.5, col::ACCENT);
+            ui.fill_rr(turn(Rect::new(x - 2.5, cy - 20.0, 5.0, 40.0)), 2.5, hex(0x000000).with_a(0.45));
+            ui.fill_rr(turn(Rect::new(x - 1.5, cy - 19.0, 3.0, 38.0)), 1.5, col::ACCENT);
         }
-        let mx = ui.mouse.0;
+        let mx = if side { ui.mouse.1 } else { ui.mouse.0 };
         pill(ui, Rect::new(mx - 5.0, cy - 14.0, 10.0, 28.0), true);
     }
 }
@@ -656,7 +682,7 @@ fn draw_breaks(bar: &mut Bar, ui: &mut Ui, cy: f32) {
 /// One thing on the bar, its left at `x`.
 fn draw_item(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan, it: Item, x: f32, w: f32, down: Option<u32>) {
     let cy = body.y + body.h / 2.0;
-    let r = Rect::new(body.x + x, cy - BTN / 2.0, w, BTN);
+    let r = bar.turn(Rect::new(body.x + x, cy - BTN / 2.0, w, BTN));
     match it {
         Item::Start => {
             highlight(ui, r, START, down);
@@ -670,7 +696,13 @@ fn draw_item(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan, it: Item, x: f
         }
         Item::Tray => {
             highlight(ui, r, TRAY, down);
-            ui.icon("\u{E70E}", r, 12.0, col::DIM);
+            // (Toward where they open.)
+            let icon = match (bar.shape.side, bar.shape.top) {
+                (false, _) => "\u{E70E}",
+                (true, true) => "\u{E76C}",
+                (true, false) => "\u{E76B}",
+            };
+            ui.icon(icon, r, 12.0, col::DIM);
             ui.hit(r, TRAY);
         }
         Item::Notifs => {
@@ -686,8 +718,8 @@ fn draw_item(bar: &mut Bar, ui: &mut Ui, body: Rect, plan: &Plan, it: Item, x: f
                 _ => CLOCK,
             };
             highlight(ui, r, id, down);
-            if let Some(f) = sys_face(it) {
-                draw_face(bar, ui, f, r.x, cy, w);
+            if let Some(f) = sys_face(it, bar.shape.side) {
+                put_face(bar, ui, f, r);
             }
             ui.hit(r, id);
         }
@@ -779,8 +811,9 @@ fn draw_dragged(bar: &mut Bar, ui: &mut Ui) {
 }
 
 /// A line where a dragged app would go (centre x, the tiles' row).
-fn drop_line(ui: &mut Ui, x: f32, y: f32) {
-    ui.fill_rr(Rect::new(x - 1.5, y + 5.0, 3.0, TILE - 10.0), 1.5, col::ACCENT);
+fn drop_line(ui: &mut Ui, at: Rect) {
+    let r = if at.w > at.h { Rect::new(at.x + 5.0, at.y - 1.5, at.w - 10.0, 3.0) } else { Rect::new(at.x - 1.5, at.y + 5.0, 3.0, at.h - 10.0) };
+    ui.fill_rr(r, 1.5, col::ACCENT);
 }
 
 /// The strip's end: stop clipping, and keep only the parts of its hits
@@ -792,10 +825,11 @@ fn end_strip(ui: &mut Ui, clip: Option<Rect>, from: usize) {
     while k < ui.hits.len() {
         let r = ui.hits[k].rect;
         let (x0, x1) = (r.x.max(c.x), r.r().min(c.r()));
-        if x1 - x0 < 1.0 {
+        let (y0, y1) = if c.h > c.w { (r.y.max(c.y), r.b().min(c.b())) } else { (r.y, r.b()) };
+        if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
             ui.hits.remove(k);
         } else {
-            ui.hits[k].rect = Rect::new(x0, r.y, x1 - x0, r.h);
+            ui.hits[k].rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
             k += 1;
         }
     }
@@ -805,13 +839,20 @@ fn end_strip(ui: &mut Ui, clip: Option<Rect>, from: usize) {
 fn draw_widget(bar: &mut Bar, ui: &mut Ui, pos: usize, small: Option<Size>, x: f32, cy: f32, w: f32) {
     let Some(mut p) = bar.placed.get(pos).cloned() else { return };
     p.size = small.unwrap_or(p.size);
-    let r = Rect::new(x, cy - nookly_core::surfaces::FACE_H / 2.0, w, nookly_core::surfaces::FACE_H);
+    let r = bar.turn(Rect::new(x, cy - nookly_core::surfaces::FACE_H / 2.0, w, nookly_core::surfaces::FACE_H));
     let id = WIDGET + pos as u32;
     // The card is in the picture: the hover only lifts it a little.
     if ui.hovered(r) {
         ui.fill_rr(Rect::new(r.x + 1.0, r.y + 3.0, r.w - 2.0, r.h - 6.0), 11.0, col::TEXT.with_a(if bar.down == Some(id) { 0.03 } else { 0.07 }));
     }
-    draw_face(bar, ui, &p.face(), r.x, cy, w);
+    if bar.shape.side && !barcfg::narrow(&p.id) {
+        // (None so small: its icon. Its full view has the rest.)
+        if let Some(d) = barcfg::def(&p.id) {
+            ui.icon(d.icon, r, 16.0, col::TEXT);
+        }
+    } else {
+        put_face(bar, ui, &p.face(), r);
+    }
     ui.hit(r, id);
 }
 
@@ -915,7 +956,7 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, block: usize, b: &Block) {
     let menu_key = bar.menu_app();
     for (k, (i, app)) in list.iter().take(fit.shown).enumerate() {
         let i = *i;
-        let t = Rect::new(r.x + k as f32 * (TILE + TILE_GAP), r.y, TILE, TILE);
+        let t = bar.turn(Rect::new(r.x + k as f32 * (TILE + TILE_GAP), r.y, TILE, TILE));
         let id = APP + i as u32;
         let open = matches!(bar.popup, Some(Pop::App(k, _)) if k == i) || menu_key.as_deref() == Some(app.key.as_str());
         if bar.apps.wants(app) {
@@ -936,11 +977,11 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, block: usize, b: &Block) {
     }
     // Where a dragged app would go: a line between the tiles.
     if let Some(crate::Drop::Between(k, true)) = bar.drop_at().filter(|_| bar.drop_block() == Some(block)) {
-        drop_line(ui, r.x + k as f32 * (TILE + TILE_GAP) - TILE_GAP / 2.0, r.y);
+        drop_line(ui, bar.turn(Rect::new(r.x + k as f32 * (TILE + TILE_GAP) - TILE_GAP / 2.0, r.y, 0.0, TILE)));
     }
     let mut x = r.x + fit.shown as f32 * (TILE + TILE_GAP);
     if fit.overflow {
-        let t = Rect::new(x, r.y, TILE, TILE);
+        let t = bar.turn(Rect::new(x, r.y, TILE, TILE));
         x += TILE + TILE_GAP;
         let id = more_id(block);
         let open = matches!(bar.popup, Some(Pop::Overflow(k, _)) if k == block);
@@ -980,7 +1021,7 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, block: usize, b: &Block) {
         x += SPACE - TILE_GAP;
     }
     for (g, grp) in groups.iter().enumerate() {
-        let t = Rect::new(x + g as f32 * (TILE + TILE_GAP), r.y, TILE, TILE);
+        let t = bar.turn(Rect::new(x + g as f32 * (TILE + TILE_GAP), r.y, TILE, TILE));
         let id = GROUP + g as u32;
         let open = matches!(bar.popup, Some(Pop::Group(k, _)) if k == g);
         // (Its open apps also have tiles of their own: they do the asking.)
@@ -1186,7 +1227,7 @@ fn draw_grid(bar: &mut Bar, ui: &mut Ui, list: &[(u32, apps::App)], c: Rect) {
             let after = me.wrapping_add(1) == n && k + 1 == list.len();
             if here || after {
                 let side = (CELL_W - TILE) / 2.0;
-                drop_line(ui, if here { t.x - side } else { t.r() + side }, t.y);
+                drop_line(ui, Rect::new(if here { t.x - side } else { t.r() + side }, t.y, 0.0, TILE));
             }
         }
         app_mark(bar, ui, t, app);
@@ -1434,7 +1475,7 @@ const FULL_PAD: f32 = 12.0;
 /// Where the open full view is (bar coordinates), once the notch drew it.
 pub fn full_rect(bar: &Bar) -> Option<Rect> {
     let f = bar.faces.get(&full_face(bar)?)?;
-    let c = bar.pop_content()?;
+    let c = bar.turn(bar.pop_content()?);
     let h = f.h as f32 * f.dip_w / f.w.max(1) as f32;
     Some(Rect::new(c.cx() - f.dip_w / 2.0, c.cy() - h / 2.0, f.dip_w, h))
 }

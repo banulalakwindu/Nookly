@@ -456,7 +456,7 @@ fn meter_face(ui: &mut Ui, c: Rect, w: &Widget, size: Size, tint: Color) {
 
 /// Widgets that belong to no feature: drawn here (and the right end's
 /// items, sys_*).
-pub const BUILT_IN: [&str; 16] = ["clock", "date", "datetime", "dayprog", "yearprog", "lang", "recycle", "mode", "worldclock", "sun", "moon", "quote", "currency", "sys_lang", "sys_quick", "sys_clock"];
+pub const BUILT_IN: [&str; 18] = ["clock", "date", "datetime", "dayprog", "yearprog", "lang", "recycle", "mode", "worldclock", "sun", "moon", "quote", "currency", "sys_lang", "sys_quick", "sys_clock", "sys_quickn", "sys_clockn"];
 
 /// What a built-in widget needs that takes a moment to read (refreshed
 /// every few seconds, not every frame).
@@ -617,13 +617,13 @@ pub fn key(id: &str, size: Size, info: &Info) -> String {
         "lang" | "sys_lang" => format!("{:?}", info.lang),
         "recycle" => format!("{:?}", info.recycle),
         "mode" => format!("{}", info.dark),
-        "sys_clock" => format!("{date} {}:{} {}", n.hour, n.min, crate::time::h12()),
+        "sys_clock" | "sys_clockn" => format!("{date} {}:{} {}", n.hour, n.min, crate::time::h12()),
         "worldclock" => format!("{:?} {}:{}", info.cities, n.hour, n.min),
         "sun" => format!("{date} {}:{} {:?}", n.hour, n.min, info.place.map(|p| ((p.0 * 100.0) as i32, (p.1 * 100.0) as i32))),
         "moon" => format!("{date} {}", n.hour),
         "quote" => format!("{date} {}", info.quote),
         "currency" => format!("{:?} {:?}", info.fx, crate::modules::tools::rates_for_widget().map(|r| (r.0, r.1.map(|x| (x * 1e4) as i64)))),
-        "sys_quick" => info.quick.iter().map(|w| format!("{}{}{:?}", w.icon, w.value, w.ring.map(|f| (f * 20.0) as u32))).collect(),
+        "sys_quick" | "sys_quickn" => info.quick.iter().map(|w| format!("{}{}{:?}", w.icon, w.value, w.ring.map(|f| (f * 20.0) as u32))).collect(),
         _ => String::new(),
     }
 }
@@ -677,6 +677,8 @@ pub fn draw(ui: &mut Ui, r: Rect, id: &str, size: Size, info: &Info) {
     match id {
         "sys_lang" => return sys_lang(ui, r, info),
         "sys_quick" => return sys_quick(ui, r, info),
+        "sys_quickn" => return sys_quick_narrow(ui, r, info),
+        "sys_clockn" => return sys_clock_narrow(ui, r, &n),
         "sys_clock" => return sys_clock(ui, r, &n),
         _ => {}
     }
@@ -1481,6 +1483,42 @@ fn sys_clock(ui: &mut Ui, r: Rect, n: &Now) {
     ui.text(&time, Rect::new(r.x, r.cy() - 14.0, r.w, 15.0), 11.5, col::TEXT, Weight::Semi, Align::Center);
     let date = format!("{}/{}/{}", n.day, n.month, n.year);
     ui.text(&date, Rect::new(r.x, r.cy() + 1.0, r.w, 13.0), 10.0, col::TEXT.with_a(0.82), Weight::Regular, Align::Center);
+}
+
+/// The same as small as an app (a taskbar on a side edge): two in a row.
+fn sys_quick_narrow(ui: &mut Ui, r: Rect, info: &Info) {
+    let list = &info.quick;
+    let rows: Vec<_> = list.chunks(2).collect();
+    if rows.is_empty() {
+        return sys_quick(ui, r, info);
+    }
+    let h = 17.0;
+    let mut y = r.cy() - h * rows.len() as f32 / 2.0;
+    for row in rows {
+        let w = 19.0;
+        let mut x = r.cx() - w * row.len() as f32 / 2.0;
+        for item in row {
+            let cell = Rect::new(x, y, w, h);
+            if item.id == "battery" {
+                let tint = if item.color == col::DIM { col::TEXT } else { item.color };
+                battery_shape(ui, Rect::new(cell.cx() - 9.0, cell.cy() - 4.5, 18.0, 9.0), item.ring.unwrap_or(0.0), tint, item.label == "Charging");
+            } else {
+                ui.icon(&item.icon, cell, 12.5, if item.quiet { col::DIM } else { col::TEXT });
+            }
+            x += w;
+        }
+        y += h;
+    }
+}
+
+/// The time over the day, as small as an app.
+fn sys_clock_narrow(ui: &mut Ui, r: Rect, n: &Now) {
+    let time = crate::time::clock_full(n.hour as u32, n.min as u32);
+    let (time, half) = time.split_once(' ').map_or((time.as_str(), ""), |t| t);
+    ui.text(time, Rect::new(r.x, r.cy() - 15.0, r.w, 16.0), 12.5, col::TEXT, Weight::Semi, Align::Center);
+    let day = format!("{}/{}", n.day, n.month);
+    let under = if half.is_empty() { day } else { format!("{half} {day}") };
+    ui.text(&under, Rect::new(r.x - 2.0, r.cy() + 1.0, r.w + 4.0, 13.0), 9.0, col::TEXT.with_a(0.82), Weight::Regular, Align::Center);
 }
 
 pub fn size_text(b: u64) -> String {

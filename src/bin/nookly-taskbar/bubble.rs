@@ -49,6 +49,11 @@ pub struct Goal {
     pub float: Option<bool>,
 }
 
+/// On a side edge the bar's coordinates run along it: x is down, y across.
+pub fn turned(side: bool, r: Rect) -> Rect {
+    if side { Rect::new(r.y, r.x, r.h, r.w) } else { r }
+}
+
 pub struct Bubble {
     pub hwnd: HWND,
     pub gfx: Gfx,
@@ -73,6 +78,8 @@ pub struct Bubble {
     pub stage: Option<crate::comp::Stage>,
     pub caught: Option<RECT>,
     pub slots: Vec<(HWND, Rect)>,
+    /// The bar is on a side edge (its coordinates are turned; `origin` isn't).
+    pub side: bool,
 }
 
 impl Bubble {
@@ -113,6 +120,7 @@ impl Bubble {
                 stage: None,
                 caught: None,
                 slots: Vec::new(),
+                side: false,
             })
         }
     }
@@ -254,8 +262,10 @@ impl Bubble {
         // crisp line: no soft gap, no overlap).
         let maxh = (maxh * scale).round() / scale;
         let origin = (self.cx.pos - maxw / 2.0, if g.float == Some(false) { g.base } else { g.base - maxh });
-        let pw = (maxw * scale).ceil() as i32;
-        let ph = ((maxh + SINK + 1.0) * scale).ceil() as i32;
+        let at = turned(self.side, Rect::new(origin.0, origin.1, maxw, maxh + SINK + 1.0));
+        let origin = (at.x, at.y);
+        let pw = (at.w * scale).ceil() as i32;
+        let ph = (at.h * scale).ceil() as i32;
         // Only grow, or shrink by a lot: resizing every frame is wasted work.
         if pw > self.gfx.pw || ph > self.gfx.ph || pw < self.gfx.pw - 40 || ph < self.gfx.ph - 40 {
             let _ = self.gfx.resize(pw, ph);
@@ -274,6 +284,7 @@ impl Bubble {
 
     /// The shape in this window's own coordinates.
     pub fn local(&self, r: Rect) -> Rect {
+        let r = turned(self.side, r);
         Rect::new(r.x - self.origin.0, r.y - self.origin.1, r.w, r.h)
     }
 
