@@ -187,6 +187,11 @@ fn make_shared() -> Result<Shared> {
 
 /// Is what's behind a window to be had live? (Documented for Windows 11.)
 pub fn live_glass() -> bool {
+    build() >= 22000
+}
+
+/// Windows' build number (0: not known).
+pub fn build() -> u32 {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
         use windows::Win32::System::Registry::*;
@@ -196,7 +201,7 @@ pub fn live_glass() -> bool {
             let _ = RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), w!("CurrentBuildNumber"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
         }
         String::from_utf16_lossy(&b).trim_end_matches('\0').parse().unwrap_or(0)
-    }) >= 22000
+    })
 }
 
 /// How the shapes look.

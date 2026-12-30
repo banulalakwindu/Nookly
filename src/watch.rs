@@ -1,13 +1,21 @@
 //! Waiting for Windows to say that something changed, instead of looking
 //! again and again: a folder, a process that ends, any other signal. All of
 //! it sleeps inside Windows, so it costs nothing until it happens.
+//!
+//! A folder tells at once about files that come, go or get another name. It
+//! is NOT told of writing to a file that stays open: only once that's
+//! flushed, minutes later or never. Such a file has to be looked at (`Notes`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
 
 /// Wakes a thread that sleeps in `wait`.
 pub struct Bell(isize);
@@ -37,11 +45,11 @@ impl Drop for Bell {
     }
 }
 
-/// A folder whose files come, go or are written to.
-pub struct Folder(isize);
+/// A folder whose files come and go.
+struct Folder(isize);
 
 impl Folder {
-    pub fn new(dir: &Path) -> Option<Folder> {
+    fn new(dir: &Path) -> Option<Folder> {
         let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(dir), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE) }.ok()?;
         Some(Folder(h.0 as isize))
     }
@@ -67,24 +75,132 @@ pub enum Woke {
     Time,
 }
 
-/// Sleep until the bell rings, the folder changes or the time is up.
-pub fn wait(bell: &Bell, folder: Option<&Folder>, ms: u32) -> Woke {
-    let mut hs = vec![HANDLE(bell.0 as *mut _)];
-    hs.extend(folder.map(|f| HANDLE(f.0 as *mut _)));
-    match unsafe { WaitForMultipleObjects(&hs, false, ms) }.0 {
-        0 => Woke::Rung,
-        1 => {
-            if let Some(f) = folder {
-                f.again();
-            }
-            Woke::Changed
-        }
+/// Sleep until the bell rings or the time is up.
+pub fn wait(bell: &Bell, ms: u32) -> Woke {
+    match unsafe { WaitForSingleObject(HANDLE(bell.0 as *mut _), ms) } {
+        WAIT_OBJECT_0 => Woke::Rung,
         other => {
-            if other != WAIT_TIMEOUT.0 {
+            if other != WAIT_TIMEOUT {
                 // (Never spin.)
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
             Woke::Time
+        }
+    }
+}
+
+/// Nobody can see the screen: it's off, or locked.
+static AWAY: AtomicU8 = AtomicU8::new(0);
+pub const SCREEN_OFF: u8 = 1;
+pub const LOCKED: u8 = 2;
+
+/// Remember that the screen went off (or was locked), or is back.
+pub fn set_away(what: u8, on: bool) {
+    if on { AWAY.fetch_or(what, Ordering::Relaxed) } else { AWAY.fetch_and(!what, Ordering::Relaxed) };
+}
+
+/// Hear (WM_WTSSESSION_CHANGE, for `session`) when the PC is locked.
+pub fn hear_lock(hwnd: HWND) {
+    unsafe {
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    }
+}
+
+/// WM_WTSSESSION_CHANGE. True: it was locked or unlocked.
+pub fn session(what: usize) -> bool {
+    let (lock, unlock) = (WTS_SESSION_LOCK as usize, WTS_SESSION_UNLOCK as usize);
+    if what == lock || what == unlock {
+        set_away(LOCKED, what == lock);
+    }
+    what == lock || what == unlock
+}
+
+/// How long until the next look at the files.
+fn every(away: u8, ms: u32) -> u32 {
+    if away == 0 { ms } else { ms.max(60_000) }
+}
+
+/// Windows' own notification files, which it keeps open: they show that a
+/// notification came within a few milliseconds, but nothing tells an ordinary
+/// app so (the listener's event is only for apps from the Store).
+pub struct Notes {
+    log: HSTRING,
+    main: HSTRING,
+    open: Option<File>,
+    last: Option<[u32; 6]>,
+    read_at: Instant,
+}
+
+/// A file that's only asked when it was written to. Kept open for a minute:
+/// opening it is forty times the work of asking. It's in nobody's way: others
+/// can write to it, rename and delete it all the same.
+struct File {
+    h: HANDLE,
+    at: Instant,
+}
+
+impl File {
+    fn open(path: &HSTRING) -> Option<File> {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let h = unsafe { CreateFileW(path, FILE_READ_ATTRIBUTES.0, share, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok()?;
+        Some(File { h, at: Instant::now() })
+    }
+    /// When it was last written to, its size, and which file it is. None:
+    /// it was deleted.
+    fn written(&self) -> Option<[u32; 6]> {
+        let mut d = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(self.h, &mut d) }.ok()?;
+        let t = d.ftLastWriteTime;
+        (d.nNumberOfLinks > 0).then_some([t.dwLowDateTime, t.dwHighDateTime, d.nFileSizeLow, d.nFileSizeHigh, d.nFileIndexLow, d.nFileIndexHigh])
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.h);
+        }
+    }
+}
+
+impl Default for Notes {
+    fn default() -> Notes {
+        Notes::new(PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Notifications"))
+    }
+}
+
+impl Notes {
+    fn new(dir: PathBuf) -> Notes {
+        let at = |f: &str| HSTRING::from(dir.join(f).as_path());
+        Notes { log: at("wpndatabase.db-wal"), main: at("wpndatabase.db"), open: None, last: None, read_at: Instant::now() }
+    }
+
+    /// Written to since the last time it was asked?
+    pub fn changed(&mut self) -> bool {
+        let mut now = self.open.as_ref().filter(|f| f.at.elapsed().as_secs() < 60).and_then(File::written);
+        if now.is_none() {
+            // (Everything new goes to the log first.)
+            self.open = File::open(&self.log).or_else(|| File::open(&self.main));
+            now = self.open.as_ref().and_then(File::written);
+        }
+        let news = now != self.last;
+        self.last = now;
+        news
+    }
+
+    /// Sleep until there may be a new one, looking every `ms` (each minute
+    /// with the screen off or locked), or until the bell rings. The list is
+    /// worth reading every ten minutes in any case.
+    pub fn wait(&mut self, bell: &Bell, ms: u32) -> Woke {
+        loop {
+            let woke = wait(bell, every(AWAY.load(Ordering::Relaxed), ms));
+            let news = self.changed();
+            // (Without the files there's only the list itself.)
+            let most = if self.last.is_some() { 600 } else { 3 };
+            if woke == Woke::Rung || news || self.read_at.elapsed().as_secs() >= most {
+                self.read_at = Instant::now();
+                return if news { Woke::Changed } else { woke };
+            }
         }
     }
 }
@@ -204,14 +320,38 @@ mod tests {
     }
 
     #[test]
-    fn bell_folder_and_time() {
-        let d = temp("wait");
-        let (b, f) = (Bell::new(), Folder::new(&d).unwrap());
-        assert_eq!(wait(&b, Some(&f), 20), Woke::Time);
+    fn bell_and_time() {
+        let b = Bell::new();
+        assert_eq!(wait(&b, 20), Woke::Time);
         b.ring();
-        assert_eq!(wait(&b, Some(&f), 1000), Woke::Rung);
-        std::fs::write(d.join("a"), "x").unwrap();
-        assert_eq!(wait(&b, Some(&f), 5000), Woke::Changed);
+        assert_eq!(wait(&b, 1000), Woke::Rung);
+        // Once a second for somebody who's there, else each minute.
+        assert_eq!([every(0, 1000), every(SCREEN_OFF, 1000), every(LOCKED, 1000)], [1000, 60_000, 60_000]);
+    }
+
+    #[test]
+    fn a_file_kept_open_is_noticed_each_time() {
+        use std::io::Write;
+        let d = temp("notes");
+        // (Never closed or flushed, as Windows keeps its own.)
+        let mut f = std::fs::File::create(d.join("wpndatabase.db-wal")).unwrap();
+        let (b, mut n) = (Bell::new(), Notes::new(d.clone()));
+        assert!(n.changed() && !n.changed());
+        for _ in 0..10 {
+            f.write_all(b"x").unwrap();
+            let t = Instant::now();
+            assert_eq!(n.wait(&b, 20), Woke::Changed);
+            assert!(t.elapsed().as_millis() < 1000);
+        }
+        b.ring();
+        assert_eq!(n.wait(&b, 5000), Woke::Rung);
+        // Deleted and made again while it's being watched: no trouble.
+        drop(f);
+        std::fs::remove_file(d.join("wpndatabase.db-wal")).unwrap();
+        assert!(n.changed() && n.last.is_none());
+        std::fs::write(d.join("wpndatabase.db-wal"), "x").unwrap();
+        assert!(n.changed() && !n.changed());
+        std::fs::rename(d.join("wpndatabase.db-wal"), d.join("old")).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 }

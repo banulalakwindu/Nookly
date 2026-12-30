@@ -601,6 +601,7 @@ pub fn command(st: &mut Settings, what: usize, at: usize, pins: &[Pin]) -> bool 
             add_break(st, at);
         }
         COMMAND_JOIN => join_section(st, at),
+        COMMAND_AUTOHIDE => toggle_autohide(st, at),
         COMMAND_MOVE_BREAK => {
             move_break(st, at >> 4 & 15, at & 15, at >> 8);
         }
@@ -932,6 +933,45 @@ pub fn set_shown(st: &mut Settings, key: &str, shown: bool) {
 
 pub fn flag(st: &Settings, key: &str, default: bool) -> bool {
     st.extra.get(key).map_or(default, |v| v == "1")
+}
+
+/// Does the bar on this screen auto-hide? (0: the main one; else the number
+/// in Windows' name for the screen, `screen_no`.) The same on all of them,
+/// unless they're set one by one ("bar_autohide_each"): then a screen that
+/// wasn't set stays as they all were.
+pub fn autohide(st: &Settings, screen: usize) -> bool {
+    let all = flag(st, "bar_autohide", false);
+    if !flag(st, "bar_autohide_each", false) {
+        return all;
+    }
+    hides(st).into_iter().find(|h| h.0 == screen).map_or(all, |h| h.1)
+}
+
+/// Auto-hide on or off: on this screen, or on all when they're the same.
+pub fn toggle_autohide(st: &mut Settings, screen: usize) {
+    let to = !autohide(st, screen);
+    if !flag(st, "bar_autohide_each", false) {
+        st.extra.insert("bar_autohide".into(), if to { "1" } else { "0" }.into());
+        return;
+    }
+    let mut v = hides(st);
+    v.retain(|h| h.0 != screen);
+    v.push((screen, to));
+    v.sort();
+    let v: Vec<String> = v.into_iter().map(|(n, on)| format!("{n}:{}", on as u8)).collect();
+    st.extra.insert("bar_autohide_at".into(), v.join(","));
+}
+
+fn hides(st: &Settings) -> Vec<(usize, bool)> {
+    let v = st.extra.get("bar_autohide_at").map_or("", String::as_str);
+    v.split(',').filter_map(|p| p.split_once(':')).filter_map(|(n, on)| Some((n.parse().ok()?, on == "1"))).collect()
+}
+
+/// The number in a screen's device name (`\\.\DISPLAY2`: 2; the main one's
+/// is empty: 0).
+pub fn screen_no(device: &str) -> usize {
+    let n = device.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    device[n..].parse().unwrap_or(0)
 }
 
 /// The taskbar's theme key: its own, or the notch's ("follow", the default).
@@ -1715,6 +1755,32 @@ mod tests {
         set(&mut s, "bar_sections", "apps,@cpu:l|@clock:l,@quote:w|%shrink,@weather:l,@system:m");
         let f: Vec<String> = faces(&s).iter().map(|p| p.face()).filter(|f| !f.starts_with("sys_")).collect();
         assert_eq!(f, ["cpu@l", "clock@l", "quote@w", "weather@l", "system@m", "weather@m", "weather@s"]);
+    }
+
+    #[test]
+    fn autohide_on_each_screen() {
+        assert_eq!([screen_no(""), screen_no(r"\\.\DISPLAY2"), screen_no(r"\\.\DISPLAY12"), screen_no("odd")], [0, 2, 12, 0]);
+        let mut s = st();
+        let is = |s: &Settings| [0, 2, 3].map(|k| autohide(s, k));
+        assert_eq!(is(&s), [false; 3]);
+        // The same everywhere, wherever it's switched.
+        toggle_autohide(&mut s, 2);
+        assert_eq!(is(&s), [true; 3]);
+        // One by one: as they were, until one is switched.
+        s.extra.insert("bar_autohide_each".into(), "1".into());
+        assert_eq!(is(&s), [true; 3]);
+        toggle_autohide(&mut s, 2);
+        assert_eq!(is(&s), [true, false, true]);
+        toggle_autohide(&mut s, 0);
+        assert_eq!(is(&s), [false, false, true]);
+        // The same again, as they all were; and what each was is kept.
+        s.extra.insert("bar_autohide_each".into(), "0".into());
+        assert_eq!(is(&s), [true; 3]);
+        s.extra.insert("bar_autohide_each".into(), "1".into());
+        assert_eq!(is(&s), [false, false, true]);
+        // Nonsense in the file: as they all were.
+        s.extra.insert("bar_autohide_at".into(), "x,3,4:".into());
+        assert_eq!(is(&s), [true; 3]);
     }
 
     #[test]

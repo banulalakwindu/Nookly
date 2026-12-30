@@ -570,7 +570,11 @@ impl Bar {
     }
 
     pub fn autohide(&self) -> bool {
-        nookly_core::barcfg::flag(&self.settings, "bar_autohide", false)
+        nookly_core::barcfg::autohide(&self.settings, self.screen())
+    }
+    /// Its screen's number (0: the main one).
+    pub fn screen(&self) -> usize {
+        nookly_core::barcfg::screen_no(&self.device)
     }
     /// Where its sections go along the edge.
     pub fn align(&self) -> Align {
@@ -700,8 +704,7 @@ impl Bar {
             self.mon = mi.rcMonitor;
             if beside() {
                 // (Windows' taskbar has its place on the edge.)
-                self.mon.top = mi.rcWork.top;
-                self.mon.bottom = mi.rcWork.bottom;
+                self.mon = mi.rcWork;
             }
             let (mut dx, mut dy) = (96u32, 96u32);
             let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
@@ -2733,7 +2736,7 @@ impl Bar {
             && self.file_over.is_none()
             && self.peeked.is_none()
             && self.turned.is_none()
-            && self.left_at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0)
+            && !ptr::just_left(self.left_at.map(|t| t.elapsed().as_secs_f32()))
             && self.attention_at.is_none_or(|t| t.elapsed().as_secs_f32() > ATTENTION_BEATS + 1.0)
     }
 
@@ -2773,12 +2776,13 @@ impl Bar {
         }
         // Auto-hide: watch for the cursor at the screen's bottom edge.
         // (Only while it moves: once still, Windows says when it does again.)
-        if self.autohide() && (self.left_at.is_some() || self.shown() < 0.5) {
+        let left = self.left_at.map(|t| t.elapsed().as_secs_f32());
+        if self.autohide() && ptr::watches_edge(left, self.shown()) {
             let p = ptr::at().unwrap_or_default();
             if (p.x, p.y) != self.edge_ptr.0 {
                 self.edge_ptr = ((p.x, p.y), Instant::now());
             }
-            if self.left_at.is_some() || self.edge_ptr.1.elapsed().as_millis() < 600 || !pointer::listen(main_hwnd()) {
+            if ptr::just_left(left) || self.edge_ptr.1.elapsed().as_millis() < 600 || !pointer::listen(main_hwnd()) {
                 ms = ms.min(100);
             }
         }
@@ -3140,6 +3144,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_APPS_CHANGED => LRESULT(0),
+        WM_WTSSESSION_CHANGE => {
+            if nookly_core::watch::session(wp.0) {
+                unread::look();
+            }
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             on_power(wp, lp);
             LRESULT(1)
@@ -3191,6 +3201,7 @@ fn quit() {
 }
 
 static HOOK_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Explorer shows its taskbar again now and then; hear about it.
 fn hook_explorer() {
@@ -3203,7 +3214,12 @@ fn hook_explorer() {
         return;
     }
     unsafe {
-        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT);
+        let new = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT);
+        // (The one for the Explorer that's gone.)
+        let old = HOOK.swap(new.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        if old != 0 {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(old as *mut _));
+        }
     }
 }
 
@@ -3234,7 +3250,10 @@ fn on_power(wp: WPARAM, lp: LPARAM) {
     }
     if let Some(p) = unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() } {
         if p.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
-            SCREEN_OFF.store(p.Data[0] == 0, std::sync::atomic::Ordering::Relaxed);
+            let off = p.Data[0] == 0;
+            SCREEN_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+            nookly_core::watch::set_away(nookly_core::watch::SCREEN_OFF, off);
+            unread::look();
         }
     }
 }
@@ -3388,12 +3407,14 @@ fn sync_screens() {
         }
     });
     for mut b in gone {
-        b.end_peek();
+        // (A menu, a drag or the keyboard there: done with, or what they
+        // listen to would stay.)
+        b.keys_end(false);
+        b.cancel_carry();
+        b.move_breaks(false);
+        b.drop_pops();
         b.remove_appbar();
         unsafe {
-            for x in [b.pop_b.take(), b.sub_b.take()].into_iter().flatten() {
-                let _ = DestroyWindow(x.hwnd);
-            }
             let _ = windows::Win32::System::Ole::RevokeDragDrop(b.hwnd);
             let _ = DestroyWindow(b.hwnd);
         }
@@ -3568,24 +3589,12 @@ fn register_classes() -> Result<()> {
 }
 
 fn create() -> Result<()> {
+    register_classes()?;
     unsafe {
-        let hinst = GetModuleHandleW(None)?;
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(wndproc),
-            hInstance: hinst.into(),
-            lpszClassName: class_of(true),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: bubble::CLASS, ..wc });
-        RegisterClassExW(&WNDCLASSEXW { lpszClassName: class_of(false), ..wc });
-        comp::register();
-        let _ = comp::LOG.set(dbg_log);
         let mut bar = Bar::new("")?;
         let hwnd = bar.hwnd;
         BAR_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        nookly_core::watch::hear_lock(hwnd);
         SHELL_HOOK.store(RegisterWindowMessageW(w!("SHELLHOOK")), std::sync::atomic::Ordering::Relaxed);
         let _ = RegisterShellHookWindow(hwnd);
         bar.load_settings();

@@ -59,9 +59,31 @@ pub fn on(hwnd: HWND) -> bool {
     at().is_some_and(|p| unsafe { WindowFromPoint(p) } == hwnd)
 }
 
+/// The mouse left the bar (this many seconds ago) and it may still have to
+/// slide away. After that it isn't a reason to look any more.
+pub fn just_left(left: Option<f32>) -> bool {
+    left.is_some_and(|s| s <= 1.0)
+}
+
+/// Auto-hide: look where the mouse is (it's hidden, or about to be)?
+pub fn watches_edge(left: Option<f32>, shown: f32) -> bool {
+    just_left(left) || shown < 0.5
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_bar_rests() {
+        // Just left: it's about to slide away.
+        assert!(just_left(Some(0.3)) && watches_edge(Some(0.3), 1.0));
+        // Hidden, and left long ago: only the edge is watched, no longer
+        // because of that.
+        assert!(!just_left(Some(5.0)) && watches_edge(Some(5.0), 0.0));
+        // Out, with nobody leaving.
+        assert!(!watches_edge(None, 1.0) && !watches_edge(Some(5.0), 1.0));
+    }
 
     #[test]
     fn a_late_leave_is_not_answered_by_asking_again() {

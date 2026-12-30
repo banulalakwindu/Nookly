@@ -84,6 +84,7 @@ pub(super) const S_BAR_SOLID: u32 = 715;
 pub(super) const S_BAR_WHEEL: u32 = 716;
 pub(super) const S_BAR_DESKTOP: u32 = 717;
 pub(super) const S_BAR_SCREENS: u32 = 718;
+pub(super) const S_BAR_EACH: u32 = 719;
 pub(super) const S_BAR_SIZE: u32 = 720; // + 0 smaller, 1 normal, 2 larger
 pub(super) const S_BAR_SHOW: u32 = 750; // + index into barcfg::ITEMS
 pub(super) const S_BAR_THEME: u32 = 760; // + index into THEMES
@@ -955,6 +956,15 @@ impl App {
         }
     }
 
+    /// Self-test: the mouse is taken away while a row is dragged. Was one,
+    /// and is it over?
+    pub(super) fn sw_drag_cut(&mut self) -> bool {
+        let Some(sw) = self.swin.as_ref() else { return false };
+        let (hwnd, was) = (sw.hwnd, sw.list_drag.is_some());
+        let _ = self.settings_msg(hwnd, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0));
+        was && self.swin.as_ref().is_some_and(|sw| sw.list_drag.is_none())
+    }
+
     /// Self-test: keys (with Alt: true) and typing, by the window's messages.
     pub(super) fn sw_keys(&mut self, keys: &[(u16, bool)], text: &str) {
         let Some(hwnd) = self.swin.as_ref().map(|sw| sw.hwnd) else { return };
@@ -1178,6 +1188,24 @@ impl App {
                     self.sw_render();
                 }
                 Some(LRESULT(0))
+            }
+            // Something else took the mouse in the middle of a drag (Alt+Tab,
+            // a prompt): it never was.
+            WM_CAPTURECHANGED => {
+                let row = sw.list_drag.take().is_some();
+                let held = std::mem::take(&mut sw.dragging);
+                if row {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_DRAG);
+                    }
+                }
+                if sw.order_drag.take().is_some() || row || held {
+                    if let Some(w) = self.widgets_index().filter(|_| held) {
+                        self.call(w, |m, c| m.drag_drop(-1e4, -1e4, c));
+                    }
+                    self.sw_render();
+                }
+                None
             }
             WM_LBUTTONUP => {
                 if let Some((_, from)) = sw.list_drag.take() {
@@ -2189,10 +2217,11 @@ impl App {
             }
             S_MASTER_TASKBAR => self.toggle_addon(BAR),
             S_MASTER_AMBIENCE => self.toggle_addon(AMB),
-            S_BAR_AUTOHIDE | S_BAR_HOVER | S_BAR_SCREENS | S_BAR_SOLID | S_BAR_WHEEL | S_BAR_DESKTOP => {
+            S_BAR_AUTOHIDE => crate::barcfg::toggle_autohide(&mut self.settings, 0),
+            S_BAR_HOVER | S_BAR_SCREENS | S_BAR_EACH | S_BAR_SOLID | S_BAR_WHEEL | S_BAR_DESKTOP => {
                 let (key, default) = match id {
-                    S_BAR_AUTOHIDE => ("bar_autohide", false),
                     S_BAR_HOVER => ("bar_hover", true),
+                    S_BAR_EACH => ("bar_autohide_each", false),
                     S_BAR_SOLID => ("bar_solid", false),
                     S_BAR_WHEEL => ("bar_wheel", false),
                     S_BAR_DESKTOP => ("bar_desktop", false),
@@ -3058,9 +3087,10 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
     }
     match section {
         0 => {
-            let autohide = crate::barcfg::flag(st, "bar_autohide", false);
+            let autohide = crate::barcfg::autohide(st, 0);
+            let each = crate::barcfg::other_screens(st) && crate::barcfg::flag(st, "bar_autohide_each", false);
             let hover = crate::barcfg::flag(st, "bar_hover", true);
-            switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", "Slides away; touch its edge of the screen to bring it back", autohide, S_BAR_AUTOHIDE);
+            switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", if each { "On the main screen. The others: right-click the taskbar there" } else { "Slides away; touch its edge of the screen to bring it back" }, autohide, S_BAR_AUTOHIDE);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Open on hover", "Off: lists and pop-ups open only when you click", hover, S_BAR_HOVER);
             let is = |k: &str| crate::barcfg::flag(st, k, false);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Volume with the wheel", "Over an app: only that app's volume. Where the apps scroll, hold Ctrl", is("bar_wheel"), S_BAR_WHEEL);
@@ -3070,7 +3100,7 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             if matches!(style, Style::Islands | Style::Floating | Style::Bare) {
                 switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Solid bar when a window is maximized", "Full width on that screen, joined to its edge", is("bar_solid"), S_BAR_SOLID);
             }
-            if style != Style::Notch && !(style == Style::Classic && !autohide) {
+            if style != Style::Notch && !(style == Style::Classic && !autohide && !each) {
                 switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Show-desktop button", "In the far corner. Click again to bring your windows back", is("bar_desktop"), S_BAR_DESKTOP);
             }
             c.cut_top(6.0, 0.0);
@@ -3143,6 +3173,9 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             use crate::barcfg::{ITEMS, def, other_screens, other_shows, placed};
             let on = other_screens(st);
             switch_row(ui, tight, c.cut_top(ROW_H, 12.0), "Taskbar on other screens", "Off: only on the main screen", on, S_BAR_SCREENS);
+            if on {
+                switch_row(ui, tight, c.cut_top(ROW_H, 12.0), "Auto-hide each screen by itself", "Right-click a taskbar, then Auto-hide: only that one", crate::barcfg::flag(st, "bar_autohide_each", false), S_BAR_EACH);
+            }
             let foot = c.cut_bottom(32.0, 8.0);
             let view = c;
             // Two columns of switches: the taskbar's own things, the widgets.
@@ -3626,6 +3659,7 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         S_BAR_SOLID => "One bar along the whole edge while a window is maximized; your sections stay where they are",
         S_BAR_WHEEL => "Turn the wheel over an app to change only its volume (where the apps scroll, hold Ctrl)",
         S_BAR_DESKTOP => "A small button in the corner of the screen that shows the desktop",
+        S_BAR_EACH => "Off: auto-hide is the same on every screen",
         S_BAR_SCREENS => "A taskbar on every screen, or only on the main one",
         i if (S_BAR_OTHER..S_BAR_OTHER + 100).contains(&i) => "Show it on your other screens' taskbars, or not",
         S_BAR_FOLLOW => "Use the same theme as the notch",

@@ -139,11 +139,11 @@ fn ask(at: &AtomicU64, bell: &Bell) {
 fn due(at: &AtomicU64, bell: &Bell, next: f64) -> bool {
     let now = unix_now();
     if (now - at.load(Ordering::Relaxed) as f64) >= 120.0 {
-        crate::watch::wait(bell, None, u32::MAX);
+        crate::watch::wait(bell, u32::MAX);
         return false;
     }
     if now < next && next - now < 3600.0 * 24.0 {
-        crate::watch::wait(bell, None, ((next - now) * 1000.0) as u32 + 20);
+        crate::watch::wait(bell, ((next - now) * 1000.0) as u32 + 20);
         return false;
     }
     true
@@ -458,7 +458,7 @@ fn spawn_weather(shared: Arc<Mutex<Option<WeatherNow>>>) {
                 next = unix_now() + 60.0;
                 last_f = f;
                 last_place = String::new();
-                crate::watch::wait(&WEATHER_BELL, None, 5000);
+                crate::watch::wait(&WEATHER_BELL, 5000);
                 continue;
             };
             last_f = f;

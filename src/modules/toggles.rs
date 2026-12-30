@@ -1,6 +1,6 @@
 //! Quick toggles: Wi-Fi, Bluetooth, dark mode and the microphone, plus
-//! shortcuts to Night light, the mobile hotspot and Focus (which Windows
-//! only lets you switch in its own Settings). States are read only while
+//! shortcuts to Night light, the mobile hotspot, Focus and Energy saver
+//! (which Windows only lets you switch in its own Settings). States are read only while
 //! the panel is open.
 
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,7 @@ const A_NIGHT: u32 = 5;
 const A_HOTSPOT: u32 = 6;
 const A_FOCUS: u32 = 7;
 const A_DISPLAY: u32 = 8;
+const A_SAVER: u32 = 9;
 
 const C_TOG: Color = Color { r: 0.40, g: 0.70, b: 1.0, a: 1.0 };
 
@@ -38,6 +39,30 @@ pub struct Toggles {
     seen_at: f64,
     dark: bool,
     mic_muted: Option<bool>,
+    saver: Option<Saver>,
+}
+
+/// Windows' Energy saver: is it on, and has the PC a battery?
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Saver {
+    on: bool,
+    battery: bool,
+}
+
+/// None where Windows has none: before Windows 11 24H2 it was only for PCs
+/// with a battery. (Windows tells whether it's on; it has no documented way
+/// to switch it.)
+fn saver_of(status: u8, flag: u8, build: u32) -> Option<Saver> {
+    // (128: no battery; 255: not known.)
+    let battery = flag & 128 == 0;
+    (battery || build >= 26100).then_some(Saver { on: status == 1, battery })
+}
+
+fn saver() -> Option<Saver> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    saver_of(s.SystemStatusFlag, s.BatteryFlag, crate::comp::build())
 }
 
 const PERSONALIZE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -125,7 +150,7 @@ fn radios(state: Arc<Mutex<State>>, busy: Arc<Mutex<bool>>, want: Option<(window
 
 impl Toggles {
     pub fn new() -> Toggles {
-        Toggles { radios: Arc::new(Mutex::new(State::default())), busy: Arc::new(Mutex::new(false)), read_at: 0.0, seen_at: 0.0, dark: dark_mode(), mic_muted: mic_muted() }
+        Toggles { radios: Arc::new(Mutex::new(State::default())), busy: Arc::new(Mutex::new(false)), read_at: 0.0, seen_at: 0.0, dark: dark_mode(), mic_muted: mic_muted(), saver: saver() }
     }
 }
 
@@ -149,6 +174,7 @@ impl Module for Toggles {
             self.read_at = now;
             self.dark = dark_mode();
             self.mic_muted = mic_muted();
+            self.saver = saver();
             radios(self.radios.clone(), self.busy.clone(), None);
         }
     }
@@ -183,12 +209,22 @@ impl Module for Toggles {
             ui.text(state, c, 11.0, col::DIM, Weight::Regular, Align::Left);
             ui.hit(cell, id);
         }
-        let links: [(u32, &str, &str); 4] = [(A_NIGHT, "\u{E793}", "Night light"), (A_HOTSPOT, "\u{E704}", "Hotspot"), (A_FOCUS, "\u{E7ED}", "Focus"), (A_DISPLAY, "\u{E7F4}", "Display")];
-        for (cell, (id, icon, name)) in rows[1].centered(rows[1].w, 30.0).columns(4, 8.0).into_iter().zip(links) {
+        let mut links = vec![(A_NIGHT, "\u{E793}", "Night light"), (A_HOTSPOT, "\u{E704}", "Hotspot"), (A_FOCUS, "\u{E7ED}", "Focus"), (A_DISPLAY, "\u{E7F4}", "Display")];
+        if self.saver.is_some() {
+            links.insert(3, (A_SAVER, "\u{EC0A}", "Energy saver"));
+        }
+        // (Each as wide as its name asks, the rest shared out.)
+        let mut row = rows[1].centered(rows[1].w, 30.0);
+        let need: Vec<f32> = links.iter().map(|l| ui.measure(l.2, 11.5, Weight::Regular) + 46.0).collect();
+        let more = if links.len() == 4 { None } else { Some((row.w - 8.0 * 4.0 - need.iter().sum::<f32>()) / 5.0) };
+        let even = (row.w - 8.0 * 3.0) / 4.0;
+        for ((id, icon, name), need) in links.into_iter().zip(need) {
+            let cell = row.cut_left(more.map_or(even, |m| need + m), 8.0);
+            let on = id == A_SAVER && self.saver.is_some_and(|s| s.on);
             let hov = ui.hovered(cell);
-            ui.fill_rr(cell, 15.0, if hov { col::BTN_HOVER } else { col::BTN });
+            ui.fill_rr(cell, 15.0, if on { C_TOG.with_a(if hov { 0.36 } else { 0.28 }) } else if hov { col::BTN_HOVER } else { col::BTN });
             let mut c = cell.inset_xy(12.0, 0.0);
-            ui.icon(icon, c.cut_left(14.0, 8.0), 11.0, col::DIM);
+            ui.icon(icon, c.cut_left(14.0, 8.0), 11.0, if on { col::TEXT } else { col::DIM });
             ui.text(name, c, 11.5, col::TEXT, Weight::Regular, Align::Left);
             ui.hit(cell, id);
         }
@@ -228,6 +264,7 @@ impl Module for Toggles {
             A_HOTSPOT => crate::app::open_later("ms-settings:network-mobilehotspot"),
             A_FOCUS => crate::app::open_later("ms-settings:quiethours"),
             A_DISPLAY => crate::app::open_later("ms-settings:display"),
+            A_SAVER => crate::app::open_later(if self.saver.is_some_and(|s| s.battery) { "ms-settings:batterysaver" } else { "ms-settings:powersleep" }),
             _ => {}
         }
     }
@@ -240,11 +277,28 @@ impl Module for Toggles {
             A_NIGHT => "Night light settings (Windows only lets you switch it there)",
             A_HOTSPOT => "Mobile hotspot settings",
             A_FOCUS => "Focus and Do Not Disturb settings",
+            A_SAVER if self.saver.is_some_and(|s| s.on) => "Energy saver is on: its settings",
+            A_SAVER => "Energy saver settings (Windows only lets you switch it there)",
             A_DISPLAY => "Display settings (brightness, scale)",
             _ => "",
         }
     }
     fn debug_state(&self) -> String {
         format!("toggles dark={} mic_muted={:?}", self.dark, self.mic_muted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn energy_saver_only_where_there_is_one() {
+        // A laptop on any Windows; a desktop from Windows 11 24H2.
+        assert_eq!(saver_of(1, 8, 19045), Some(Saver { on: true, battery: true }));
+        assert_eq!(saver_of(0, 128, 22631), None);
+        assert_eq!(saver_of(0, 128, 26100), Some(Saver { on: false, battery: false }));
+        // Not known: as without.
+        assert_eq!(saver_of(0, 255, 19045), None);
     }
 }

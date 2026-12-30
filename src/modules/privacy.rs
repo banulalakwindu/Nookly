@@ -160,7 +160,7 @@ fn watch_mics() {
             }
             // Until told. (And every ten minutes in any case: a driver that
             // restarts doesn't always say so.)
-            if crate::watch::wait(&MICS, None, 600_000) == crate::watch::Woke::Time {
+            if crate::watch::wait(&MICS, 600_000) == crate::watch::Woke::Time {
                 seen = u32::MAX;
             }
         }

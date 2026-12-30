@@ -490,6 +490,8 @@ pub struct App {
     /// Screen x of the taskbar mascot's centre while the notch lives above
     /// it (taskbar mode), else None.
     dock_x: Option<i32>,
+    /// That taskbar is along the top of the screen.
+    dock_top: bool,
     /// The ⋯ page (panels that don't fit in the tab bar) is open.
     more_open: bool,
     /// Recording a keyboard shortcut (index into features::HOTKEYS).
@@ -807,6 +809,7 @@ impl App {
                 surf_scale: 0.0,
                 face_info: Default::default(),
                 dock_x: None,
+                dock_top: false,
                 more_open: false,
                 recording: None,
                 hotkey_fail: [false; 5],
@@ -851,6 +854,7 @@ impl App {
                 let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, None, Some(on_show_hide), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 let _ = RegisterShellHookWindow(hwnd);
                 hear_power(hwnd);
+                crate::watch::hear_lock(hwnd);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 if !hands_off() {
                     tray::add(hwnd);
@@ -874,7 +878,7 @@ impl App {
     /// anywhere along the edge (`anchor` is its centre inside the canvas).
     fn place(&mut self) {
         unsafe {
-            // Docked to the taskbar mascot: the taskbar's screen, bottom edge.
+            // Docked to the taskbar mascot: the taskbar's screen and edge.
             let taskbar = crate::shell::tray();
             let mon = match (self.dock_x, taskbar, self.settings.monitor) {
                 (Some(_), Some(tb), _) => MonitorFromWindow(tb, MONITOR_DEFAULTTOPRIMARY),
@@ -1382,6 +1386,8 @@ impl App {
             let Some(p) = (unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() }) else { return };
             if p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                 self.screen_off = p.Data[0] == 0;
+                crate::watch::set_away(crate::watch::SCREEN_OFF, self.screen_off);
+                crate::modules::notifs::look();
                 self.sync_glass_probe();
                 self.follow_pointer();
             }
@@ -1981,6 +1987,7 @@ impl App {
     fn pet_place(&mut self) {
         let hidden = self.hidden;
         let mut dock = None;
+        let mut top = self.dock_top;
         if let Some(p) = self.pet.as_mut() {
             let place = if hidden { None } else { crate::taskbar::locate() };
             p.set_place(place);
@@ -1988,12 +1995,13 @@ impl App {
             // The notch moves above the mascot (if the mascot can't show,
             // e.g. an auto-hidden taskbar, the notch goes back to its place).
             dock = place.map(|pl| {
+                top = pl.top;
                 let half = (crate::taskbar::MASCOT_W * pl.scale / 2.0) as i32;
                 if pl.hint_left { pl.x + pl.w - half } else { pl.x + half }
             });
         }
-        if dock != self.dock_x && !(hidden && self.dock_x.is_some()) {
-            self.dock_x = dock;
+        if (dock, top) != (self.dock_x, self.dock_top) && !(hidden && self.dock_x.is_some()) {
+            (self.dock_x, self.dock_top) = (dock, top);
             self.place();
             self.request_frame();
         }
@@ -2148,7 +2156,7 @@ impl App {
     /// the taskbar mascot).
     fn edge(&self) -> Edge {
         if self.dock_x.is_some() {
-            return Edge::Bottom;
+            return if self.dock_top { Edge::Top } else { Edge::Bottom };
         }
         let own = self.settings.edge;
         if !self.bar_wanted() {
@@ -5227,13 +5235,6 @@ impl App {
                     }
                     self.sw_render();
                 }
-                crate::surfaces::COMMAND_AUTOHIDE => {
-                    let on = crate::barcfg::flag(&self.settings, "bar_autohide", false);
-                    self.settings.extra.insert("bar_autohide".into(), if on { "0" } else { "1" }.into());
-                    self.settings.save();
-                    self.bar_notify();
-                    self.sw_render();
-                }
                 crate::surfaces::COMMAND_PINS => self.sw_render(),
                 what => {
                     if crate::barcfg::command(&mut self.settings, what, lp.0.max(0) as usize, &crate::barcfg::read_pins()) {
@@ -5452,6 +5453,12 @@ impl App {
             WM_TIMECHANGE => {
                 self.tick();
                 None
+            }
+            WM_WTSSESSION_CHANGE => {
+                if crate::watch::session(wp.0) {
+                    crate::modules::notifs::look();
+                }
+                Some(LRESULT(0))
             }
             WM_POWERBROADCAST => {
                 self.on_power(wp, lp);

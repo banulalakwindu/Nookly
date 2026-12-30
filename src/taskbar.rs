@@ -42,6 +42,8 @@ pub struct Place {
     pub scale: f32,
     /// The hint goes left of the mascot (mascot at the right end).
     pub hint_left: bool,
+    /// The taskbar is along the top of the screen.
+    pub top: bool,
 }
 
 pub struct Pet {
@@ -68,7 +70,7 @@ pub fn compute(tb: RECT, mon: RECT, start: Option<RECT>, tray: Option<RECT>, wid
     let s = dpi.max(96) as f32 / 96.0;
     let (tw, th) = (tb.right - tb.left, tb.bottom - tb.top);
     if tw <= th || th <= 0 {
-        return None; // vertical taskbar (Windows 10): not supported
+        return None; // along a side: no room for it
     }
     // The part of the taskbar on screen (auto-hide slides it away).
     let top = tb.top.max(mon.top);
@@ -77,6 +79,7 @@ pub fn compute(tb: RECT, mon: RECT, start: Option<RECT>, tray: Option<RECT>, wid
     if h < 8 || (h as f32) < th as f32 * 0.6 {
         return None;
     }
+    let up = tb.top + tb.bottom < mon.top + mon.bottom;
     let w = (PET_W * s).round() as i32;
     let mw = (MASCOT_W * s).round() as i32;
     let gap = (6.0 * s).round() as i32;
@@ -92,14 +95,14 @@ pub fn compute(tb: RECT, mon: RECT, start: Option<RECT>, tray: Option<RECT>, wid
                 return None;
             }
         }
-        Some(Place { x, y: top, w, h, scale: s, hint_left: false })
+        Some(Place { x, y: top, w, h, scale: s, hint_left: false, top: up })
     } else {
         let tray = tray?;
         let right = tray.left - gap;
         if right - mw <= tb.left + (200.0 * s) as i32 {
             return None;
         }
-        Some(Place { x: right - w, y: top, w, h, scale: s, hint_left: true })
+        Some(Place { x: right - w, y: top, w, h, scale: s, hint_left: true, top: up })
     }
 }
 
@@ -156,7 +159,7 @@ fn start_widgets_watch() {
                 *WIDGETS.lock().unwrap() = found;
                 // (Only while the mascot is there.)
                 let on = WATCH.load(std::sync::atomic::Ordering::Relaxed);
-                crate::watch::wait(&WATCH_BELL, None, if on { 10_000 } else { u32::MAX });
+                crate::watch::wait(&WATCH_BELL, if on { 10_000 } else { u32::MAX });
             }
         });
     });
@@ -284,7 +287,12 @@ mod tests {
     fn centred_icons_use_the_left_corner() {
         // His taskbar: Start at 717, tray from 1518, Widgets off.
         let p = compute(TB, MON, Some(r(717, 1032, 762, 1080)), Some(r(1518, 1032, 1920, 1080)), None, 96).unwrap();
-        assert_eq!((p.x, p.y, p.h, p.hint_left), (6, 1032, 48, false));
+        assert_eq!((p.x, p.y, p.h, p.hint_left, p.top), (6, 1032, 48, false, false));
+        // The same along the top, on a screen above the main one too.
+        let p = compute(r(0, 0, 1920, 48), MON, Some(r(717, 0, 762, 48)), None, None, 96).unwrap();
+        assert_eq!((p.x, p.y, p.h, p.top), (6, 0, 48, true));
+        let p = compute(r(0, -48, 1920, 0), r(0, -1080, 1920, 0), Some(r(717, -48, 762, 0)), None, None, 96).unwrap();
+        assert_eq!((p.y, p.top), (-48, false));
     }
 
     #[test]
@@ -304,7 +312,7 @@ mod tests {
     fn hidden_when_auto_hidden_vertical_or_cramped() {
         // Auto-hide: only 2 px on screen.
         assert!(compute(r(0, 1078, 1920, 1126), MON, Some(r(717, 1078, 762, 1126)), None, None, 96).is_none());
-        // Taskbar on the left edge (Windows 10).
+        // Taskbar on the left edge.
         assert!(compute(r(0, 0, 62, 1040), MON, None, None, None, 96).is_none());
         // Centred icons so wide they reach the corner.
         assert!(compute(TB, MON, Some(r(130, 1032, 175, 1080)), None, Some(r(0, 1032, 100, 1080)), 96).is_none());
