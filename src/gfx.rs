@@ -1375,6 +1375,12 @@ impl Gfx {
         true
     }
 
+    /// Take the glass under the window away: something else draws it now.
+    pub fn no_pane(&mut self) {
+        self.pane_shape = None;
+        self.pane = None;
+    }
+
     /// Put the glass under the window as this frame has it, or take it away.
     fn sync_pane(&mut self, hwnd: HWND) {
         let shape = self.pane_shape.take();

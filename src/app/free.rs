@@ -164,8 +164,9 @@ pub(super) fn near_panel(id: &str) -> &'static str {
 /// What the notch keeps for these styles.
 #[derive(Default)]
 pub struct Free {
-    /// Set up for them.
+    /// Set up for them, and for which.
     on: bool,
+    style: Option<NotchStyle>,
     stage: Option<comp::Stage>,
     /// The compositor can't be had.
     failed: bool,
@@ -322,10 +323,15 @@ impl App {
         }
         let testing = crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed);
         let live = on && !testing && !self.free.failed && !PLAIN.load(std::sync::atomic::Ordering::Relaxed) && (self.free_theme() != "glass" || comp::live_glass());
+        let style = Some(self.settings.style);
         if on == self.free.on && live == self.free_live() {
+            // (Islands need more room than the others.)
+            if style != std::mem::replace(&mut self.free.style, style) {
+                self.place();
+            }
             return;
         }
-        self.free = Free { on, failed: self.free.failed, looked: -10.0, ..Default::default() };
+        self.free = Free { on, style, failed: self.free.failed, looked: -10.0, ..Default::default() };
         if live {
             let _ = comp::LOG.set(|s| dlog(s));
             comp::register();
@@ -1013,6 +1019,8 @@ impl App {
             s.go(look, &goals, &springs, still)?;
             s.glow(glow)?;
         }
+        // (What another style had under the window would stay, and move with it.)
+        self.gfx.no_pane();
         // The notch's own window: the mouse.
         let snap = |r: Rect| {
             let (x, y) = ((r.x * k).round(), (r.y * k).round());
