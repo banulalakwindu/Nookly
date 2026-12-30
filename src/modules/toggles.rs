@@ -182,14 +182,16 @@ impl Module for Toggles {
         self.seen_at = crate::time::unix_now();
         let st = *self.radios.lock().unwrap();
         let busy = *self.busy.lock().unwrap();
-        let rows = r.rows(2, 10.0);
+        // (The upper ones hold three lines; in half the height, "On" was cut off.)
+        let mut links_row = r;
+        let tiles = links_row.cut_top((r.h - 40.0).clamp(r.h * 0.5, 84.0), 10.0);
         let big: [(u32, &str, &str, Option<bool>); 4] = [
             (A_WIFI, "\u{E701}", "Wi-Fi", st.wifi),
             (A_BT, "\u{E702}", "Bluetooth", st.bt),
             (A_DARK, "\u{E708}", "Dark mode", Some(self.dark)),
             (A_MIC, "\u{E720}", "Microphone", self.mic_muted.map(|m| !m)),
         ];
-        for (cell, (id, icon, name, on)) in rows[0].columns(4, 8.0).into_iter().zip(big) {
+        for (cell, (id, icon, name, on)) in tiles.columns(4, 8.0).into_iter().zip(big) {
             let active = on == Some(true);
             let hov = ui.hovered(cell);
             ui.fill_rr(cell, 14.0, if active { C_TOG.with_a(if hov { 0.36 } else { 0.28 }) } else if hov { col::BTN_HOVER } else { col::BTN });
@@ -214,7 +216,7 @@ impl Module for Toggles {
             links.insert(3, (A_SAVER, "\u{EC0A}", "Energy saver"));
         }
         // (Each as wide as its name asks, the rest shared out.)
-        let mut row = rows[1].centered(rows[1].w, 30.0);
+        let mut row = links_row.centered(links_row.w, 30.0);
         let need: Vec<f32> = links.iter().map(|l| ui.measure(l.2, 11.5, Weight::Regular) + 46.0).collect();
         let more = if links.len() == 4 { None } else { Some((row.w - 8.0 * 4.0 - need.iter().sum::<f32>()) / 5.0) };
         let even = (row.w - 8.0 * 3.0) / 4.0;

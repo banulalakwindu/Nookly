@@ -303,6 +303,8 @@ pub struct App {
     /// When each module's tick is next due, and the whole tick (unix seconds).
     due: Vec<f64>,
     minute_at: f64,
+    /// When the last whole tick was.
+    whole_at: f64,
     /// The next timer does the whole tick.
     all_next: bool,
     /// A module did something: when things are due may have changed.
@@ -705,6 +707,7 @@ impl App {
                 swin: None,
                 due: Vec::new(),
                 minute_at: 0.0,
+                whole_at: 0.0,
                 all_next: false,
                 rearm: false,
                 was_busy: false,
@@ -1073,6 +1076,9 @@ impl App {
     /// rest, or something happened). Else only the modules that are due.
     fn run_tick(&mut self, all: bool) {
         let clock = crate::time::unix_now();
+        if all {
+            self.whole_at = clock;
+        }
         let (was_ms, was_mood) = (self.frame_interval, self.mood);
         // A lost "mouse left" message must never keep the notch open: check
         // where the mouse really is.
@@ -1205,8 +1211,10 @@ impl App {
         self.minute_at = when::next_minute(now);
         let mut due = Vec::new();
         if self.busy() {
-            // (Everything is looked at then.)
-            self.minute_at = now + 1.0;
+            // (Everything is looked at then: a second after the last time,
+            // however often single things were due in between. Counted from
+            // now, those put it off for as long as the notch was open.)
+            self.minute_at = (self.whole_at + 1.0).clamp(now, now + 1.0);
             due.push(self.minute_at);
         }
 
@@ -5264,7 +5272,9 @@ impl App {
             WM_TIMER => {
                 match wp.0 {
                     TIMER_TICK => {
-                        let all = self.all_next || crate::time::unix_now() >= self.minute_at;
+                        // (In use, one that's nearly due goes along.)
+                        let early = if self.busy() { 0.05 } else { 0.0 };
+                        let all = self.all_next || crate::time::unix_now() + early >= self.minute_at;
                         self.run_tick(all);
                     }
                     TIMER_ROOM => {

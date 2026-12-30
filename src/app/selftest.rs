@@ -45,6 +45,14 @@ pub fn selftest() -> String {
             let soon = crate::time::unix_now() + 1.5;
             let asks: Vec<&str> = a.due.iter().enumerate().filter(|(_, d)| **d < soon).map(|(i, _)| a.modules[i].title()).collect();
             out += &format!("{:<4} nothing asks to be looked at each second at rest {asks:?}\n", if asks.is_empty() { "OK" } else { "FAIL" });
+            // Open, each panel is looked at every second, whatever single
+            // things are due in between (Wi-Fi and Bluetooth stayed "...").
+            a.expanded = true;
+            a.run_tick(true);
+            let whole = a.minute_at;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            a.run_tick(false);
+            out += &format!("{:<4} open: the look each second isn't put off\n", if a.minute_at == whole { "OK" } else { "FAIL" });
             (a.toast, a.queue, a.expanded) = was;
         }
         a.settings.personality = true;
