@@ -32,11 +32,13 @@ pub struct Carry {
     left: Option<Instant>,
 }
 
-/// The order with `id` moved past every other whose middle its own passed:
-/// `at` its middle now, `mids` those of the sections as they show.
-fn passed(mids: &[(usize, f32)], id: usize, at: f32) -> Vec<usize> {
+/// The order with `id` moved past every other whose middle its nearer end
+/// passed: `at` where it's held now (from, to), `mids` the sections as they
+/// show, in order.
+fn passed(mids: &[(usize, f32)], id: usize, at: (f32, f32)) -> Vec<usize> {
     let mut v: Vec<usize> = mids.iter().map(|m| m.0).filter(|&k| k != id).collect();
-    let to = mids.iter().filter(|m| m.0 != id && m.1 < at).count();
+    let own = mids.iter().position(|m| m.0 == id).unwrap_or(0);
+    let to = mids.iter().enumerate().filter(|(i, m)| m.0 != id && m.1 < if *i < own { at.0 } else { at.1 }).count();
     v.insert(to, id);
     v
 }
@@ -164,7 +166,7 @@ impl Bar {
         let Some(p) = self.plan.clone() else { return };
         let Some(s) = p.secs.iter().find(|s| s.id == id) else { return };
         let mids: Vec<(usize, f32)> = p.secs.iter().map(|s| (s.id, s.x + s.view / 2.0)).collect();
-        let order = passed(&mids, id, s.x + self.off(id) + s.view / 2.0);
+        let order = passed(&mids, id, (s.x + self.off(id), s.x + self.off(id) + s.view));
         if let Some(c) = self.carry.as_mut().filter(|c| c.order != order) {
             c.order = order;
             self.dirty = true;
@@ -216,11 +218,13 @@ mod tests {
     #[test]
     fn moves_past_middles() {
         let m = [(0, 50.0), (1, 200.0), (4, 400.0)];
-        assert_eq!(passed(&m, 0, 60.0), [0, 1, 4]);
-        assert_eq!(passed(&m, 0, 210.0), [1, 0, 4]);
-        assert_eq!(passed(&m, 0, 900.0), [1, 4, 0]);
-        assert_eq!(passed(&m, 4, 10.0), [4, 0, 1]);
-        assert_eq!(passed(&m, 4, 390.0), [0, 1, 4]);
+        assert_eq!(passed(&m, 0, (20.0, 120.0)), [0, 1, 4]);
+        assert_eq!(passed(&m, 0, (110.0, 210.0)), [1, 0, 4]);
+        assert_eq!(passed(&m, 0, (800.0, 900.0)), [1, 4, 0]);
+        assert_eq!(passed(&m, 4, (10.0, 210.0)), [4, 0, 1]);
+        assert_eq!(passed(&m, 4, (290.0, 490.0)), [0, 1, 4]);
+        // (One that just moved aside doesn't come back at once.)
+        assert_eq!(passed(&[(1, 90.0), (0, 250.0)], 0, (110.0, 210.0)), [1, 0]);
     }
 
     /// Those that show end up in the order they were in on the bar, wherever
