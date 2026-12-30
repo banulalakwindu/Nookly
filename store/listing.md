@@ -58,7 +58,7 @@ Version 1.1.0
 - Volume mixer and quick toggles
 - Colour picker, calculator, converter, QR codes
 - Live widgets on the closed notch
-- Ten themes, Liquid Glass and your own
+- Ten themes, Liquid Glass included, and your own
 - Optional taskbar with live widgets
 - Optional snow, rain, petals, leaves and sand (beta)
 
@@ -77,10 +77,10 @@ no marketing text in them.
 | 2-widgets.png | Widgets on the closed notch, in the order you like |
 | 3-calendar.png | Your calendar and tasks, with the next meeting on the notch |
 | 4-weather.png | Weather now, hour by hour and for the week |
-| 5-health.png | Screen time, eye breaks and stand-up reminders |
+| 5-styles.png | Eight notch styles |
 | 6-glass.png | Liquid Glass |
 | 7-themes.png | Ten themes, or your own colours |
-| 8-taskbar-more.png | The optional taskbar, in the shape of the notch |
+| 8-taskbar-styles.png | The optional taskbar, in five styles |
 | 9-settings.png | Every setting in one place |
 | 10-ambience.png | Optional Ambience (beta): snow, rain, petals, leaves or sand that settle on your windows |
 
