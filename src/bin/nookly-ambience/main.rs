@@ -285,14 +285,25 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
     }
     LOOK_AGAIN.store(true, Ordering::Relaxed);
     let mut out = Vec::new();
-    let card = match gpu::Card::new() {
-        Ok(c) => c,
-        Err(e) => {
-            nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
-            return out;
-        }
-    };
+    // One for each graphics card that has a screen of ours (most PCs: one).
+    let adapters = gpu::adapters();
+    let mut cards: Vec<(i64, std::rc::Rc<gpu::Card>)> = Vec::new();
     for (mon, scale) in monitors() {
+        let on = adapters.iter().find(|(r, _)| *r == mon).map(|(_, a)| a);
+        let id = on.and_then(|a| unsafe { a.GetDesc() }.ok()).map_or(0, |d| (d.AdapterLuid.HighPart as i64) << 32 | d.AdapterLuid.LowPart as i64);
+        let card = match cards.iter().find(|(i, _)| *i == id) {
+            Some((_, c)) => c.clone(),
+            None => match gpu::Card::new(on) {
+                Ok(c) => {
+                    cards.push((id, c.clone()));
+                    c
+                }
+                Err(e) => {
+                    nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
+                    continue;
+                }
+            },
+        };
         let (w, h) = ((mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32);
         let hwnd = match create_window(mon) {
             Ok(h) => h,
