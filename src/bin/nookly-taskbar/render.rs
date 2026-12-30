@@ -237,7 +237,9 @@ fn settle(b: &mut Bar) {
 /// The bar and its pop-ups as they'd be on the screen: the bottom
 /// `SHOT_H` of it.
 fn write(b: &mut Bar, dir: &Path, name: &str) {
-    let (cw, ch) = ((W * K) as usize, (SHOT_H * K) as usize);
+    // (On a side: the whole screen.)
+    let side = b.shape.side;
+    let (cw, ch) = ((W * K) as usize, (if side { SH } else { SHOT_H } * K) as usize);
     let mut canvas = vec![0u8; cw * ch * 4];
     let over = |canvas: &mut Vec<u8>, px: &[u8], pw: usize, ph: usize, ox: i32, oy: i32| {
         for y in 0..ph {
@@ -266,6 +268,8 @@ fn write(b: &mut Bar, dir: &Path, name: &str) {
     let (pw, ph) = (g.pw as usize, g.ph as usize);
     // (The styles on the top edge: the top of the screen.)
     let top = if b.shape.top { 0 } else { ch as i32 - ph as i32 };
+    let left = if side && b.shape.top { 0 } else { cw as i32 - pw as i32 };
+    let (left, top) = if side { (left, (ch as i32 - ph as i32) / 2) } else { (0, top) };
     let bar_px = g.pixels();
     for (sub, bb) in [(false, b.pop_b.as_ref()), (true, b.sub_b.as_ref())] {
         let Some(bb) = bb.filter(|x| x.visible && x.active()) else { continue };
@@ -273,7 +277,7 @@ fn write(b: &mut Bar, dir: &Path, name: &str) {
         let px = bb.gfx.pixels();
         over(&mut canvas, &px, bb.gfx.pw as usize, bb.gfx.ph as usize, (bb.origin.0 * K).round() as i32, top + (bb.origin.1 * K).round() as i32);
     }
-    over(&mut canvas, &bar_px, pw, ph, 0, top);
+    over(&mut canvas, &bar_px, pw, ph, left, top);
     let mut out = Vec::with_capacity(8 + canvas.len());
     out.extend_from_slice(&(cw as u32).to_le_bytes());
     out.extend_from_slice(&(ch as u32).to_le_bytes());
@@ -421,6 +425,15 @@ pub fn run(dir: &Path) -> i32 {
     // A bar on another screen: the apps and widgets there.
     if let Some(mut b) = bar(dir, "default", false, true, &[]) {
         write(&mut b, dir, "other");
+    }
+    // Every style by itself, and two of them on the sides.
+    if let Ok(p) = std::env::var("NOOKLY_GLASS_SCENE_DARK") {
+        unsafe { std::env::set_var("NOOKLY_GLASS_SCENE", p) };
+    }
+    for (style, theme, edge) in [("notch", "default", "bottom"), ("islands", "default", "bottom"), ("floating", "glass", "bottom"), ("bare", "default", "bottom"), ("islands", "default", "left"), ("floating", "glass", "right")] {
+        if let Some(mut b) = bar(dir, theme, false, false, &[("bar_style", style), ("bar_edge", edge)]) {
+            write(&mut b, dir, &format!("look_{style}_{edge}"));
+        }
     }
     // Apps split between sections: there too.
     let split = [("bar_split", "1"), ("bar_style", "islands"), ("bar_sections", "!msedge,start|apps,@system:m|!microsoft.windowsterminal_8wekyb3d8bbwe!app,clock")];

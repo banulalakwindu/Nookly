@@ -178,6 +178,46 @@ def make(data, read_raw, wallpaper, fake_windows, rounded_mask, font):
     single("taskbar-marks", "marks", "Progress, badges and attention", "Downloads and copies fill a bar, apps' own badges show, and an app that needs you glows.", ["Progress", "Paused and error", "Badges", "Win+Alt+J keyboard ring"], top=SHOT - 230, focus=(150, 1150), strip=(0.0, 1.0))
     single("taskbar-other", "other", "On every screen", "The other screens get a bar too, with what's used there: the apps and your widgets.", ["One process", "Your pick per screen", "Plug and unplug"], top=SHOT - 260, strip=(0.03, 0.6))
 
+    def stacked(rows, across=1.0):
+        """Bars one under the other, each with its name."""
+        tiles = []
+        for raw, label, back in rows:
+            t, _ = scene(raw, back, top=SHOT - 190, focus=(0, SW))
+            d = ImageDraw.Draw(t)
+            f = font(22, "semibold")
+            tw = d.textlength(label, font=f)
+            d.rounded_rectangle((16, 14, 16 + tw + 30, 52), 19, fill=(0, 0, 0, 150))
+            d.text((31, 33), label, font=f, fill=TEXT, anchor="lm")
+            tiles.append(t)
+        stack = Image.new("RGBA", (W - 2 * PAD, sum(t.height for t in tiles) + 18 * (len(tiles) - 1)), BG + (255,))
+        y = 0
+        for t in tiles:
+            stack.paste(t, (0, y), rounded_mask(t.width, t.height, 20))
+            y += t.height + 18
+        return stack
+
+    # Styles: all five, one under the other. (Classic's is the one with an
+    # app's windows open, without them.)
+    img = read_raw(out / "tb_style_classic_default.raw")
+    img.paste((0, 0, 0, 0), (0, 0, img.width, SHOT - 100))
+    write_raw(img, out / "tb_look_classic_bottom.raw")
+    stack = stacked([(f"look_{s}_bottom", s.capitalize(), dark) for s in ("notch", "islands", "floating", "classic", "bare")])
+    strip_card("taskbar-styles", stack, round(stack.width * 0.2), round(stack.width * 0.8))
+    page(stack, "Five styles", "Settings > Taskbar > Style. All but Notch have a few options of their own, such as thickness.", ["Notch", "Islands", "Floating", "Classic", "Bare"]).save(IMAGES / "taskbar-styles.png")
+    print("   taskbar-styles")
+
+    # On the sides: the left half of one screen, the right half of another.
+    half = (W - 2 * PAD - 30) // 2
+    both = Image.new("RGBA", (W - 2 * PAD, round(SH * half / (SW // 2))), BG + (255,))
+    for k, raw in enumerate(("look_islands_left", "look_floating_right")):
+        img = dark.copy()
+        img.alpha_composite(read_raw(out / f"tb_{raw}.raw"))
+        img = img.crop((k * SW // 2, 0, (k + 1) * SW // 2, SH)).resize((half, both.height), Image.LANCZOS)
+        both.paste(img, (k * (half + 30), 0), rounded_mask(half, both.height, 26))
+    strip_card("taskbar-edges", both, 0, half)
+    page(both, "On any edge", "The sides too: icons stand in a column, and widgets open beside the bar.", ["Bottom", "Top", "Left", "Right"]).save(IMAGES / "taskbar-edges.png")
+    print("   taskbar-edges")
+
     # Themes: the bar in four looks, one under the other.
     rows = [("theme_paper", "Paper", dark), ("theme_ocean", "Ocean", dark), ("theme_glass", "Liquid Glass", dark), ("theme_glass_light", "Liquid Glass, light", light)]
     cw = W - 2 * PAD

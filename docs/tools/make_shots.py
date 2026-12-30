@@ -191,7 +191,7 @@ def make(data, run, read_raw, wallpaper, fake_windows, rounded_mask, font):
         tx = round(w * 0.62)
         d.text((tx, 120), "New: Settings in its", font=font(34, "bold"), fill=TEXT)
         d.text((tx, 162), "own window", font=font(34, "bold"), fill=TEXT)
-        lines = ["Every setting in one place, grouped,", "with a switch to turn the notch on or off.", "A custom taskbar is coming next."]
+        lines = ["Every setting in one place, grouped,", "with a switch to turn the notch on or off.", "The taskbar and Ambience are here too."]
         for i, line in enumerate(lines):
             d.text((tx, 222 + i * 32), line, font=font(22), fill=TEXT)
         return wp
@@ -264,6 +264,7 @@ def make(data, run, read_raw, wallpaper, fake_windows, rounded_mask, font):
     wp = wallpaper(win.width + 60, win.height + 40, 2.2)
     wp.alpha_composite(win, (30, 20))
     wp.convert("RGB").save(IMAGES / "settings-taskbar.png")
+    window("settings-styles", "settings_notch_islands", "Style", "Settings > Appearance: eight styles, and options of their own for the three that float.", ["Distance from the edge", "Corners", "Match my taskbar"])
     window("settings-features", "settings_features", "Features", "Switch on only what you use; what's off doesn't run at all.", ["Minimal", "Student", "Work", "Everything", "Profiles"])
 
     # Nookly's own windows: install, uninstall, About and the tray menu.
