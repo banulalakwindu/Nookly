@@ -26,6 +26,7 @@ mod apps;
 mod band;
 mod bubble;
 mod drop;
+mod extras;
 mod free;
 mod guard;
 mod items;
@@ -550,6 +551,8 @@ pub struct Bar {
     pub shape: nookly_core::barcfg::Shape,
     /// What the styles but Notch are drawn with (see free.rs).
     free: free::Free,
+    /// The wheel changed an app's volume just now.
+    pub turned: Option<extras::Turned>,
 }
 
 impl Bar {
@@ -637,13 +640,17 @@ impl Bar {
         self.sync_drawing();
         free::sample_faces(self);
         if !self.is_main() || demo() {
+            self.look_solid();
             return;
         }
+        extras::hear_places(self.can_solid() && !sample());
         if beside() {
             free::try_out(self);
+            self.look_solid();
             return;
         }
         self.apps.scan(&self.settings);
+        self.look_solid();
         if !self.hwnd.is_invalid() {
             unread::enable(self.hwnd, nookly_core::barcfg::anywhere(&self.settings, "notifs"));
         }
@@ -662,7 +669,7 @@ impl Bar {
     }
 
     /// Its screen.
-    fn monitor(&self) -> HMONITOR {
+    pub fn monitor(&self) -> HMONITOR {
         screens().into_iter().find(|s| !self.is_main() && s.1 == self.device).map_or_else(|| unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }, |s| s.0)
     }
 
@@ -1352,6 +1359,7 @@ impl Bar {
                 self.dirty = true;
             }
         }
+        self.step_turned();
         let out = self.wanted();
         // Which widgets can be seen (a widget scrolled out of sight needn't move).
         let mut seen: u64 = 0;
@@ -2028,7 +2036,7 @@ impl Bar {
         g.pop_clip();
     }
 
-    fn hit_at(&self, x: f32, y: f32) -> Option<u32> {
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<u32> {
         // Between a floating bar and the screen's edge: what's beside it (the
         // edge is easy to reach, and hard to hit exactly).
         let y = if self.is_free() && (0.0..self.h).contains(&y) { self.bar_y() + self.shape.height / 2.0 } else { y };
@@ -2663,6 +2671,7 @@ impl Bar {
             && self.tray_hold.is_none()
             && self.file_over.is_none()
             && self.peeked.is_none()
+            && self.turned.is_none()
             && self.left_at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0)
             && self.attention_at.is_none_or(|t| t.elapsed().as_secs_f32() > ATTENTION_BEATS + 1.0)
     }
@@ -2677,6 +2686,9 @@ impl Bar {
         // The screen strip asked for a moment ago: is it there?
         if self.strip_new && !self.autohide() {
             ms = ms.min(1010u32.saturating_sub(self.strip_at.elapsed().as_millis() as u32));
+        }
+        if let Some(left) = self.turned_in() {
+            ms = ms.min(left);
         }
         // Closed pop-ups are given back after half a minute.
         if self.popup.is_none() && [&self.pop_b, &self.sub_b].into_iter().flatten().any(|b| !b.active() && !b.visible) {
@@ -3027,7 +3039,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         // The wheel scrolls the section under the mouse (when it has more
-        // than it shows), sideways wheels too.
+        // than it shows), sideways wheels too; over an app it can be for its
+        // volume (extras.rs).
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let d = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
             let d = if msg == WM_MOUSEHWHEEL { -d } else { d };
@@ -3036,7 +3049,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             if fwd == Some(true) {
                 return LRESULT(0);
             }
+            let ctrl = wp.0 as u32 & 0x0008 != 0;
             on_bar(me, |b| {
+                if msg == WM_MOUSEWHEEL && !b.is_pop(hwnd) && b.wheel_volume(d, ctrl) {
+                    return;
+                }
                 if let Some(k) = b.scrolls_at(b.mouse.0).filter(|_| (0.0..b.h).contains(&b.mouse.1)) {
                     b.scroll_to[k] -= d * 64.0;
                     b.dirty = true;
@@ -3231,6 +3248,7 @@ unsafe extern "system" fn on_window(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
         tray::windows_changed(None);
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
+        extras::follow_front(hwnd);
         // Start, Search or Windows' panels in front: an auto-hidden bar
         // comes out with them.
         let (shell, screen) = unsafe { (is_shell(hwnd), MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)) };
@@ -3328,6 +3346,7 @@ fn sync_screens() {
                 with_bar(|m| b.apps.copy_from(&m.apps));
                 b.faces.reload();
                 b.place();
+                b.look_solid();
                 b.check_fullscreen();
                 let hwnd = b.hwnd;
                 BARS.with(|v| {
@@ -3457,6 +3476,7 @@ impl Bar {
                 pop_leave: None,
                 shape: nookly_core::barcfg::shape(&Settings::load()),
                 free: free::Free::default(),
+                turned: None,
             })
         }
     }
@@ -3580,6 +3600,9 @@ fn run_loop() {
                     x.apps_read(before);
                 }
             });
+            each_bar(|b| b.look_solid());
+        } else if extras::LOOK.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            each_bar(|b| b.look_solid());
         }
         let mut moving = false;
         each_bar(|b| {

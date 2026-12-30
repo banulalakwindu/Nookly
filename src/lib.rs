@@ -15,6 +15,7 @@
 //!   shell.rs  hide/restore the Windows taskbar, open its flyouts
 //!   surfaces.rs  the taskbar widgets' pictures, drawn by the notch
 //!   time.rs   local time helpers
+//!   volume.rs  the programs that play sound, and their volumes
 //!   watch.rs  hearing that a folder changed or a process ended
 //!   when.rs   how long to sleep until something is due
 
@@ -29,5 +30,6 @@ pub mod store;
 pub mod surfaces;
 pub mod time;
 pub mod ui;
+pub mod volume;
 pub mod watch;
 pub mod when;

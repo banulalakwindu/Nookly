@@ -906,7 +906,9 @@ fn draw_apps(bar: &mut Bar, ui: &mut Ui, r: Rect, block: usize, b: &Block) {
         }
         app_icon(&mut bar.icons, ui, app, t.centered(ICON, ICON), &mut bar.apps);
         ui.alpha = old;
-        app_mark(bar, ui, t, app);
+        if !bar.draw_turned(ui, t, &app.key) {
+            app_mark(bar, ui, t, app);
+        }
         ui.alpha = old;
         ui.hit(t, id);
     }

@@ -80,6 +80,9 @@ pub(super) const S_BAR_REMOVE: u32 = 711;
 pub(super) const S_BAR_AUTOHIDE: u32 = 712;
 pub(super) const S_BAR_HOVER: u32 = 713;
 pub(super) const S_BAR_FOLLOW: u32 = 714;
+pub(super) const S_BAR_SOLID: u32 = 715;
+pub(super) const S_BAR_WHEEL: u32 = 716;
+pub(super) const S_BAR_DESKTOP: u32 = 717;
 pub(super) const S_BAR_SCREENS: u32 = 718;
 pub(super) const S_BAR_SIZE: u32 = 720; // + 0 smaller, 1 normal, 2 larger
 pub(super) const S_BAR_SHOW: u32 = 750; // + index into barcfg::ITEMS
@@ -2186,10 +2189,13 @@ impl App {
             }
             S_MASTER_TASKBAR => self.toggle_addon(BAR),
             S_MASTER_AMBIENCE => self.toggle_addon(AMB),
-            S_BAR_AUTOHIDE | S_BAR_HOVER | S_BAR_SCREENS => {
+            S_BAR_AUTOHIDE | S_BAR_HOVER | S_BAR_SCREENS | S_BAR_SOLID | S_BAR_WHEEL | S_BAR_DESKTOP => {
                 let (key, default) = match id {
                     S_BAR_AUTOHIDE => ("bar_autohide", false),
                     S_BAR_HOVER => ("bar_hover", true),
+                    S_BAR_SOLID => ("bar_solid", false),
+                    S_BAR_WHEEL => ("bar_wheel", false),
+                    S_BAR_DESKTOP => ("bar_desktop", false),
                     _ => ("bar_screens", true),
                 };
                 let on = crate::barcfg::flag(&self.settings, key, default);
@@ -3052,6 +3058,17 @@ fn draw_taskbar_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, s
             let hover = crate::barcfg::flag(st, "bar_hover", true);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Auto-hide", "Slides away; touch its edge of the screen to bring it back", autohide, S_BAR_AUTOHIDE);
             switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Open on hover", "Off: lists and pop-ups open only when you click", hover, S_BAR_HOVER);
+            let is = |k: &str| crate::barcfg::flag(st, k, false);
+            switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Volume with the wheel", "Over an app: only that app's volume. Where the apps scroll, hold Ctrl", is("bar_wheel"), S_BAR_WHEEL);
+            // (Only where they mean anything.)
+            use crate::barcfg::Style;
+            let style = crate::barcfg::shape(st).style;
+            if matches!(style, Style::Islands | Style::Floating | Style::Bare) {
+                switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Solid bar when a window is maximized", "Full width on that screen, joined to its edge", is("bar_solid"), S_BAR_SOLID);
+            }
+            if style != Style::Notch && !(style == Style::Classic && !autohide) {
+                switch_row(ui, tight, c.cut_top(ROW_H, 8.0), "Show-desktop button", "In the far corner. Click again to bring your windows back", is("bar_desktop"), S_BAR_DESKTOP);
+            }
             c.cut_top(6.0, 0.0);
             group(ui, &mut c, "Size");
             let row = c.cut_top(30.0, 10.0);
@@ -3599,6 +3616,9 @@ pub(super) fn settings_tip(id: u32) -> &'static str {
         i if (S_AMB_FPS..S_AMB_FPS + 2).contains(&i) => "Frames a second: 30 uses less power, 60 is smoother",
         S_BAR_AUTOHIDE => "Slide the taskbar away; touch its edge of the screen to bring it back",
         S_BAR_HOVER => "Off: lists and pop-ups open only when you click",
+        S_BAR_SOLID => "One bar along the whole edge while a window is maximized; your sections stay where they are",
+        S_BAR_WHEEL => "Turn the wheel over an app to change only its volume (where the apps scroll, hold Ctrl)",
+        S_BAR_DESKTOP => "A small button in the corner of the screen that shows the desktop",
         S_BAR_SCREENS => "A taskbar on every screen, or only on the main one",
         i if (S_BAR_OTHER..S_BAR_OTHER + 100).contains(&i) => "Show it on your other screens' taskbars, or not",
         S_BAR_FOLLOW => "Use the same theme as the notch",

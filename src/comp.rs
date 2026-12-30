@@ -238,6 +238,8 @@ pub struct Goal {
     pub at: Option<f32>,
     /// What it grows out of when it's new (its width and height).
     pub from: (f32, f32),
+    /// Only its body, under all the others: no content, no shadow.
+    pub flat: bool,
     /// Closing: its content goes, and the shape goes back to `from`.
     pub closing: bool,
 }
@@ -273,6 +275,8 @@ pub struct Stage {
     at: RECT,
     slide: f32,
     visible: bool,
+    /// Content without a shape shows at once when it comes at its full size.
+    pub settled: bool,
 }
 
 impl Drop for Stage {
@@ -341,6 +345,7 @@ impl Stage {
                 at: RECT::default(),
                 slide: 0.0,
                 visible: false,
+                settled: false,
             })
         }
     }
@@ -481,7 +486,9 @@ impl Stage {
                 aim_art(b, self.art_at)?;
                 if was.closing || fresh {
                     // (Without a shape around it, it can't come with that.)
-                    self.fade_after(&b.props, 1.0, if g.plain && !still { 160 } else { 1 }, if g.plain && !still { 150 } else { 0 })?;
+                    // (One that's new at its full size was there all along.)
+                    let slow = g.plain && !still && !(self.settled && g.from == (g.w, g.h));
+                    self.fade_after(&b.props, 1.0, if slow { 160 } else { 1 }, if slow { 150 } else { 0 })?;
                 }
             }
         }
@@ -664,7 +671,7 @@ impl Stage {
         let k = l.scale;
         let bare = l.bare || g.plain;
 
-        if l.shadow && !bare {
+        if l.shadow && !bare && !g.flat {
             // (A little less round than the shape: with nothing left between
             // its corners DWM doesn't take the picture apart.)
             let (reach, corner) = ((14.0 * k).round(), (l.radius.round() - 1.0).max(2.0));
@@ -748,7 +755,9 @@ impl Stage {
         // It stands still on the base; the shape only uncovers it.
         art.StartAnimation(h!("Offset"), &expr(format!("Vector3({}, g.b - g.u * g.th, 0)", x_of("g.tw")))?)?;
         art.StartAnimation(h!("Opacity"), &expr("g.a * Pow(Clamp(g.h / Max(g.th, 1), 0, 1) * Clamp(1 - Abs(g.w - g.tw) / Max(g.tw * 0.5, 1), 0, 1), 2)".into())?)?;
-        body.Children()?.InsertAtTop(&art)?;
+        if !g.flat {
+            body.Children()?.InsertAtTop(&art)?;
+        }
 
         if !bare && l.line != 0 {
             // Only the side toward the windows.
@@ -778,7 +787,7 @@ impl Stage {
             rim.StartAnimation(h!("Opacity"), &expr(format!("Clamp(Min(g.w, g.h) / {}, 0, 1)", 8.0 * k))?)?;
             root.Children()?.InsertAtTop(&rim)?;
         }
-        self.root.Children()?.InsertAtTop(&root)?;
+        if g.flat { self.root.Children()?.InsertAtBottom(&root)? } else { self.root.Children()?.InsertAtTop(&root)? }
         // (Not on its way yet: `go` sends it.)
         Ok(Blob { goal: Goal { x: f32::NAN, ..g }, props, root, art, brush, body, glow: None })
     }

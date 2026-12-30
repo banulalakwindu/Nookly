@@ -2,12 +2,9 @@
 //! slider and mute, like Windows' own mixer but one hover away. Read only
 //! while the panel is on screen.
 
-use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::core::Interface;
+use windows::Win32::Media::Audio::ISimpleAudioVolume;
+use windows::Win32::System::Com::CLSCTX_ALL;
 
 use crate::gfx::*;
 use crate::modules::{Ctx, Module, Rel};
@@ -38,17 +35,6 @@ pub struct Mixer {
     scroll: f32,
 }
 
-fn exe_name(pid: u32) -> Option<String> {
-    unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 520];
-        let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
-        let _ = CloseHandle(p);
-        ok.then(|| String::from_utf16_lossy(&buf[..n as usize])).and_then(|s| std::path::Path::new(&s).file_stem().map(|x| x.to_string_lossy().into_owned()))
-    }
-}
-
 impl Mixer {
     pub fn new() -> Mixer {
         let mut m = Mixer { rows: Vec::new(), master: None, read_at: 0.0, seen_at: 0.0, sliders: Vec::new(), drag: None, scroll: 0.0 };
@@ -66,40 +52,26 @@ impl Mixer {
     fn read(&mut self) {
         let mut rows = Vec::new();
         unsafe {
-            let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
-            let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else { return };
+            let Some(dev) = crate::volume::device() else { return };
             let master: Option<IAudioEndpointVolume> = dev.Activate(CLSCTX_ALL, None).ok();
             if let Some(m) = &master {
                 rows.push(Row { name: "Master".into(), level: m.GetMasterVolumeLevelScalar().unwrap_or(0.0), muted: m.GetMute().map_or(false, |b| b.as_bool()), vol: None });
             }
             self.master = master;
-            let mgr: Option<IAudioSessionManager2> = dev.Activate(CLSCTX_ALL, None).ok();
-            if let Some(list) = mgr.and_then(|m| m.GetSessionEnumerator().ok()) {
-                let n = list.GetCount().unwrap_or(0);
-                let mut seen: Vec<String> = Vec::new();
-                for i in 0..n {
-                    let Ok(ctl) = list.GetSession(i) else { continue };
-                    let Ok(ctl2) = ctl.cast::<IAudioSessionControl2>() else { continue };
-                    // Expired sessions are apps that closed.
-                    if ctl.GetState().map_or(true, |s| s == AudioSessionStateExpired) {
-                        continue;
-                    }
-                    let name = if ctl2.IsSystemSoundsSession().0 == 0 {
-                        "System sounds".to_string()
-                    } else {
-                        let pid = ctl2.GetProcessId().unwrap_or(0);
-                        match exe_name(pid) {
-                            Some(n) => crate::modules::health::friendly(&n),
-                            None => continue,
-                        }
-                    };
-                    if seen.contains(&name) {
-                        continue;
-                    }
-                    let Ok(v) = ctl.cast::<ISimpleAudioVolume>() else { continue };
-                    seen.push(name.clone());
-                    rows.push(Row { name, level: v.GetMasterVolume().unwrap_or(0.0), muted: v.GetMute().map_or(false, |b| b.as_bool()), vol: Some(v) });
+            let mut seen: Vec<String> = Vec::new();
+            for x in crate::volume::sessions(&dev) {
+                let name = match &x.exe {
+                    None => "System sounds".to_string(),
+                    Some(e) => match std::path::Path::new(e).file_stem() {
+                        Some(n) => crate::modules::health::friendly(&n.to_string_lossy()),
+                        None => continue,
+                    },
+                };
+                if seen.contains(&name) {
+                    continue;
                 }
+                seen.push(name.clone());
+                rows.push(Row { name, level: x.vol.GetMasterVolume().unwrap_or(0.0), muted: x.vol.GetMute().map_or(false, |b| b.as_bool()), vol: Some(x.vol) });
             }
         }
         self.rows = rows;

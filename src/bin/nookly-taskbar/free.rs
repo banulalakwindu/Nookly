@@ -43,6 +43,11 @@ const TRIM_MS: u128 = 3000;
 /// notch's.
 /// The first grip's key on the stage (the islands' are their sections).
 const GRIPS: u32 = 1000;
+/// The solid bar's, under the rest, and the show-desktop button's.
+const SOLID: u32 = 900;
+const CORNER: u32 = 901;
+/// How wide the button in the corner is.
+const CORNER_W: f32 = 8.0;
 const BAR_SPRINGS: comp::Springs = [(22.0, 0.8), (19.0, 0.55), (16.0, 0.62)];
 const SLIDE: (f32, f32) = (16.0, 0.72);
 
@@ -60,6 +65,10 @@ pub struct Free {
     drawn: Vec<(u32, f32, f32)>,
     /// Their springs when the bar draws them itself: (key, centre, width).
     springs: Vec<(u32, Spring, Spring)>,
+    /// All of the strip is one bar now (a window is maximized), or was until
+    /// then: it sinks into the edge.
+    solid: bool,
+    sinks: Option<Instant>,
     /// When it was last painted (None: the memory for it is given back).
     painted: Option<Instant>,
 }
@@ -217,11 +226,44 @@ impl Bar {
     }
 
     fn shade(&self) -> i32 {
-        (SHADE * self.scale).round() as i32
+        // (The solid bar reaches the windows, past the gap.)
+        let far = if self.can_solid() { SHADE.max(self.shape.gap) } else { SHADE };
+        (far * self.scale).round() as i32
+    }
+
+    pub fn solid(&self) -> bool {
+        self.free.solid
+    }
+
+    /// Along the whole edge, over all it keeps free of windows (so nothing
+    /// but the background changes: not the windows, nor what's on the bar).
+    pub fn set_solid(&mut self, on: bool) {
+        if on != self.free.solid {
+            self.free.solid = on;
+            self.free.sinks = (!on).then(Instant::now);
+            self.dirty = true;
+        }
+    }
+
+    /// The show-desktop button in the screen's far corner, in the styles
+    /// that have none of their own there.
+    fn corner(&self) -> Option<Rect> {
+        let own = self.shape.style == Style::Classic && !self.autohide();
+        (self.is_free() && !own && nookly_core::barcfg::flag(&self.settings, "bar_desktop", false)).then(|| Rect::new(self.w - CORNER_W, 0.0, CORNER_W, self.h))
+    }
+
+    /// What's seen of it: a small upright pill, longer under the mouse.
+    fn corner_mark(&self, r: Rect) -> Rect {
+        let h = if r.contains(self.mouse.0, self.mouse.1) { 34.0 } else { 24.0 };
+        Rect::new(r.r() - 6.0, self.bar_y() + (self.shape.height - h) / 2.0, 5.0, h)
     }
 
     /// The bar's shape (all of it, or its widest island), for Ambience.
     pub fn free_body(&self) -> Rect {
+        if self.free.solid {
+            let g = self.shape.gap;
+            return Rect::new(0.0, self.bar_y() - g, self.w, self.shape.height + 2.0 * g);
+        }
         let v: &[(u32, f32, f32)] = self.plan.as_ref().map_or(&[], |p| &p.isles);
         let (x, w) = v.iter().filter(|_| self.shape.style != Style::Bare).max_by(|a, b| a.2.total_cmp(&b.2)).map_or((0.0, 0.0), |i| (i.1, i.2));
         Rect::new(x, self.bar_y(), w, self.shape.height)
@@ -241,9 +283,12 @@ impl Bar {
             }
         }
         let want = if out { self.shape.height } else { 0.0 };
-        let isles = self.plan.as_ref().map(|p| p.isles.clone()).unwrap_or_default();
+        let mut isles = self.plan.as_ref().map(|p| p.isles.clone()).unwrap_or_default();
         if isles != self.free.drawn {
             self.dirty = true;
+        }
+        if self.free.solid {
+            isles = vec![(SOLID, 0.0, self.w)];
         }
         if self.live() || reduce {
             // (DWM moves it.)
@@ -301,7 +346,8 @@ impl Bar {
             Pop::App(_, x) | Pop::Overflow(_, x) | Pop::Group(_, x) | Pop::Widget(_, x) | Pop::Tray(x) | Pop::Menu(x) => x,
         };
         let up = !self.shape.top;
-        let base = if up { self.bar_y() - POP_GAP } else { self.bar_y() + self.shape.height + POP_GAP };
+        let off = POP_GAP + if self.free.solid { self.shape.gap } else { 0.0 };
+        let base = if up { self.bar_y() - off } else { self.bar_y() + self.shape.height + off };
         let g = self.pop_goal(ax, w, h, base, items::TILE, up);
         self.make_pop();
         if let Some(b) = self.pop_b.as_mut() {
@@ -369,6 +415,12 @@ impl Bar {
             }
             hits.push(Hit { rect: r, module: 0, id: items::DESKTOP, tip: "" });
         }
+        if let Some(r) = self.corner() {
+            let m = self.corner_mark(r);
+            let hot = r.contains(mouse.0, mouse.1);
+            g.fill_rr_raw(Rect::new(m.cx() - 1.0, m.y + 5.0, 2.0, m.h - 10.0), 1.0, g.theme.text.with_a(if hot { 0.95 } else { 0.5 }));
+            hits.push(Hit { rect: r, module: 0, id: items::DESKTOP, tip: "" });
+        }
         self.hits = hits;
     }
 
@@ -405,7 +457,11 @@ impl Bar {
                 self.dirty = true;
                 return Ok(());
             }
-            if bare {
+            // (Bare that can turn solid: each part is content only, rather
+            // than all of the stage, so that one bar can come under them.)
+            let solid = self.free.solid;
+            let turns = self.can_solid();
+            if bare && !solid {
                 comp::halo(&mut px, w as usize, h as usize, (1.5 * k).round() as usize, theme.bg.with_a(1.0));
             }
             let look = comp::Look {
@@ -413,7 +469,7 @@ impl Bar {
                 fill: theme.bg.with_a(theme.bg.a * self.shape.opacity),
                 glass: theme.glass,
                 light: self.glass_light,
-                bare,
+                bare: bare && !turns,
                 shadow: !classic,
                 line: match (classic, self.shape.top) {
                     (false, _) => 0,
@@ -424,13 +480,22 @@ impl Bar {
             };
             // (Classic's sides are off the screen.)
             let over = if classic { 40.0 } else { 0.0 };
+            let sinks = self.free.sinks.is_some_and(|t| t.elapsed().as_secs_f32() < 1.0);
+            let whole = solid || sinks || turns && bare;
             let mut goals: Vec<comp::Goal> = isles
                 .iter()
                 .map(|&(key, x, w)| {
                     let (x, w) = ((x * k).round() - over, (w * k).round() + over * 2.0);
-                    comp::Goal { key, x, w, h: bh, base: bar_y, from: (w * 0.6, bh), ..Default::default() }
+                    comp::Goal { key, x, w, h: bh, base: bar_y, from: (if whole { w } else { w * 0.6 }, bh), plain: solid || turns && bare, ..Default::default() }
                 })
                 .collect();
+            if solid || sinks {
+                goals.push(self.solid_goal(isles, bar_y, bh, look.radius, solid));
+            }
+            if let Some(m) = self.corner().map(|r| self.corner_mark(r)) {
+                let (x, w, h) = ((m.x * k).round(), (m.w * k).round(), (m.h * k).round());
+                goals.push(comp::Goal { key: CORNER, x, w, h, base: bar_y + (bh / 2.0).round(), up: 0.5, from: (w, h), plain: solid || turns && bare, ..Default::default() });
+            }
             // (The grips at the breaks are between the islands: each on a
             // small one of its own.)
             if isles.len() > 1 {
@@ -441,6 +506,7 @@ impl Bar {
                 }));
             }
             if let Some(s) = self.free.stage.as_mut() {
+                s.settled = turns;
                 s.paint(w, h, &px, (0.0, top))?;
                 s.go(look, &goals, &BAR_SPRINGS, still)?;
             }
@@ -455,8 +521,14 @@ impl Bar {
         let strip = self.strip();
         let h = (strip.bottom - strip.top) as f32;
         // (The breaks too, while they're moved.)
-        let parts: Vec<(Rect, f32)> = if out {
-            isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).chain(grips.iter().map(|x| (Rect::new(((x - 8.0) * k).round(), 0.0, (16.0 * k).round(), h), 0.0))).collect()
+        let parts: Vec<(Rect, f32)> = if out && self.free.solid {
+            vec![(Rect::new(0.0, 0.0, (strip.right - strip.left) as f32, h), 0.0)]
+        } else if out {
+            let corner = self.corner().map(|r| {
+                let x = (r.x * k).floor();
+                (Rect::new(x, 0.0, (strip.right - strip.left) as f32 - x, h), 0.0)
+            });
+            isles.iter().map(|&(_, x, w)| (Rect::new((x * k).round(), 0.0, (w * k).round(), h), 0.0)).chain(grips.iter().map(|x| (Rect::new(((x - 8.0) * k).round(), 0.0, (16.0 * k).round(), h), 0.0))).chain(corner).collect()
         } else if self.fullscreen {
             Vec::new()
         } else {
@@ -472,6 +544,19 @@ impl Bar {
             self.free.caught = now;
         }
         Ok(())
+    }
+
+    /// The solid bar on the stage: from as wide as what's on it to past the
+    /// screen's sides, and from the edge to the windows. Leaving, it sinks
+    /// into the edge.
+    fn solid_goal(&self, isles: &[(u32, f32, f32)], bar_y: f32, bh: f32, radius: f32, on: bool) -> comp::Goal {
+        let k = self.scale;
+        let (over, gap) = (radius + (4.0 * k).round(), (self.shape.gap * k).round());
+        let (w, h) = ((self.w * k).round() + 2.0 * over, bh + 2.0 * gap + over);
+        let (base, up) = if self.shape.top { (bar_y - gap - over, 0.0) } else { (bar_y + bh + gap + over, 1.0) };
+        let (a, b) = isles.iter().fold((f32::MAX, 0.0f32), |s, i| (s.0.min(i.1), s.1.max(i.1 + i.2)));
+        let from = if on { (((b - a).max(0.0) * k).round(), bh + gap + over) } else { (w, over * 0.5) };
+        comp::Goal { key: SOLID, x: -over, w, h, base, up, from, at: Some(((a + b) / 2.0 * k).round()).filter(|_| on), flat: true, closing: !on, ..Default::default() }
     }
 
     /// Drawn by the bar itself, all of it into its own window.
@@ -493,15 +578,28 @@ impl Bar {
                 // (From the shape to the edge, for the mouse.)
                 g.fill_rect(Rect::new(r.x, 0.0, r.w, self.h), hex(0x000000).with_a(0.012));
                 let classic = self.shape.style == Style::Classic;
-                let r = if classic { Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h) } else { *r };
+                let r = if self.free.solid {
+                    // (Its corners off the screen; as far up as the window is.)
+                    let (over, g) = (self.shape.radius + 2.0, self.shape.gap);
+                    Rect::new(r.x - over, r.y - g - over * (!self.shape.top) as u8 as f32, r.w + 2.0 * over, r.h + 2.0 * g + over)
+                } else if classic {
+                    Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h)
+                } else {
+                    *r
+                };
                 let rad = self.shape.radius.min(r.h / 2.0).min(r.w / 2.0);
                 let Some(geo) = g.round_geometry(r, rad) else { continue };
-                if self.shape.style == Style::Bare {
+                if self.shape.style == Style::Bare && !self.free.solid {
                     g.fill_geometry(&geo, col::NOTCH.with_a(0.30));
                     continue;
                 }
                 let behind = self.backdrop.clone().filter(|_| theme.glass).map(|b| (b, Rect::new(0.0, 0.0, self.w, self.h)));
                 draw_shape(&mut g, &geo, r, &theme, self.glass_light, self.shape.opacity, behind);
+            }
+            if let Some(m) = self.corner().filter(|_| !self.free.solid) {
+                g.fill_rect(m, hex(0x000000).with_a(0.012));
+                let m = self.corner_mark(m);
+                g.fill_rr_raw(Rect::new(m.x, m.y + away, m.w, m.h), 2.5, col::NOTCH.with_a(self.shape.opacity.max(0.5)));
             }
             g.push_layer(None, self.shown().powi(2));
             self.draw_content(&mut g, t);
@@ -772,7 +870,7 @@ pub fn beside_start(args: &[String]) {
 /// back all the time, to measure it moving.)
 unsafe extern "system" fn open_one(_: HWND, _: u32, id: usize, _: u32) {
     let what = OPEN.get().map_or("", String::as_str);
-    if what != "swap" && what != "hide" {
+    if what != "swap" && what != "hide" && what != "solid" {
         unsafe {
             let _ = KillTimer(None, id);
         }
@@ -799,6 +897,8 @@ unsafe extern "system" fn open_one(_: HWND, _: u32, id: usize, _: u32) {
                 let k = if matches!(b.popup, Some(Pop::App(0, _))) { 4 } else { 0 };
                 Pop::App(k, x(b, items::APP + k as u32))
             }
+            // As if a window were maximized, and not, in turn.
+            "solid" => return b.set_solid(!b.solid()),
             "hide" => {
                 b.fullscreen = !b.fullscreen;
                 b.dirty = true;
