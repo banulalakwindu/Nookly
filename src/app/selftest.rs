@@ -4691,6 +4691,10 @@ impl App {
                 MAXIMIZED_OVERRIDE.store(at as _, std::sync::atomic::Ordering::Relaxed);
                 self.update_make_room();
             }
+            // A colour for the pretend song (NOOKLY_DEMO_MUSIC).
+            20 => {
+                *crate::modules::music::ART_COLOR.lock().unwrap() = Some(hex(0xFF7A3D));
+            }
             0 => self.expanded = false,
             1 => self.open_from_hover(),
             2 => {

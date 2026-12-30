@@ -18,6 +18,7 @@ const PANEL: u32 = 4;
 const TIP: u32 = 5;
 const DOTS: u32 = 6;
 const LINE: u32 = 7;
+const TOAST: u32 = 8;
 
 /// (stiffness, damping ratio) along the edge, of the length and the depth:
 /// the notch's.
@@ -343,14 +344,15 @@ impl App {
         let target = self.target();
         let (along, depth, _) = target;
         let mode = self.mode();
-        let closed = mode == Mode::Collapsed;
+        // (Islands: an alert is an island of its own, beside the clock.)
+        let closed = mode == Mode::Collapsed || mode == Mode::Toast && self.has_isles();
         let bare = self.settings.style == NotchStyle::Bare;
         let vertical = self.edge().vertical();
         let span = if vertical { self.canvas.1 } else { self.canvas.0 };
         if closed {
             self.free.open = None;
         }
-        if closed && self.look() == NotchStyle::Pill {
+        if mode == Mode::Collapsed && self.look() == NotchStyle::Pill {
             // Stepping aside: a thin line.
             let r = self.free_rect(self.anchor, along, 5.0);
             return (vec![Isle { key: if bare { LINE } else { CLOCK }, rect: r, what: What::Line, plain: bare }], target);
@@ -369,30 +371,37 @@ impl App {
         }
         // The islands: which, and how long each is.
         let most = if self.free.all { usize::MAX } else { shape(&self.settings).most };
-        let alert = self.free.items.last().filter(|i| i.0.is_empty()).cloned();
+        let small = self.free.items.last().filter(|i| i.0.is_empty()).cloned();
+        let alert = match small {
+            _ if mode == Mode::Toast => Some((TOAST, What::Toast, along, depth)),
+            Some(a) if closed => Some((ALERT, What::Item(a.1.clone()), self.isle_len(&a.1), if vertical { 46.0 } else { 34.0 })),
+            _ => None,
+        };
         let items: Vec<(String, ShownItem)> = self.free.items.iter().filter(|i| !i.0.is_empty()).cloned().collect();
         let depth0 = if vertical { 46.0 } else { 34.0 };
         let clock = self.clock_len();
-        let mut n = items.len().min(most);
+        // (An alert takes the last one's place when there are as many as you
+        // let it have; never the clock's.)
+        let usual = items.len().min(most);
+        let mut n = usual.min(if alert.is_some() { most - 1 } else { most });
+        let more = items.len() > usual;
         let mut lens: Vec<f32> = items.iter().take(n).map(|i| self.isle_len(&i.1)).collect();
         let gap = shape(&self.settings).between;
-        while n > 1 && closed && lens.iter().sum::<f32>() + clock + gap * (n + 2) as f32 + 160.0 > span - 2.0 * SHADE {
+        let extra = alert.as_ref().map_or(0.0, |a| a.2).max(160.0);
+        while n > usize::from(alert.is_none()) && closed && lens.iter().sum::<f32>() + clock + gap * (n + 2) as f32 + extra > span - 2.0 * SHADE {
             n -= 1;
             lens.pop();
         }
         let hidden = items.len() - n;
-        let mut row: Vec<(u32, What, f32)> = Vec::new();
-        for s in around(n, hidden > 0) {
+        let mut row: Vec<(u32, What, f32, f32)> = Vec::new();
+        for s in around(n, hidden > 0 && (more || alert.is_none())) {
             row.push(match s {
-                None => (CLOCK, What::Clock, clock),
-                Some(usize::MAX) => (MORE_ISLE, What::More(hidden), if vertical { 34.0 } else { 40.0 }),
-                Some(k) => (key_of(&items[k].0), What::Item(items[k].1.clone()), lens[k]),
+                None => (CLOCK, What::Clock, clock, depth0),
+                Some(usize::MAX) => (MORE_ISLE, What::More(hidden), if vertical { 34.0 } else { 40.0 }, depth0),
+                Some(k) => (key_of(&items[k].0), What::Item(items[k].1.clone()), lens[k], depth0),
             });
         }
-        if let Some(a) = alert {
-            let len = self.isle_len(&a.1);
-            row.push((ALERT, What::Item(a.1), len));
-        }
+        row.extend(alert);
         let mut at = row.iter().position(|r| r.0 == CLOCK).unwrap_or(0);
         let mut c = self.anchor;
         if !closed {
@@ -401,15 +410,14 @@ impl App {
                 at = k;
             }
             c = oc;
-            (row[at].1, row[at].2) = (main, along);
+            (row[at].1, row[at].2, row[at].3) = (main, along, depth);
         }
         let lens: Vec<f32> = row.iter().map(|r| r.2).collect();
         let seats = seats(&lens, at, c, gap, span, SHADE);
         let isles = row
             .into_iter()
             .zip(seats)
-            .enumerate()
-            .filter_map(|(k, ((key, what, len), c))| Some(Isle { key, rect: self.free_rect(c?, len, if k == at { depth } else { depth0 }), what, plain: false }))
+            .filter_map(|((key, what, len, deep), c)| Some(Isle { key, rect: self.free_rect(c?, len, deep), what, plain: false }))
             .collect();
         (isles, target)
     }
@@ -524,7 +532,13 @@ impl App {
         self.gfx.set_view(if live { Some(part) } else { None }, k);
         self.gfx.begin(k);
         crate::ui::note_hovers(true);
-        for i in &isles {
+        let glow = self.glow_isle().map(|(k, c)| (k, c, self.glow_level(t)));
+        // (The panel over the others.)
+        let (over, under): (Vec<&Isle>, Vec<&Isle>) = isles.iter().partition(|i| matches!(i.what, What::Panel));
+        if let Some((key, c, level)) = glow.filter(|_| !live) {
+            self.draw_glow_plain(key, c, level);
+        }
+        for i in under.into_iter().chain(over) {
             self.hits.push(Hit { rect: i.rect, module: APP_HIT, id: u32::MAX, tip: "" });
             if live {
                 self.draw_isle(i, t);
@@ -556,14 +570,14 @@ impl App {
             self.request_frame();
             return;
         }
-        if let Err(e) = self.show_free(part, dots_r, bare) {
+        if let Err(e) = self.show_free(part, dots_r, bare, glow) {
             self.no_stage(e);
         }
     }
 
     /// Hand the painted part to the compositor, and send the shapes where
     /// they go.
-    fn show_free(&mut self, part: Rect, dots: Option<Rect>, bare: bool) -> windows::core::Result<()> {
+    fn show_free(&mut self, part: Rect, dots: Option<Rect>, bare: bool, glow: Option<(u32, Color, f32)>) -> windows::core::Result<()> {
         let k = self.scale;
         let (pw, ph) = (self.gfx.pw, self.gfx.ph);
         let x0 = ((part.x * k).floor() as i32 - 4).clamp(0, pw - 1);
@@ -628,6 +642,8 @@ impl App {
                 CLOCK => ((g.w * 0.6, g.h), None),
                 PANEL if vertical => ((40.0 * k, 100.0 * k), None),
                 PANEL => ((200.0 * k, 32.0 * k), None),
+                TOAST if vertical => ((clock.w, clock.w), Some(mid(&clock))),
+                TOAST => ((clock.h, clock.h), Some(mid(&clock))),
                 _ => ((deep, deep), Some(mid(&clock))),
             };
             goals.push(comp::Goal { plain: i.plain, from, at, ..g });
@@ -643,6 +659,7 @@ impl App {
         if let Some(s) = self.free.stage.as_mut() {
             s.paint(w as u32, h as u32, &px, (x0 as f32, y0 as f32))?;
             s.go(look, &goals, &springs, still)?;
+            s.glow(glow)?;
         }
         // The notch's own window: the mouse, on the shapes and from there to
         // the edge.
@@ -672,6 +689,38 @@ impl App {
             self.free.caught = now;
         }
         Ok(())
+    }
+
+    /// The song's colour around what shows it: around which, and the colour.
+    /// (Not in Bare: there's no shape for it to be around.)
+    pub(super) fn glow_isle(&self) -> Option<(u32, Color)> {
+        if self.settings.extra.get("album_glow").is_none_or(|v| v != "1") || self.settings.style == NotchStyle::Bare || self.mode() == Mode::Expanded {
+            return None;
+        }
+        let music = self.modules.iter().position(|m| m.live_id() == "music")?;
+        let key = if self.has_isles() {
+            self.free.isles.iter().find(|i| matches!(&i.what, What::Item(ShownItem::Live(m) | ShownItem::W(_, m)) if *m == music))?.key
+        } else {
+            self.free.isles.iter().find(|i| i.key == CLOCK && matches!(i.what, What::Closed)).filter(|_| self.shown_owner() == Some(music))?.key
+        };
+        Some((key, (*crate::modules::music::ART_COLOR.lock().unwrap())?))
+    }
+
+    /// How strong it is now: with the beat, and steady when nothing plays.
+    fn glow_level(&mut self, t: f64) -> f32 {
+        let playing = self.modules.iter().any(|m| m.live_id() == "music" && m.animating());
+        if playing && !reduce_motion(&self.settings) { self.beat_level(t) } else { 0.3 }
+    }
+
+    /// The same, drawn by the notch.
+    fn draw_glow_plain(&mut self, key: u32, c: Color, level: f32) {
+        let Some((_, x, _)) = self.free.springs.iter().find(|s| s.0 == key).copied() else { return };
+        let r = self.free_rect(x[0], x[1], x[2]);
+        let rad = shape(&self.settings).radius.min(r.w / 2.0).min(r.h / 2.0);
+        for k in 0..8 {
+            let f = 1.0 - k as f32 / 8.0;
+            self.gfx.stroke_rr_raw(r, rad, c.with_a((0.5 + 0.5 * level) * 0.2 * f * f), 3.0 + k as f32 * 6.0);
+        }
     }
 
     /// The panel's background, while Bare is closed (so the look, and all
@@ -807,6 +856,17 @@ impl App {
         }
         // The mouse stays on the panel, wherever that has to go.
         let half = if vertical { 80.0 } else { 170.0 };
+        // From another island: the panel goes over there, with what's in it,
+        // and the island it leaves takes this one's shape.
+        if let Some(from) = self.free.isles.iter().find(|p| matches!(p.what, What::Panel)).map(|p| p.key).filter(|&k| self.expanded && k != i.key) {
+            for s in self.free.springs.iter_mut() {
+                s.0 = if s.0 == from { i.key } else if s.0 == i.key { from } else { s.0 };
+            }
+            let still = reduce_motion(&self.settings);
+            if let Some(Err(e)) = self.free.stage.as_mut().map(|s| s.swap(from, i.key, still)) {
+                dlog(format!("compositor: {e}"));
+            }
+        }
         self.free.open = Some((i.key, c.clamp(m - half, m + half)));
     }
 
@@ -974,6 +1034,22 @@ impl App {
         self.step_free(1.0);
         let back = self.free.isles.iter().any(|i| i.key == MORE_ISLE);
         say(all && back, "islands: resting on +N shows all of them, leaving puts them back");
+        // An alert: an island of its own, in the last one's place; the clock
+        // stays. A small one too.
+        let count = |a: &App| a.free.isles.iter().filter(|i| matches!(i.what, What::Item(_)) && i.key != ALERT).count();
+        let card = Toast::new("demo", glyph::BELL, col::ACCENT, "Test", "An alert");
+        self.toast = Some((card, f64::MAX));
+        self.step_free(1.0);
+        let clock = self.free.isles.iter().any(|i| i.key == CLOCK && matches!(i.what, What::Clock) && i.rect.w == self.clock_len());
+        let big = self.free.isles.iter().find(|i| i.key == TOAST).is_some_and(|i| matches!(i.what, What::Toast) && i.rect.w == 380.0 && i.rect.r() < self.canvas.0);
+        let three = count(self) == 3;
+        self.toast = None;
+        self.free.items.push((String::new(), ShownItem::W(w(9), usize::MAX)));
+        self.step_free(1.0);
+        let small = self.free.isles.iter().any(|i| i.key == ALERT) && self.free.isles.iter().any(|i| matches!(i.what, What::Clock)) && count(self) == 3;
+        self.free.items.pop();
+        self.step_free(1.0);
+        say(clock && big && three && small && count(self) == 4, "islands: an alert is an island of its own, in the last one's place, and the clock stays");
         self.free.items.clear();
         self.free.leaving.clear();
         self.step_free(1.0);

@@ -101,7 +101,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
 
 /// A shadow to stretch around the shape (nine parts): premultiplied BGRA.
 /// `hollow`: none under the shape itself (it can be seen through).
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, hollow: bool) -> Vec<u8> {
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, fall: f32, hollow: bool, c: Color) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -110,11 +110,11 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, hollow: bool) -
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            let mut soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * strength;
+            let mut soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powf(fall) * strength;
             if hollow {
                 soft *= (d + 0.5).clamp(0.0, 1.0);
             }
-            out.extend_from_slice(&[0, 0, 0, (soft.clamp(0.0, 1.0) * 255.0).round() as u8]);
+            out.extend([c.b, c.g, c.r, 1.0].map(|v| (v * soft.clamp(0.0, 1.0) * 255.0).round() as u8));
         }
     }
     out
@@ -252,6 +252,9 @@ struct Blob {
     /// The content: its picture is the stage's, moved to this shape's part.
     art: SpriteVisual,
     brush: CompositionSurfaceBrush,
+    body: ContainerVisual,
+    /// A soft light around it: its colour, and how bright it is.
+    glow: Option<(Color, SpriteVisual, f32)>,
 }
 
 pub struct Stage {
@@ -497,6 +500,104 @@ impl Stage {
         props.StartAnimation(h!("a"), &a)
     }
 
+    /// Two shapes trade places: each goes on as the other, from where it is
+    /// (`b` over the rest). `still`: they fade in where they go instead.
+    pub fn swap(&mut self, a: u32, b: u32, still: bool) -> Result<()> {
+        for k in self.blobs.iter_mut() {
+            k.goal.key = if k.goal.key == a { b } else if k.goal.key == b { a } else { continue };
+            if k.goal.key == b {
+                self.root.Children()?.Remove(&k.root)?;
+                self.root.Children()?.InsertAtTop(&k.root)?;
+            }
+            if still {
+                let f = self.s.c.CreateScalarKeyFrameAnimation()?;
+                f.InsertKeyFrame(0.0, 0.0)?;
+                f.InsertKeyFrame(1.0, 1.0)?;
+                f.SetDuration(TimeSpan { Duration: 1_800_000 })?;
+                k.root.StartAnimation(h!("Opacity"), &f)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Light around this shape, this bright (0 to 1), and around no other.
+    /// Only a change costs anything.
+    pub fn glow(&mut self, on: Option<(u32, Color, f32)>) -> Result<()> {
+        let Some(look) = self.look else { return Ok(()) };
+        for i in 0..self.blobs.len() {
+            let want = on.filter(|o| o.0 == self.blobs[i].goal.key);
+            let b = &self.blobs[i];
+            let (to, ms) = match (want, &b.glow) {
+                (None, None) => continue,
+                (None, Some(g)) if g.2 < 0.0 => continue,
+                (None, Some(_)) => {
+                    // (Back over the others: it can be the one that opens.)
+                    self.root.Children()?.Remove(&b.root)?;
+                    self.root.Children()?.InsertAtTop(&b.root)?;
+                    (-1.0, 200)
+                }
+                (Some((_, c, level)), g) => {
+                    if g.as_ref().is_none_or(|g| g.0 != c) {
+                        let v = self.light(b, &look, c)?;
+                        if let Some(old) = &g {
+                            b.root.Children()?.Remove(&old.1)?;
+                        }
+                        self.blobs[i].glow = Some((c, v, -1.0));
+                    }
+                    let was = self.blobs[i].glow.as_ref().map_or(-1.0, |g| g.2);
+                    if (was - level).abs() < 0.01 {
+                        continue;
+                    }
+                    if was < 0.0 {
+                        // Under the others: it only falls between them.
+                        let r = &self.blobs[i].root;
+                        self.root.Children()?.Remove(r)?;
+                        self.root.Children()?.InsertAtBottom(r)?;
+                    }
+                    (level, if was < 0.0 { 300 } else { 70 })
+                }
+            };
+            if let Some(g) = &mut self.blobs[i].glow {
+                g.2 = to;
+            }
+            let a = self.s.c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(1.0, to)?;
+            a.SetDuration(TimeSpan { Duration: ms * 10_000 })?;
+            self.blobs[i].props.StartAnimation(h!("l"), &a)?;
+        }
+        Ok(())
+    }
+
+    /// The light itself: between the shape's shadow and its body.
+    fn light(&self, b: &Blob, l: &Look, col: Color) -> Result<SpriteVisual> {
+        let c = &self.s.c;
+        // (As round as the shape is where it rests.)
+        let (reach, corner) = ((26.0 * l.scale).round(), (l.radius.min(b.goal.w.min(b.goal.h) / 2.0).round() - 1.0).max(2.0));
+        let inset = reach + corner;
+        let n = inset as u32 * 2 + 2;
+        let px = shadow_pixels(n, reach, corner, 1.0, 1.7, l.glass || l.fill.a < 0.99, col);
+        let pic = self.s.graphics.CreateDrawingSurface(Size { Width: n as f32, Height: n as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        fill(&pic, &self.s.ctx, n, n, &px)?;
+        let nine = c.CreateNineGridBrush()?;
+        nine.SetInsets(inset)?;
+        let whole = c.CreateSurfaceBrushWithSurface(&pic)?;
+        whole.SetStretch(CompositionStretch::Fill)?;
+        nine.SetSource(&whole)?;
+        let v = c.CreateSpriteVisual()?;
+        v.SetBrush(&nine)?;
+        for (name, e) in [
+            (h!("Offset"), format!("Vector3(g.x - Max(g.w, 0) * {} - {reach}, g.b - g.u * Max(g.h, 0) - {reach}, 0)", (b.goal.hold + 1.0) / 2.0)),
+            (h!("Size"), format!("Vector2(Max(g.w, 0) + {r}, Max(g.h, 0) + {r})", r = reach * 2.0)),
+            (h!("Opacity"), format!("Clamp((Min(g.w, g.h) - {}) / 2, 0, 1) * Clamp(0.5 + 0.5 * g.l, 0, 1)", corner * 2.0)),
+        ] {
+            let a = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+            a.SetReferenceParameter(h!("g"), &b.props)?;
+            v.StartAnimation(name, &a)?;
+        }
+        b.root.Children()?.InsertBelow(&v, &b.body)?;
+        Ok(v)
+    }
+
     /// Move everything this far down (off the screen's edge, or back).
     pub fn slide(&mut self, y: f32, spring: (f32, f32), still: bool) -> Result<()> {
         if y == self.slide {
@@ -539,6 +640,7 @@ impl Stage {
             (h!("a"), if g.plain { 0.0 } else { 1.0 }),
             (h!("tw"), g.w),
             (h!("th"), g.h),
+            (h!("l"), -1.0),
         ] {
             props.InsertScalar(name, v)?;
         }
@@ -571,7 +673,7 @@ impl Stage {
             let see = l.glass || l.fill.a < 0.99;
             let down = if see { 0.0 } else { k.round() };
             let n = inset as u32 * 2 + 2;
-            let px = shadow_pixels(n, reach, corner, if l.glass && l.light { 0.30 } else { 0.55 }, see);
+            let px = shadow_pixels(n, reach, corner, if l.glass && l.light { 0.30 } else { 0.55 }, 3.0, see, crate::gfx::hex(0));
             let pic = self.s.graphics.CreateDrawingSurface(Size { Width: n as f32, Height: n as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
             fill(&pic, &self.s.ctx, n, n, &px)?;
             let nine = c.CreateNineGridBrush()?;
@@ -678,7 +780,7 @@ impl Stage {
         }
         self.root.Children()?.InsertAtTop(&root)?;
         // (Not on its way yet: `go` sends it.)
-        Ok(Blob { goal: Goal { x: f32::NAN, ..g }, props, root, art, brush })
+        Ok(Blob { goal: Goal { x: f32::NAN, ..g }, props, root, art, brush, body, glow: None })
     }
 }
 

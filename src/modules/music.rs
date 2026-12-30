@@ -218,7 +218,7 @@ fn spawn_media(shared: Arc<Mutex<MediaInfo>>, rx: Receiver<Cmd>, tx: Sender<Cmd>
             }
             let mut info = poll(&mgr, &shared, &mut art);
             if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
-                info = MediaInfo::default();
+                info = if cfg!(feature = "selftest") && std::env::var_os("NOOKLY_DEMO_MUSIC").is_some() { demo_media() } else { MediaInfo::default() };
             }
             let now = mgr.GetCurrentSession().ok();
             if heard.as_ref().map(|h| &h.s) != now.as_ref() {
