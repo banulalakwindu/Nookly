@@ -23,7 +23,7 @@ Free, open source, private, and light enough that you'll forget it's running.</p
 | | |
 |---|---|
 | **~3.6 MB** | The whole download, with the taskbar and Ambience inside: small programs, with no runtime, framework or browser engine to install alongside it |
-| **~30 MB of memory** | In everyday use, opening it and switching panels (about 15 MB at rest, as Task Manager shows it); much less than a browser tab |
+| **~30 MB of memory** | In everyday use, opening it and switching panels (about 13 MB at rest, as Task Manager shows it); much less than a browser tab |
 | **Under 0.5% CPU at rest** | It wakes for what happens (a song changes, you hover, a window moves), and sleeps the rest of the time |
 | **Only what you switch on** | A feature that's off doesn't run at all |
 
@@ -75,7 +75,7 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 
 **Only if you want it.** The taskbar comes with Nookly, switched off: until you turn it on in **Settings > Taskbar** nothing of it runs, so it takes no memory and no CPU. It updates together with Nookly.
 
-**When it's on**, it's a separate small process (under 0.1% CPU at rest and 15 to 40 MB of memory), so a problem in it can never take the notch down. Windows' own taskbar is hidden while it runs and always comes back: when you switch it off, when it quits, and even if it crashes, the notch puts Windows' taskbar back.
+**When it's on**, it's a separate small process (at rest under 0.1% of the whole processor and about 15 to 20 MB of memory), so a problem in it can never take the notch down. Windows' own taskbar is hidden while it runs and always comes back: when you switch it off, when it quits, and even if it crashes, the notch puts Windows' taskbar back.
 
 **What's on it**
 - **Start, Search, your apps** (pinned and running, with live window previews; rest on one to see that window on the screen), app **collections** (drag one app onto another), and a ⋯ tile for the apps that don't fit. Drag apps into any order, into and out of the ⋯ tile too.
