@@ -20,11 +20,11 @@ Nookly puts a small notch at the top of your screen. Rest the mouse on it and it
 
 Inside you choose what you want: music with synced lyrics, your calendar with a Join button for meetings, notes, to-do, timers and Pomodoro, weather, a volume mixer, clipboard history, a file shelf, countdowns, health reminders, prayer times, and tools such as a colour picker, calculator, converter and QR codes. What you switch off doesn't run at all.
 
-Make it yours: five notch styles, ten themes plus Liquid Glass and your own colours, on any edge of any screen.
+Make it yours: eight notch styles, ten themes plus Liquid Glass and your own colours, on any edge of any screen.
 
 Two extras are included, and both are off until you switch them on in Settings:
 
-Nookly Taskbar shows a taskbar in the notch's shape and theme, with live widgets, in place of Windows' own. Switch it off, or close Nookly, and the Windows taskbar comes back as it was.
+Nookly Taskbar shows a taskbar in the notch's shape and theme, or in one of four other styles, with live widgets, in place of Windows' own. Switch it off, or close Nookly, and the Windows taskbar comes back as it was.
 
 Nookly Ambience (beta) lets snow, rain, petals, leaves or sand drift over your desktop and settle on the edges of your windows. It never takes a click.
 

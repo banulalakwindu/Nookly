@@ -2,6 +2,44 @@
 
 Versions 0.1.x below were released before the Nookly name.
 
+## 1.1.0: New shapes, and everything in one download
+
+**One download**
+
+- **Nookly Taskbar and Nookly Ambience come with Nookly**, switched off: nothing else to download, and they always match its version. If you use them already, they stay on as they were. What's off still doesn't run at all.
+- **One way to update**, whether Nookly is from GitHub or from the Microsoft Store: a new version is offered once in the notch, and after that a green dot and an **Update to** button wait in Settings > General until you're ready.
+- **Nookly is in the Microsoft Store**, as [Nookly Notch](https://apps.microsoft.com/detail/9P2F8T5G3KW2).
+
+**The notch**
+
+- **Three new styles** (Settings > Appearance): **Floating**, a rounded pill a little off the edge; **Islands**, the clock with an island beside it for each thing that runs; and **Bare**, only the text. Choose how far they float and how round they are, or let them match your taskbar.
+- **Islands open cards of their own**: rest on one and a small card with just that thing opens under it. Short alerts are a small pill in the row.
+- **Toggles**: Energy saver, where Windows has it.
+
+**Nookly Taskbar**
+
+- **Four new styles** (Settings > Taskbar > Style) beside Notch: **Islands**, **Floating**, **Classic** and **Bare**, with their thickness, corners, gap and background, on **any edge of the screen**, the sides too.
+- **Sections of your own**: as many as you like, named, each with its width, scrolling or shrinking when full. Split your pinned apps between them, and drag whole islands on the bar.
+- **Colours from your wallpaper**, if you like. The picture stays on your PC.
+- **Off until you want them**: a solid bar while a window is maximized, the wheel over an app for only its volume, a show-desktop button in every style, and auto-hide for each screen by itself.
+- **A guard** puts Windows' own taskbar back even if Nookly Taskbar is ended from outside.
+
+**Nookly Ambience (beta)**
+
+- Snow, sand, petals and leaves **fall as the real ones do**, and raindrops have real sizes and speeds.
+- **Much lighter**, and each screen is drawn by the graphics card it's plugged into.
+- Petals and leaves keep falling: they used to stop once many had landed.
+
+**Lighter and smoother**
+
+- **Nookly sleeps until something is due**, instead of looking every second.
+- Opening, closing and switching panels run more smoothly on fast screens.
+
+**Fixed**
+
+- **Screen recording**: with Liquid Glass, a recorder could refuse to start and say Nookly was preventing it.
+- **Toggles**: Wi-Fi and Bluetooth didn't change on the panel while the notch stayed open.
+
 ## 1.0.3: A better Settings window
 
 - **Settings in Liquid Glass**: with that theme, the Settings window is real glass too, like the notch: a blurred view of what's behind it that follows as you drag it, light over bright windows and dark over dark ones. Before, it was plain black.

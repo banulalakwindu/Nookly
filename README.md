@@ -14,7 +14,7 @@ Free, open source, private, and light enough that you'll forget it's running.</p
   <a href="CHANGELOG.md">What's new</a>
 </p>
 
-<p align="center"><b>~2 MB</b> download · <b>~30 MB</b> RAM · <b>under 0.5%</b> CPU at rest</p>
+<p align="center"><b>~3.5 MB</b> download · <b>~30 MB</b> RAM · <b>under 0.5%</b> CPU at rest</p>
 
 <p align="center"><img src="docs/images/hero.png" alt="Nookly: every panel at a glance" width="100%"></p>
 
@@ -22,18 +22,18 @@ Free, open source, private, and light enough that you'll forget it's running.</p
 
 | | |
 |---|---|
-| **~2 MB** | The whole download: one small program, with no runtime, framework or browser engine to install alongside it |
+| **~3.5 MB** | The whole download, with the taskbar and Ambience inside: small programs, with no runtime, framework or browser engine to install alongside it |
 | **~30 MB of memory** | In everyday use, opening it and switching panels (about 15 MB at rest, as Task Manager shows it); much less than a browser tab |
-| **Under 0.5% CPU at rest** | It wakes for what happens (a song changes, you hover, a window moves), has a short look once a second, and sleeps the rest of the time |
+| **Under 0.5% CPU at rest** | It wakes for what happens (a song changes, you hover, a window moves), and sleeps the rest of the time |
 | **Only what you switch on** | A feature that's off doesn't run at all |
 
 ## Why Nookly
 
 - **Everything one hover away.** Rest the mouse on the notch and it opens; move away and it tucks itself back. Or press **Win+Alt+N** from anywhere.
 - **Only what you want.** Start from a preset (Minimal, Student, Work, Everything) and switch every feature on or off. What's off doesn't run at all.
-- **Tiny and light.** A ~2 MB download that uses about 30 MB of memory and next to no CPU while it rests. Written in Rust, drawn on the GPU.
+- **Tiny and light.** A ~3.5 MB download that uses about 30 MB of memory and next to no CPU while it rests. Written in Rust, drawn on the GPU.
 - **Yours alone.** No account, no ads, no tracking. Your data is plain text on your PC.
-- **Made to look good.** Five notch styles, ten themes plus Liquid Glass and your own, on any edge of any screen.
+- **Made to look good.** Eight notch styles, ten themes plus Liquid Glass and your own, on any edge of any screen.
 - **Settings in its own window.** Every setting in one place, grouped, with a master switch to turn the notch on or off. The installer, uninstaller, About and tray menu wear the same style.
 
 ## What's inside
@@ -63,7 +63,7 @@ Free, open source, private, and light enough that you'll forget it's running.</p
 
 And more: **Downloads finished** (click to open), **Mirror** (a camera check before calls), **System monitor**, **Water reminder**, **mic and camera dots**, **smart hide** that steps aside for windows under it, **profiles** (Home, Work, Focus), mouse shortcuts on the closed notch (scroll for volume or brightness, middle-click to pause), and **export / import** of your settings.
 
-## Nookly Taskbar (optional add-on)
+## Nookly Taskbar (optional)
 
 A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liquid Glass included), that grows and shrinks to fit what's on it. **[See it and try a demo on its own page](https://banulalakwindu.github.io/Nookly/taskbar.html).**
 
@@ -71,7 +71,7 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 
 <img src="docs/images/taskbar-widgets.png" alt="Nookly Taskbar widgets: every widget at every size">
 
-**Only if you want it.** The taskbar is a separate add-on of under 1 MB. It isn't part of the Nookly download, so if you don't install it, it takes **no space, no memory and no CPU** at all: Nookly stays exactly as light as before. To get it, open **Settings > Taskbar > Download taskbar**: Nookly fetches the add-on of its own version from the GitHub release, checks it against the release's SHA-256, installs it next to itself and switches it on. When Nookly updates, the add-on updates with it. **Remove taskbar** in the same place deletes it again.
+**Only if you want it.** The taskbar comes with Nookly, switched off: until you turn it on in **Settings > Taskbar** nothing of it runs, so it takes no memory and no CPU. It updates together with Nookly.
 
 **When it's on**, it's a separate small process (under 0.1% CPU at rest and 15 to 40 MB of memory), so a problem in it can never take the notch down. Windows' own taskbar is hidden while it runs and always comes back: when you switch it off, when it quits, and even if it crashes, the notch puts Windows' taskbar back.
 
@@ -85,19 +85,20 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 - **Like Windows on the right**: hidden icons (Nookly's own tray, with every app's tray icon; left- and right-clicks work as usual), keyboard language, Wi-Fi / sound / battery, the date and time, and notifications.
 - **32 widgets in five groups** (Time & date, System, Weather & sky, Media & money, Your day), each in up to four sizes (S, M, L, W); the bigger the size, the more it shows. Clock with a live dial and the sun's path, Date with your week, Date & Time, **World clock**, Day and Year progress, **CPU & memory** as two live graphs, CPU, Memory, Network, Free space, Battery, Wi-Fi, Volume, Microphone, Bluetooth, Keyboard language, Recycle Bin, Light / dark, **Weather** with the next hours, **Sunrise & sunset**, **Moon**, Now playing with dancing bars, **Currency** (today's rate and change), Tasks, Focus, Water, Screen time, Countdown, Next prayer and **Quote of the day**.
 - **Every widget opens its own view** in a bubble that grows out of it (hover or click): a big clock with sunrise and sunset, a month calendar, the day's sky, the year by month, graphs for a minute of CPU, memory and network, your drives, world cities you pick, the currency pairs, the moon's next phases, and the matching panel for music, weather, tasks and more. Buttons inside go straight to the right Windows settings page.
-- **Your layout**: one list in **Settings > Taskbar > Layout**. Pin anything (Start, the clock, a widget) at the left or right end, or let it sit in the middle, which scrolls with the mouse wheel when it doesn't all fit. Drag to reorder; if a pin wouldn't fit, Settings says so instead of hiding it.
+- **Five styles** (**Settings > Taskbar > Style**): **Notch**, **Islands**, **Floating**, **Classic** and **Bare**, and all but Notch have options: thickness, corners, the gap from the edge, how solid it is, and which edge of the screen (bottom, top, left or right). **Colours from your wallpaper**, if you like.
+- **Your layout**: one list in **Settings > Taskbar > Sections**, in as many sections as you want, each with its own width. On the bar itself you can drag a whole island past the others. Drag things into the order you like, split your pinned apps between sections, and choose whether a full section scrolls or shrinks.
 - **Auto-hide** (and it comes out with the Windows key), or always there at full width, with maximized windows stopping above it; **open on hover or click**, three sizes, centred or left, and the **same theme as the notch or one of its own**.
 - **Separate from the notch**: hiding a feature's notch panel never takes its widget off the taskbar; use either, or both.
 
-## Nookly Ambience (optional add-on, beta)
+## Nookly Ambience (optional, beta)
 
 Weather on your desktop that knows where your windows are: **snow** piles up on their top edges and rounds off at the corners, **rain** splashes, runs round the corners and trickles down their sides, **petals** and **leaves** flutter down and rest on them, and **sand** falls straight in still air and drifts in the wind. Mix them and they act on each other: rain melts snow, darkens sand and makes petals stick. Pick one or more, how much, and the wind (still, either way, or stormy). Drag a window and what lies on it goes along, or is shaken off; your pointer stirs it, and moving along an edge pushes what lies there ahead of it and off the corner, further the faster you go. **[See it on its own page](https://banulalakwindu.github.io/Nookly/ambience.html).**
 
-**Only if you want it.** It's a separate add-on of about 0.4 MB that isn't part of the Nookly download: **Settings > Ambience > Download Ambience** fetches it from this version's GitHub release (checked against its SHA-256), and **Remove Ambience** deletes it. While it's on it's its own small process: it never takes a click, draws on the GPU, uses a little CPU while things fall (about 2% of a 12-thread PC on two screens at Heavy and 60 fps), and draws nothing while a game or video fills the screen or once everything has settled.
+**Only if you want it.** It comes with Nookly, switched off, in **Settings > Ambience**. While it's on it's its own small process: it never takes a click, draws on the GPU, uses a little CPU while things fall, and draws nothing while a game or video fills the screen or once everything has settled.
 
 ## Settings, in its own window
 
-Click the gear in the notch, right-click the notch or click the tray icon. Three tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), **Taskbar**, for the optional taskbar add-on (download, General, Layout, Apps, Theme and Add widgets), and **Ambience** (beta), for the optional desktop weather add-on. Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
+Click the gear in the notch, right-click the notch or click the tray icon. Three tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), **Taskbar**, for the optional taskbar (General, Style, Sections, Apps, Theme, Add widgets and Other screens), and **Ambience** (beta), for the optional desktop weather. Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
 
 <img src="docs/images/settings.png" alt="Settings window">
 
@@ -112,39 +113,39 @@ Click the gear in the notch, right-click the notch or click the tray icon. Three
 | | |
 |---|---|
 | <img src="docs/images/styles.png" alt="Notch styles"> | <img src="docs/images/positions.png" alt="Any edge"> |
-| **Five styles**: Full, Slim, Compact, Pill, Hidden | **Any edge** of any screen |
+| **Eight styles**: Full, Slim, Compact, Pill, Hidden, Floating, Islands, Bare | **Any edge** of any screen |
 
 <img src="docs/images/windows.png" alt="Nookly's own install, uninstall, About and tray menu windows">
 
 ## Install
 
-1. Download `NooklySetup-<version>.exe` from [Releases](https://github.com/banulalakwindu/Nookly/releases/latest) or the [website](https://banulalakwindu.github.io/Nookly/).
-2. Run it. Nookly's own install window installs it just for you, no admin rights needed: pick Start with Windows, a desktop shortcut and update checks, then **Install**.
+1. Get **Nookly Notch** from the [Microsoft Store](https://apps.microsoft.com/detail/9P2F8T5G3KW2), which installs and updates it for you. Or download `NooklySetup-<version>.exe` from [Releases](https://github.com/banulalakwindu/Nookly/releases/latest) or the [website](https://banulalakwindu.github.io/Nookly/).
+2. Run the installer. Nookly's own install window installs it just for you, no admin rights needed: pick Start with Windows, a desktop shortcut and update checks, then **Install**.
 3. A short welcome tour helps you pick the look, the colour and what you want in it.
 
-Updates arrive in the notch, with one click to install. To remove it, use **Settings > Apps > Nookly > Uninstall** or **Uninstall Nookly...** in the tray menu: both open Nookly's own uninstall window.
+Updates arrive in the notch, with one click to install, from the Store or from GitHub. To remove it, use **Settings > Apps > Nookly > Uninstall** or **Uninstall Nookly...** in the tray menu: both open Nookly's own uninstall window.
 
-**"Windows protected your PC"?** Nookly isn't code-signed yet: click **More info** > **Run anyway**. Windows 11's *Smart App Control* blocks every unsigned app; the only way past it is to turn it off in Windows Security > App & browser control.
+**"Windows protected your PC"?** The installer from GitHub isn't code-signed yet (the Store's version is): click **More info** > **Run anyway**. Windows 11's *Smart App Control* blocks every unsigned app; the only way past it is to turn it off in Windows Security > App & browser control.
 
 ## Private by design
 
-Everything Nookly keeps is plain text in `%APPDATA%\Nookly`. It goes online only for lyrics (LRCLIB), update checks (GitHub), and, only if you turn them on, the weather (Open-Meteo), your calendar link, currency rates (open.er-api.com, once a day) and the add-ons' downloads (GitHub). Sunrise, sunset, the moon and world clocks are worked out on your PC. Clipboard history and notifications are off until you switch them on. Read the [privacy policy](PRIVACY.md).
+Everything Nookly keeps is plain text in `%APPDATA%\Nookly`. It goes online only for lyrics (LRCLIB), update checks (GitHub), and, only if you turn them on, the weather (Open-Meteo), your calendar link and currency rates (open.er-api.com, once a day). Sunrise, sunset, the moon and world clocks are worked out on your PC. Clipboard history and notifications are off until you switch them on. Read the [privacy policy](PRIVACY.md).
 
 ## Build it yourself
 
 Needs Rust (stable) with the MSVC toolchain and Visual Studio's C++ build tools; `rust-toolchain.toml` picks the toolchain for you.
 
 ```powershell
-cargo build --release                       # target\release\nookly.exe, nookly-taskbar.exe and nookly-ambience.exe (the add-ons)
+cargo build --release                       # target\release\nookly.exe, nookly-taskbar.exe and nookly-ambience.exe
 cargo run --release --features selftest --bin nookly -- --selftest   # headless checks
-.\build.ps1                                 # build + icon + self-test + installer (the same exe as NooklySetup-<version>.exe)
+.\build.ps1                                 # build + icon + self-test + installer (all three in one NooklySetup-<version>.exe)
 python docs\tools\make_images.py shots      # the screenshots in this README
 python docs\tools\make_logo.py              # the logo and icons
 ```
 
 Each feature is one file in `src/modules/` implementing the `Module` trait: copy `src/modules/example.rs` and register it in `modules::all()`.
 
-**Releases and the website** are automatic. The site in `docs/` goes live after every push to `main`. To release, raise `version` in `Cargo.toml`, add a `## <version>` section to `CHANGELOG.md` and push: GitHub Actions builds the installer and the add-ons (`NooklyTaskbar-<version>.exe`, `NooklyAmbience-<version>.exe`) from the source, tags it and publishes the release.
+**Releases and the website** are automatic. The site in `docs/` goes live after every push to `main`. To release, raise `version` in `Cargo.toml`, add a `## <version>` section to `CHANGELOG.md` and push: GitHub Actions builds the installer, with the taskbar and Ambience inside, from the source, tags it and publishes the release.
 
 ## Contributing
 

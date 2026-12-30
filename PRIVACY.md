@@ -48,7 +48,7 @@ them when you uninstall it.
 - **An app's recent files and tasks** (only with the optional taskbar): read
   from Windows' own lists when you open the app's menu, and not kept. If
   recent files are off in Windows, there are none here either.
-- **Nookly Ambience** (only with the optional Ambience add-on): where your
+- **Nookly Ambience** (only while the optional Ambience is on): where your
   windows and taskbars are on the screen (their rectangles, never what's in
   them), to land snow and leaves on their edges; and, while **Your pointer
   stirs it** is on, where your pointer is and whether its button is down.

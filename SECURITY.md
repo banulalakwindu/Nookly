@@ -19,7 +19,7 @@ like it.
 
 - Nookly runs as your user, with no admin rights, and installs only to
   `%LOCALAPPDATA%\Programs\Nookly`.
-- The in-app updater checks every download (the taskbar add-on too)
+- The in-app updater checks every download
   against the SHA-256 published with the GitHub release, and refuses what
   it can't check.
 - Everything Nookly stores is plain text in `%APPDATA%\Nookly`; see

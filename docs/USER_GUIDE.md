@@ -54,7 +54,7 @@
 <img src="images/positions.png" alt="Positions">
 
 - **Right-click and drag** the notch. It snaps to the nearest edge of whichever screen the mouse is on: top, bottom, left or right. Let go to place it.
-- Or open **Settings** and pick an edge under **Position**. **Center** puts it back in the middle.
+- Or open **Settings > Appearance** and pick an edge under **Position**. **Center** puts it back in the middle.
 - On the left and right edges the closed notch becomes a vertical tab. Panels always open upright.
 - A plain right-click (without dragging) opens Settings.
 
@@ -71,6 +71,13 @@ Open **Settings** and pick one under **Notch style**:
 | Compact | A smaller notch | Less space, still glanceable |
 | Pill | A thin bar, tinted while music or a timer runs | Almost invisible |
 | Hidden | Nothing | Rest the mouse at the edge to open |
+| Floating | A rounded pill, a little away from the edge | A lighter look; opens as a rounded panel |
+| Islands | The clock, and an island beside it for each thing that runs | Seeing several things at once |
+| Bare | Only the text, with no background | The least on your screen while it's closed |
+
+**Floating, Islands and Bare** have options of their own under the styles: how far they sit from the edge, how round they are, and **Match my taskbar** to share the look of Nookly Taskbar.
+
+**Islands:** rest on an island and a card with just that thing opens under it, with a button for its panel in the full notch. The clock opens the full notch. Short alerts (volume, network, battery) show as a small pill in the row.
 
 **Windows under the notch (smart hide):** when a window's top (title bar, tabs, address bar) is under the notch, for example a maximized browser or one dragged to the top, the notch steps aside to a thin line and clicks go straight through to the window. After about 2.5 seconds it comes back, still click-through. When your mouse comes near it (to reach the tabs or address bar), it steps aside again and comes back 2 seconds after the mouse leaves. Rest the mouse on the notch itself to open it. Switching to a window under it, or dragging a window across the top, makes it step aside too. Alerts still drop down as usual. Turn this off with **Step aside for windows** in Settings > Appearance.
 
@@ -414,20 +421,21 @@ At the bottom of **Settings > Features**, **Home**, **Work** and **Focus** each 
 
 <img src="images/settings-location.png" alt="Settings > Location">
 
-<img src="images/settings-taskbar.png" alt="Settings > Taskbar > Layout">
+<img src="images/settings-taskbar.png" alt="Settings > Taskbar > Sections">
 
 Open Settings with the **gear** at the end of the tab bar, a plain **right-click** on the notch (or on the taskbar mascot), or a **left-click** on the tray icon. Settings opens in a small window of its own, in your notch's theme (Liquid Glass included); drag it by its header, minimize it with the **-** button (it waits on the taskbar), close it with the **x** or Esc. It exists only while it's open, so it costs nothing the rest of the time.
 
-The window has two tabs, each with a **master switch** at the top of its sidebar:
+The window has three tabs, each with a **master switch** at the top of its sidebar:
 
 - **Notch**: the switch turns the whole notch on or off. Off, the notch hides and none of its features run (no reminders, no shortcuts); the tray icon stays so you can come back and turn it on.
-- **Taskbar**: the optional **Nookly Taskbar** add-on (see [Nookly Taskbar](#nookly-taskbar-optional-add-on)). Until you download it, this tab only offers the download, and nothing of it is on your PC.
+- **Taskbar**: the optional **Nookly Taskbar** (see [Nookly Taskbar](#nookly-taskbar-optional)), off until you switch it on.
+- **Ambience**: the optional weather on your desktop (see [Nookly Ambience](#nookly-ambience-optional-beta)), off until you switch it on.
 
 Under the Notch tab's switch are its eleven sections. At the bottom of each, a line explains whatever control the mouse is on.
 
 | Section | What's in it |
 |---|---|
-| **Appearance** | Style (Full, Slim, Compact, Pill or Hidden); position (Top, Bottom, Left, Right, Center); **Size** (smaller, normal or larger notch and panels); **Step aside for windows** (smart hide, on by default); **Reduce motion**; **Switch panels on hover** (off by default: rest on an icon at the top of the open notch to open its panel; Mirror still takes a click, as it turns on the camera) |
+| **Appearance** | Style (Full, Slim, Compact, Pill, Hidden, Floating, Islands or Bare); position (Top, Bottom, Left, Right, Center); **Size** (smaller, normal or larger notch and panels); **Step aside for windows** (smart hide, on by default); **Reduce motion**; **Switch panels on hover** (off by default: rest on an icon at the top of the open notch to open its panel; Mirror still takes a click, as it turns on the camera) |
 | **Theme** | Ten themes including Liquid Glass, and **Yours** (pick a background and a text colour; it shows the contrast and **Fix it** picks a readable text colour); **12-hour clock** (4:20 PM, the default, or 16:20); **Seconds on the clock**; **Song colour around the notch** |
 | **Mascot** | Which companion shows, or Clock for none; where it sits (Left / Center / Right); **Always out**; **On the taskbar** |
 | **Panels** | The order of the panels in the notch's tab bar: drag a panel to its new place (the number shows its position). **Reset order** puts them back |
@@ -437,19 +445,21 @@ Under the Notch tab's switch are its eleven sections. At the bottom of each, a l
 | **Location** | Your place, used by the weather and, if you like, prayer times: **Auto** (your Windows time zone's main city, offline), **Windows location**, or a city you search for; °C or °F |
 | **Privacy** | **Mic & camera dots**; clipboard history: record on/off, Text, Text + files or Everything; **Show what I copy** (off by default); **Hide the notch while these apps are in front** |
 | **Shortcuts** | Keyboard shortcuts that work anywhere in Windows, and what the scroll wheel, middle click and double-click do on the closed notch |
-| **General** | **Start with Windows**; **Check for updates** automatically (about twice a day, on by default) or now; **Open data folder** (`%APPDATA%\Nookly`); **Welcome tour**; **Export settings / Import settings** (one `.nookly` file for another PC; import shows what's in the file and asks before replacing anything, then Nookly starts again); About: GitHub page, Privacy policy ([PRIVACY.md](../PRIVACY.md)), Quit Nookly |
+| **General** | **Start with Windows**; **Check for updates** automatically (about twice a day, on by default) or now, and **Update to** the version that's waiting; **Open data folder** (`%APPDATA%\Nookly`); **Welcome tour**; **Export settings / Import settings** (one `.nookly` file for another PC; import shows what's in the file and asks before replacing anything, then Nookly starts again); About: GitHub page, Privacy policy ([PRIVACY.md](../PRIVACY.md)), Quit Nookly |
 
 Right-clicking the tray icon shows a short menu: Settings, Welcome tour, Check for updates, About and Exit. Resting the mouse on any icon button shows what it does.
 
 Everything is stored as plain text in `%APPDATA%\Nookly` (`settings.txt`, `todo.txt`, `water.txt`, `prayer.txt`, `tools.txt`, `shelf.txt`, `clipboard.txt`). Uninstalling from **Settings > Apps** asks whether to delete it too.
 
-## Nookly Taskbar (optional add-on)
+## Nookly Taskbar (optional)
 
 <img src="images/taskbar-widgets.png" alt="Taskbar widgets at every size">
 
-A taskbar that replaces Windows' own, in the notch's shape and theme. It's a separate add-on of under 1 MB: **Settings > Taskbar > Download taskbar** fetches the one of your Nookly's version from its GitHub release, checks its SHA-256, installs it beside Nookly and switches it on. Until then nothing of it is on your PC, so it costs nothing. It updates when Nookly does; **Remove taskbar** deletes it. While it runs it's its own small process; Windows' taskbar is hidden and always comes back when you switch it off, when it quits or if it crashes.
+A taskbar that replaces Windows' own, in the notch's shape and theme or a style of its own. It comes with Nookly, switched off: turn it on at the top left of **Settings > Taskbar**. Until then nothing of it runs. While it's on it's its own small process; Windows' taskbar is hidden and always comes back when you switch it off, when it quits or if it crashes.
 
-- **Layout** (Settings > Taskbar > Layout): everything on the bar in one list, in three parts: **Pinned left**, **In the middle** and **Pinned right**. Drag a row by its grip (also into another part) or use its **Left / Middle / Right** switch. The middle scrolls with the mouse wheel when it doesn't all fit; the ends stay put. If a pin wouldn't fit on your screen, Settings says so instead of pinning it. Items (Start, Search, Hidden icons, keyboard language, Wi-Fi / sound / battery, Date and time, Notifications) have an on / off switch; widgets have their sizes and an x to take them off.
+- **Style** (Settings > Taskbar > Style): **Notch** (grown out of the edge, like the notch), **Islands** (a few rounded islands; clicks between them reach what's behind), **Floating** (one rounded bar a little off the edge), **Classic** (along the whole edge, like Windows' own) and **Bare** (no background). All but Notch have options: the **screen edge** (bottom, top, left or right), thickness, corners, the gap from the edge and how solid the background is.
+
+- **Sections** (Settings > Taskbar > Sections): everything on the bar in one list, in sections of your own. Drag a row by its six dots, or a section's start to take everything in it along; click a section's name to rename it. Each section has its own width and either scrolls with the wheel or shrinks when it's full, and they can sit at the start, in the middle, at the end or spread out. **Split apps between sections** puts pinned apps in any of them. On the bar, drag an island by an empty part of it. Items (Start, Search, Hidden icons, keyboard language, Wi-Fi / sound / battery, Date and time, Notifications) have an on / off switch; widgets have their sizes and an x to take them off.
 - **Widgets** (Settings > Taskbar > Add widgets): 32 in five groups; click one to add it, again to remove it. Sizes S, M, L and W: the bigger, the more it shows. Hover (or click, if **Open on hover** is off) to open its own view in a bubble; inside, buttons go to the right place (Task Manager, Wi-Fi settings, Storage settings, Timer...). World clock and Currency are set up in their bubbles: pick up to four cities, or the base and the currency the widget shows.
 - **Hidden icons**: the ^ opens every app's tray icon; left- and right-click them as usual.
 - **Apps** (Settings > Taskbar > Apps): previews or a list on hover, how many apps show before the ⋯ tile, and collections (drag an app onto the middle of another).
@@ -465,13 +475,13 @@ A taskbar that replaces Windows' own, in the notch's shape and theme. It's a sep
 - **Typing**: click into a field in a widget's view (a new task, say) and type; the notch stays closed. Click elsewhere to go back.
 - **From the keyboard**: **Win+Alt+J** (Settings > Shortcuts > Taskbar from the keyboard) puts the keyboard on the taskbar. Left and Right move along it, Enter opens, Up shows an app's windows (the arrows then move through them), Shift+F10 opens its menu, 1 to 9 go straight to one of the first nine apps, and Esc goes back to what you were doing. What it's on has a ring around it, and screen readers are given its name.
 - **Without the notch**: switch the notch off in Settings > Notch and the taskbar goes on by itself, its widgets too.
-- **General**: Auto-hide (the Windows key brings it out with Start), Open on hover, centred or left, three sizes.
-- **Theme**: the same as the notch, or the taskbar's own: every theme, Liquid Glass and your own colours, just like the notch's.
+- **General**: Auto-hide (the Windows key brings it out with Start; **Auto-hide each screen by itself** sets it for one screen at a time), Open on hover, three sizes. Off until you want them: **Solid bar when a window is maximized**, **Volume with the wheel** (turn the wheel over an app for only its volume) and a **Show-desktop button**.
+- **Theme**: the same as the notch, or the taskbar's own: every theme, Liquid Glass and your own colours, just like the notch's. **Colours from your wallpaper** takes a deep shade of its strongest colour; the picture stays on your PC.
 - A widget works even when its feature's notch panel is hidden: the notch and the taskbar are separate.
 
-## Nookly Ambience (optional add-on, beta)
+## Nookly Ambience (optional, beta)
 
-Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blowing sand, falling over the desktop and settling on the top edges of your windows. It's a separate add-on of about 0.4 MB: **Settings > Ambience > Download Ambience** fetches the one of your Nookly's version from its GitHub release, checks its SHA-256 and installs it beside Nookly. Switch it on with the switch at the top left of the tab. Until you download it nothing of it is on your PC; **Remove Ambience** deletes it again. It's in **beta**: it works, and it's still being tuned.
+Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blowing sand, falling over the desktop and settling on the top edges of your windows. It comes with Nookly, switched off: turn it on with the switch at the top left of **Settings > Ambience**. Until then nothing of it runs. It's in **beta**: it works, and it's still being tuned.
 
 <img src="images/settings-ambience.png" alt="Settings > Ambience">
 
@@ -498,10 +508,10 @@ Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blo
 
 ## Updates
 
-Nookly checks GitHub for a new version shortly after it starts and then twice a day. When there is one, the notch shows **Update available**:
+Nookly checks for a new version shortly after it starts and then twice a day: the Store's Nookly asks the Microsoft Store, the one from GitHub asks GitHub. When there is one, the notch shows **Update available**:
 
-- **Update** downloads the installer, upgrades in place and starts the new version. Your data and settings stay.
-- **Later** asks again at the next check.
+- **Update** installs it (through the Store, or with the installer from GitHub) and starts the new version, with the taskbar and Ambience in it. Your data and settings stay.
+- **Later** closes the message. Settings keeps a green dot and an **Update to** button in General until you update, so you're not asked over and over. An important fix is offered again once a day.
 - **Skip** ignores that version (newer ones are still offered).
 
 To check yourself, open Settings and click **Check for updates**. The check only asks GitHub for the latest release number; nothing about you is sent. If GitHub is busy or you're offline, it tries again within the hour. Before running a downloaded update, Nookly checks it against the fingerprint (SHA-256) GitHub publishes for it.
