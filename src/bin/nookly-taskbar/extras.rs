@@ -213,4 +213,27 @@ mod tests {
         st.extra.remove("bar_solid");
         assert!(!Style::ALL.into_iter().any(|s| can_solid(&st, s)));
     }
+
+    /// With a window of another program (its handle in NOOKLY_TEST_WINDOW)
+    /// that's maximized and put back: each time is heard, its moves aren't.
+    #[test]
+    #[ignore]
+    fn hears_a_window_maximize() {
+        let h = HWND(std::env::var("NOOKLY_TEST_WINDOW").unwrap().parse::<isize>().unwrap() as *mut _);
+        ON.set(true);
+        follow_front(h);
+        LOOK.store(false, Relaxed);
+        let (t, mut heard) = (Instant::now(), Vec::new());
+        while t.elapsed().as_secs_f32() < 5.0 {
+            let mut m = MSG::default();
+            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&m) };
+            }
+            if LOOK.swap(false, Relaxed) {
+                heard.push(WAS.get().1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(heard, [true, false]);
+    }
 }
