@@ -188,6 +188,18 @@ fn refresh_step(hz: f64) -> i64 {
     ((hz / 60.0 + 0.05).floor() as i64).max(1)
 }
 
+/// When to draw again: `n` refreshes after the last time, however long the
+/// drawing took; if that has passed already, at the next refresh. (Counted
+/// from the end of drawing, 8 ms of it at 144 Hz gave 48 frames a second, not
+/// 72.) Times are in the counter's ticks; `vblank` is any refresh.
+fn next_refresh(last: i64, now: i64, vblank: i64, period: i64, n: i64) -> i64 {
+    let coming = (now - vblank).div_euclid(period) + 1;
+    let due = (last - vblank + period / 2).div_euclid(period) + n;
+    // (Not a refresh of long ago, nor one from before a clock jump.)
+    let slot = if due <= coming + n { due.max(coming) } else { coming };
+    vblank + slot * period
+}
+
 #[cfg(test)]
 mod refresh_tests {
     #[test]
@@ -196,12 +208,31 @@ mod refresh_tests {
             assert_eq!(super::refresh_step(hz), n, "{hz}");
         }
     }
+
+    #[test]
+    fn a_frame_every_n_refreshes_whatever_it_took() {
+        use super::next_refresh;
+        // Drawn in less than two refreshes: every second one.
+        for took in [5, 60, 110, 199] {
+            assert_eq!(next_refresh(1000, 1000 + took, 0, 100, 2), 1200, "{took}");
+        }
+        // Too slow for that: the next there is.
+        assert_eq!(next_refresh(1000, 1210, 0, 100, 2), 1300);
+        // The first after a rest, and with the refreshes a little off.
+        assert_eq!(next_refresh(1000, 90_050, 0, 100, 2), 90_100);
+        assert_eq!(next_refresh(1003, 1080, 1, 100, 2), 1201);
+        assert_eq!(next_refresh(998, 1080, 1, 100, 2), 1201);
+        // Every refresh; and a clock that went back.
+        assert_eq!(next_refresh(1000, 1050, 0, 100, 1), 1100);
+        assert_eq!(next_refresh(90_000, 1050, 0, 100, 2), 1100);
+    }
 }
 
 /// Sleep until just after the display's next refresh (from DWM's timing;
 /// DwmFlush can wait ~250 ms when nothing else on screen changes). Falls
 /// back to ~120 fps if the timing isn't available.
 pub fn wait_refresh() {
+    thread_local!(static LAST: std::cell::Cell<i64> = const { std::cell::Cell::new(0) });
     use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     let mut secs = 1.0 / 120.0;
@@ -213,7 +244,8 @@ pub fn wait_refresh() {
             // Sane refresh rates only (24..500 Hz).
             if freq > 0 && period > freq / 500 && period < freq / 24 {
                 let n = refresh_step(freq as f64 / period as f64);
-                let next = vblank + ((now - vblank).div_euclid(period) + n) * period;
+                let next = next_refresh(LAST.get(), now, vblank, period, n);
+                LAST.set(next);
                 secs = (next - now) as f64 / freq as f64 + 0.0005;
             }
         }
