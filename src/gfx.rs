@@ -349,7 +349,7 @@ pub struct Gfx {
     /// Unique per drawing surface: bitmaps belong to the surface that made
     /// them (another window's can't draw them).
     pub id: u32,
-    layers: Vec<ID2D1Layer>,
+    layers: Vec<Option<ID2D1Layer>>,
     /// The colour theme every draw call goes through.
     pub theme: Theme,
     /// The part of the surface drawn into (pixels: x, y, w, h). See `set_view`.
@@ -1140,12 +1140,11 @@ impl Gfx {
     /// Clip subsequent drawing to `geo` and fade it by `opacity`.
     pub fn push_layer(&mut self, geo: Option<&ID2D1PathGeometry>, opacity: f32) {
         unsafe {
-            let layer = match self.rt.CreateLayer(None) {
-                Ok(l) => l,
-                Err(_) => return,
-            };
+            // (Only as large as it has to be, and Direct2D keeps the layers
+            // to use again: a new one each time costs more.)
+            let bounds = geo.and_then(|g| g.GetBounds(None).ok()).unwrap_or(D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 });
             let params = D2D1_LAYER_PARAMETERS {
-                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                contentBounds: bounds,
                 geometricMask: ManuallyDrop::new(geo.map(|g| g.cast::<ID2D1Geometry>().unwrap())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: ident(),
@@ -1153,10 +1152,10 @@ impl Gfx {
                 opacityBrush: ManuallyDrop::new(None),
                 layerOptions: D2D1_LAYER_OPTIONS_NONE,
             };
-            self.rt.PushLayer(&params, &layer);
+            self.rt.PushLayer(&params, None);
             let mut p = params;
             ManuallyDrop::drop(&mut p.geometricMask);
-            self.layers.push(layer);
+            self.layers.push(None);
         }
     }
 
@@ -1196,7 +1195,7 @@ impl Gfx {
             self.rt.PushLayer(&params, &layer);
             let mut p = params;
             ManuallyDrop::drop(&mut p.opacityBrush);
-            self.layers.push(layer);
+            self.layers.push(Some(layer));
         }
     }
 
@@ -1349,6 +1348,20 @@ impl Gfx {
             self.rt
                 .CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(bgra.as_ptr() as _), w * 4, &props)
                 .ok()
+        }
+    }
+
+    /// Draw a bitmap stretched into `r`, but only inside `geo`.
+    pub fn image_in(&mut self, bmp: &ID2D1Bitmap, r: Rect, geo: &ID2D1PathGeometry) {
+        unsafe {
+            let sz = bmp.GetSize();
+            if sz.width <= 0.0 || sz.height <= 0.0 {
+                return;
+            }
+            let Ok(brush) = self.rt.CreateBitmapBrush(bmp, None, None) else { return };
+            brush.SetTransform(&Matrix3x2 { M11: r.w / sz.width, M12: 0.0, M21: 0.0, M22: r.h / sz.height, M31: r.x, M32: r.y });
+            brush.SetOpacity(self.alpha);
+            self.rt.FillGeometry(geo, &brush, None);
         }
     }
 
