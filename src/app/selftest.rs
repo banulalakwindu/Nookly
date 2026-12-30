@@ -871,10 +871,13 @@ pub fn selftest() -> String {
                 let tgt = a.target();
                 a.cur = tgt;
                 a.render(tgt, 0.0);
-                a.hits.iter().filter(|h| h.module == ONBOARD && (O_STYLE..O_STYLE + NotchStyle::EDGE as u32).contains(&h.id)).count()
+                a.hits.iter().filter(|h| h.module == ONBOARD && (O_STYLE..O_STYLE + NotchStyle::ALL.len() as u32).contains(&h.id)).count()
             };
-            let ok = tiles == 5 && click(a, O_STYLE + 3) && a.settings.style == NotchStyle::Pill && crate::store::read("settings.txt").contains("style=pill");
-            out += &format!("{:<4} step 1 offers the 5 styles and picking Pill applies it\n", if ok { "OK" } else { "FAIL" });
+            // (One that floats too: the tour stays, in its new place.)
+            let isles = click(a, O_STYLE + 6) && a.settings.style == NotchStyle::Islands && a.mode() == Mode::Expanded && a.onboarding == Some(1);
+            a.sync_free();
+            let ok = tiles == NotchStyle::ALL.len() && isles && click(a, O_STYLE + 3) && a.settings.style == NotchStyle::Pill && crate::store::read("settings.txt").contains("style=pill");
+            out += &format!("{:<4} step 1 offers all 8 styles and picking Pill applies it\n", if ok { "OK" } else { "FAIL" });
             let ok = click(a, O_EDGE + 1) && a.settings.edge == Edge::Bottom && a.mode() == Mode::Expanded && a.onboarding == Some(1);
             out += &format!("{:<4} the same step moves the notch and the tour stays open\n", if ok { "OK" } else { "FAIL" });
             let ok = click(a, O_NEXT) && a.onboarding == Some(2) && click(a, O_THEME + 1) && a.settings.theme == "midnight";
@@ -900,10 +903,10 @@ pub fn selftest() -> String {
             out += &format!("{:<4} people updating from a version without the tour get it once\n", if ok { "OK" } else { "FAIL" });
             // Tour text fits: style tiles, tip cards, hints beside the buttons.
             let mut tight = Vec::new();
-            // Five tiles; the line under each style may wrap to two lines.
-            let tile_w = (ONBOARD_SIZE.0 - 8.0 - 40.0) / 5.0 - 16.0;
-            for s in ["Clock, music, mascot", "Full, but narrower", "A smaller notch", "Just a thin bar", "Invisible until hovered"] {
-                if a.gfx.measure(s, 10.0, Weight::Regular) > tile_w * 1.8 {
+            // Four tiles a row, one line under each style.
+            let tile_w = (ONBOARD_SIZE.0 - 8.0 - 24.0) / 4.0 - 14.0;
+            for s in ["Clock, music, mascot", "Full, but narrower", "A smaller notch", "Just a thin bar", "Invisible until hovered", "A rounded pill", "One for each thing", "No background"] {
+                if a.gfx.measure(s, 10.0, Weight::Regular) > tile_w {
                     tight.push(s);
                 }
             }
@@ -943,7 +946,7 @@ pub fn selftest() -> String {
                 }
             }
             let last_w = ONBOARD_SIZE.0 - 8.0 - (a.gfx.measure("Start using Nookly", 12.0, Weight::Semi) + 48.0) - 118.0 - 78.0;
-            if a.gfx.measure("That's it. Enjoy!", 11.0, Weight::Regular) > last_w || a.gfx.measure("Open Settings", 12.0, Weight::Semi) > 110.0 - 16.0 {
+            if a.gfx.measure("A taskbar and snow? They're in Settings.", 11.0, Weight::Regular) > last_w || a.gfx.measure("Open Settings", 12.0, Weight::Semi) > 110.0 - 16.0 {
                 tight.push("last step footer");
             }
             if a.gfx.measure("First, how should the notch look when it's closed?", 12.5, Weight::Regular) > ONBOARD_SIZE.0 {

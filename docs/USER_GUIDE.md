@@ -30,7 +30,7 @@
 ## Getting started
 
 1. Run `NooklySetup-<version>.exe`. Nookly's own install window installs it just for you, in `%LOCALAPPDATA%\Programs\Nookly`, with no admin rights. Choose **Start with Windows**, a **Desktop shortcut** and **Check for updates automatically**, then **Install**; **Open Nookly** starts it. Running a newer setup over an installed Nookly says **Update** and keeps your choices and data.
-2. The notch opens with a 30-second **welcome tour** in five steps: a hello, how it looks when closed (Full, Slim, Compact, Pill or Hidden) and which edge it sits on, a colour theme, what you want in it (Minimal, Student, Work or Everything), and four things to know (hover to open, scroll to switch panels, **Win+Alt+N** from anywhere, the gear or a right-click for Settings). You can skip it, and replay it later from the tray icon's menu (**Welcome tour**). Everything you pick can be changed later in Settings.
+2. The notch opens with a 30-second **welcome tour** in five steps: a hello, how it looks when closed (all eight styles) and which edge it sits on, a colour theme, what you want in it (Minimal, Student, Work or Everything), and four things to know (hover to open, scroll to switch panels, **Win+Alt+N** from anywhere, the gear or a right-click for Settings). You can skip it, and replay it later from the tray icon's menu (**Welcome tour**). Everything you pick can be changed later in Settings.
 
    <img src="images/tour.png" alt="Welcome tour">
 

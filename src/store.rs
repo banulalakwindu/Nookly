@@ -145,8 +145,6 @@ impl NotchStyle {
         NotchStyle::Islands,
         NotchStyle::Bare,
     ];
-    /// Those on the screen's edge (the welcome tour's).
-    pub const EDGE: usize = 5;
     pub fn key(self) -> &'static str {
         match self {
             NotchStyle::Full => "full",

@@ -81,6 +81,8 @@ const TAB_REST: f64 = 0.15;
 const TAB_MOVED: f32 = 12.0;
 /// Welcome tour panel content size, its hits' module index and action ids.
 const ONBOARD_SIZE: (f32, f32) = (600.0, 214.0);
+/// How much taller its step with all the styles is: they're in two rows.
+const ONBOARD_STYLES: f32 = 72.0;
 const ONBOARD: usize = usize::MAX - 3;
 /// What's in an island's card, where that isn't a panel (see app/free.rs).
 const CARD_HIT: usize = usize::MAX - 4;
@@ -95,7 +97,7 @@ const O_PRESET: u32 = 30; // + index into features::PRESETS
 const ONBOARD_STEPS: u8 = 5;
 /// Raise this when the welcome tour gains something new: everyone sees it
 /// once more after updating.
-const TOUR_VERSION: u32 = 3;
+const TOUR_VERSION: u32 = 4;
 /// Tour step 3: how to use it.
 const TOUR_TIPS: [(&str, &str, &str); 4] = [
     (glyph::PLAY, "Hover to open", "Move the mouse away and it tucks itself back."),
@@ -3224,7 +3226,7 @@ impl App {
                 // Every tab shares one panel size so the tab bar never moves;
                 // only an extra-wide view (Music lyrics) grows sideways.
                 let (w, h) = if self.onboarding.is_some() {
-                    ONBOARD_SIZE
+                    (ONBOARD_SIZE.0, ONBOARD_SIZE.1 + if self.onboarding == Some(1) { ONBOARD_STYLES } else { 0.0 })
                 } else if self.slim_panel() {
                     let m = &self.modules[self.tab];
                     let (mw, mh) = m.slim_min();
@@ -4385,7 +4387,7 @@ impl App {
             }
             O_BACK => self.onboarding = Some(step.saturating_sub(1)),
             O_SKIP => self.finish_onboarding(),
-            i if (O_STYLE..O_STYLE + NotchStyle::EDGE as u32).contains(&i) => {
+            i if (O_STYLE..O_STYLE + NotchStyle::ALL.len() as u32).contains(&i) => {
                 self.settings.style = NotchStyle::ALL[(i - O_STYLE) as usize];
                 self.settings.save();
             }
@@ -4432,9 +4434,9 @@ impl App {
         let (question, hint) = match step {
             0 => ("Hi! I'm Nookly, your new notch.", "Let's make it yours. It takes about 30 seconds."),
             1 => ("How should it look, and where should it sit?", "Right-drag it to any edge of any screen later too."),
-            2 => ("Pick a colour.", "Ten themes, Liquid Glass and your own in Settings > Theme."),
+            2 => ("Pick a colour.", "Liquid Glass, more themes and your own: Settings > Theme."),
             3 => ("What do you want in it?", "Only what you pick runs. Change it anytime in Settings > Features."),
-            _ => ("Four things to know, and you're done.", "Enjoy! Everything is in Settings."),
+            _ => ("Four things to know, and you're done.", "A taskbar and snow? They're in Settings."),
         };
         ui.text(question, r.cut_top(20.0, 2.0), 12.5, col::DIM, Weight::Regular, Align::Left);
         let mut foot = r.cut_bottom(28.0, 0.0);
@@ -4509,8 +4511,10 @@ impl App {
                 for (i, (cell, e)) in edges.columns(4, 8.0).into_iter().zip(Edge::ALL).enumerate() {
                     ui.chip(cell, e.label(), O_EDGE + i as u32, st.edge == e, accent);
                 }
-                for (i, (cell, s)) in body.columns(NotchStyle::EDGE, 10.0).into_iter().zip(NotchStyle::ALL).enumerate() {
-                    style_tile(&mut ui, cell, s, st.style == s, O_STYLE + i as u32);
+                for (k, row) in body.rows(2, 8.0).into_iter().enumerate() {
+                    for (i, (cell, s)) in row.columns(4, 8.0).into_iter().zip(&NotchStyle::ALL[k * 4..]).enumerate() {
+                        style_tile(&mut ui, cell, *s, st.style == *s, O_STYLE + (k * 4 + i) as u32);
+                    }
                 }
             }
             3 => {
@@ -5636,7 +5640,7 @@ fn onboard_tip(id: u32) -> &'static str {
         O_BACK => "Previous step",
         O_SKIP => "Skip the tour (Welcome tour in the tray menu brings it back)",
         O_SETTINGS => "Finish and open Settings",
-        i if (O_STYLE..O_STYLE + 5).contains(&i) => "Use this look for the closed notch",
+        i if (O_STYLE..O_STYLE + NotchStyle::ALL.len() as u32).contains(&i) => "Use this look for the closed notch",
         i if (O_EDGE..O_EDGE + 4).contains(&i) => "Put the notch on this screen edge",
         i if (O_PRESET..O_PRESET + 4).contains(&i) => "Switch on these panels",
         i if (O_THEME..O_THEME + 6).contains(&i) => "Use this colour theme",
