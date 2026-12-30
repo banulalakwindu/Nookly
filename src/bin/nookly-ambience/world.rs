@@ -2549,6 +2549,11 @@ impl World {
             || self.piles.values().any(|p| p.wet > 0.01 || p.soaked > 0.01 || p.active > 0.0 || p.spill[0] + p.spill[1] > 1.0 || p.sides.iter().any(|s| *s > 0.5))
     }
 
+    /// No effect is on.
+    pub fn nothing(&self) -> bool {
+        self.steady == 0
+    }
+
     /// Nothing that can be seen moves (windows cover what falls), and the
     /// pointer isn't by an edge: a few looks a second are enough. What falls
     /// unseen still lands and builds up.

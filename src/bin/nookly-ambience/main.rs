@@ -250,7 +250,12 @@ struct Screen {
     mon: RECT,
     scale: f32,
     hwnd: HWND,
-    gpu: gpu::Surface,
+    /// What it draws with. None while it has rested for a while: a graphics
+    /// driver takes tens of megabytes.
+    gpu: Option<gpu::Surface>,
+    rested: Option<Instant>,
+    /// Nothing falls, lies or moves there.
+    idle: bool,
     scene: ledges::Scene,
     world: world::World,
     last_ptr: Option<(f32, f32)>,
@@ -277,6 +282,24 @@ fn for_screen(c: world::Counts, mon: RECT) -> world::Counts {
     }
 }
 
+/// How long a screen rests before what it draws with is let go.
+const LET_GO: Duration = Duration::from_secs(5);
+
+/// What a screen's overlay draws with, on the device the others are on.
+///
+/// (One device for all, on the graphics card Windows gives first, also when
+/// screens are plugged into different ones. Each on its own card halves
+/// Windows' graphics work while something falls, but tried on a laptop with
+/// two, the second card then took as much more power as that saved, and more
+/// than that with windows covering it all, and its driver 50 MB.)
+fn surface(mon: RECT, hwnd: HWND, card: &mut Option<std::rc::Rc<gpu::Card>>) -> Result<gpu::Surface> {
+    let c = match card {
+        Some(c) => c,
+        None => card.insert(gpu::Card::new()?),
+    };
+    gpu::Surface::new(c, hwnd, (mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32)
+}
+
 /// The overlays, one a screen. What was falling and lying on a screen that
 /// hasn't changed (`old`) goes on there.
 fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
@@ -285,25 +308,8 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
     }
     LOOK_AGAIN.store(true, Ordering::Relaxed);
     let mut out = Vec::new();
-    // One for each graphics card that has a screen of ours (most PCs: one).
-    let adapters = gpu::adapters();
-    let mut cards: Vec<(i64, std::rc::Rc<gpu::Card>)> = Vec::new();
+    let mut card = None;
     for (mon, scale) in monitors() {
-        let on = adapters.iter().find(|(r, _)| *r == mon).map(|(_, a)| a);
-        let id = on.and_then(|a| unsafe { a.GetDesc() }.ok()).map_or(0, |d| (d.AdapterLuid.HighPart as i64) << 32 | d.AdapterLuid.LowPart as i64);
-        let card = match cards.iter().find(|(i, _)| *i == id) {
-            Some((_, c)) => c.clone(),
-            None => match gpu::Card::new(on) {
-                Ok(c) => {
-                    cards.push((id, c.clone()));
-                    c
-                }
-                Err(e) => {
-                    nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
-                    continue;
-                }
-            },
-        };
         let (w, h) = ((mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32);
         let hwnd = match create_window(mon) {
             Ok(h) => h,
@@ -312,7 +318,7 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
                 continue;
             }
         };
-        let gpu = match gpu::Surface::new(&card, hwnd, w, h) {
+        let gpu = match surface(mon, hwnd, &mut card) {
             Ok(g) => g,
             Err(e) => {
                 nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
@@ -328,7 +334,9 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
             mon,
             scale,
             hwnd,
-            gpu,
+            gpu: Some(gpu),
+            rested: None,
+            idle: false,
             scene: ledges::Scene::default(),
             world,
             last_ptr: None,
@@ -586,13 +594,13 @@ fn main() {
                     looked = Instant::now() - Duration::from_secs(5);
                 }
             }
-            // (`--display-off <s>`: from then on, for three seconds, as if
+            // (`--display-off <s>`: from then on, for nine seconds, as if
             // Windows said the display went off.)
             if let Some(at) = display_off
                 && stage.is_some()
             {
                 let s = start.elapsed().as_secs_f32() - at as f32;
-                let phase = if s < 0.0 { 0 } else if s < 3.0 { 1 } else { 2 };
+                let phase = if s < 0.0 { 0 } else if s < 9.0 { 1 } else { 2 };
                 if phase != told {
                     told = phase;
                     frames_at.push((frames, cpu_time()));
@@ -611,17 +619,31 @@ fn main() {
                         sc.filled = fullscreen(sc.mon, &now);
                     }
                 }
-                for sc in screens.iter_mut() {
-                    let rest = none || (cfg.pause_fullscreen && sc.filled);
+                for i in 0..screens.len() {
+                    let mut card = screens.iter().find_map(|s| s.gpu.as_ref()).map(|g| g.card());
+                    let sc = &mut screens[i];
+                    sc.idle &= sc.world.nothing();
+                    let rest = none || (cfg.pause_fullscreen && sc.filled) || sc.idle;
                     if rest != sc.resting {
                         // Clear the screen once, then do (next to) nothing. The
                         // window goes too, so a game has the screen to itself.
                         if rest {
-                            let _ = sc.gpu.draw(&[]);
+                            if let Some(g) = &mut sc.gpu {
+                                let _ = g.draw(&[]);
+                            }
+                            sc.rested = Some(Instant::now());
+                        } else if sc.gpu.is_none() {
+                            // (No graphics just now: it's tried again below.)
+                            sc.gpu = surface(sc.mon, sc.hwnd, &mut card).ok();
                         }
                         let _ = ShowWindow(sc.hwnd, if rest { SW_HIDE } else { SW_SHOWNOACTIVATE });
                     }
                     sc.resting = rest;
+                    // (Not at once: some things fill the screen for a moment.)
+                    if rest && sc.rested.is_some_and(|t| t.elapsed() > LET_GO) {
+                        sc.gpu = None;
+                        sc.rested = None;
+                    }
                 }
             }
             if screens.iter().all(|sc| sc.resting) {
@@ -689,7 +711,8 @@ fn main() {
                 drawn += list.len() as u64;
                 let c2 = cycles();
                 // (Lost: the graphics driver restarted or was updated.)
-                let shown = sc.gpu.draw(list);
+                sc.idle = list.is_empty();
+                let shown = sc.gpu.as_mut().map_or(Err(Error::from(E_FAIL)), |g| g.draw(list));
                 for (sum, c) in spent_on.iter_mut().zip([c1 - c0, c2 - c1, cycles() - c2]) {
                     *sum += c;
                 }
@@ -702,6 +725,7 @@ fn main() {
                     tries += 1;
                 }
                 busy |= sc.world.busy();
+                sc.idle &= !sc.world.busy();
                 sc.calm = sc.world.calm();
                 calm &= sc.calm;
             }
@@ -729,8 +753,8 @@ fn main() {
                     sc.mon.bottom - sc.mon.top,
                     sc.scale,
                     frames as f64 / secs,
-                    sc.gpu.presents,
-                    sc.gpu.skipped,
+                    sc.gpu.as_ref().map_or(0, |g| g.presents),
+                    sc.gpu.as_ref().map_or(0, |g| g.skipped),
                     sc.scene.ledges.len(),
                     sc.scene.walls.len(),
                     cpu / secs * 100.0,
@@ -747,11 +771,11 @@ fn main() {
                     k(spent_on[1]),
                     k(spent_on[2]),
                     drawn as f64 / frames.max(1) as f64,
-                    screens.iter().map(|s| s.gpu.tiles).sum::<u64>() as f64 / frames.max(1) as f64,
+                    screens.iter().map(|s| s.gpu.as_ref().map_or(0, |g| g.tiles)).sum::<u64>() as f64 / frames.max(1) as f64,
                     t.elapsed().as_secs_f64() * 20.0
                 );
                 for w in frames_at.windows(2) {
-                    report += &format!("display off: {} frames, {:?} of processor time in 3 s\n", w[1].0 - w[0].0, w[1].1 - w[0].1);
+                    report += &format!("display off: {} frames, {:?} of processor time in 9 s\n", w[1].0 - w[0].0, w[1].1 - w[0].1);
                 }
                 let wd = &sc.world;
                 report += &format!(
@@ -762,8 +786,8 @@ fn main() {
                     wd.splashes,
                     wd.runs,
                     wd.scoops,
-                    sc.gpu.failed,
-                    sc.gpu.last_hr,
+                    sc.gpu.as_ref().map_or(0, |g| g.failed),
+                    sc.gpu.as_ref().map_or(0, |g| g.last_hr),
                     wd.report()
                 );
                 if let Ok(exe) = std::env::current_exe() {

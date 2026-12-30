@@ -249,37 +249,15 @@ fn fingerprint(s: &Sprite) -> u64 {
     h | 1
 }
 
-/// The graphics card each screen is plugged into. A laptop can have one
-/// screen on each of its two: drawn on the other one, every frame has to be
-/// carried across, and that costs Windows far more than the drawing does.
-pub fn adapters() -> Vec<(RECT, IDXGIAdapter)> {
-    let mut out = Vec::new();
-    unsafe {
-        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory2>(DXGI_CREATE_FACTORY_FLAGS(0)) else { return out };
-        for a in (0..).map_while(|i| factory.EnumAdapters(i).ok()) {
-            for o in (0..).map_while(|i| a.EnumOutputs(i).ok()) {
-                if let Ok(d) = o.GetDesc() {
-                    out.push((d.DesktopCoordinates, a.clone()));
-                }
-            }
-        }
-    }
-    out
-}
-
 impl Card {
-    /// On that graphics card, or on the one Windows gives first.
-    pub fn new(on: Option<&IDXGIAdapter>) -> Result<Rc<Card>> {
+    pub fn new() -> Result<Rc<Card>> {
         unsafe {
             let (mut d3d, mut ctx) = (None, None);
             // Hardware first; WARP if the GPU refuses (remote sessions, odd drivers).
             let mut made = Err(Error::from(E_FAIL));
-            for (on, kind) in [(on, D3D_DRIVER_TYPE_UNKNOWN), (None, D3D_DRIVER_TYPE_HARDWARE), (None, D3D_DRIVER_TYPE_WARP)] {
-                if on.is_none() && kind == D3D_DRIVER_TYPE_UNKNOWN {
-                    continue;
-                }
+            for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
                 made = D3D11CreateDevice(
-                    on,
+                    None,
                     kind,
                     HMODULE::default(),
                     // (One thread draws, and little: no worker threads of
@@ -398,6 +376,9 @@ impl Card {
 }
 
 impl Surface {
+    pub fn card(&self) -> Rc<Card> {
+        self.card.clone()
+    }
     pub fn new(card: &Rc<Card>, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
         unsafe {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
