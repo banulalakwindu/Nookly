@@ -12,16 +12,16 @@ Versions 0.1.x below were released before the Nookly name.
 
 **The notch**
 
-- **Three new styles** (Settings > Appearance): **Floating**, a rounded pill a little off the edge; **Islands**, the clock with an island beside it for each thing that runs; and **Bare**, only the text. Choose how far they float and how round they are, or let them match your taskbar.
+- **Three new styles** (Settings > Appearance): **Floating**, a rounded pill a little off the edge; **Islands**, the clock with an island beside it for each thing that runs; and **Bare**, only the text. Choose how far they float and how round they are, or let them match your taskbar. The welcome tour shows them all, and opens once more after this update.
 - **Islands open cards of their own**: rest on one and a small card with just that thing opens under it. Short alerts are a small pill in the row.
 - **Toggles**: Energy saver, where Windows has it.
 
 **Nookly Taskbar**
 
-- **Four new styles** (Settings > Taskbar > Style) beside Notch: **Islands**, **Floating**, **Classic** and **Bare**, with their thickness, corners, gap and background, on **any edge of the screen**, the sides too.
+- **Four new styles** (Settings > Taskbar > Style) beside Notch: **Islands**, **Floating**, **Classic** and **Bare**. All but Notch have options of their own, such as thickness, corners, gap and background, depending on the style, and go on **any edge of the screen**, the sides too.
 - **Sections of your own**: as many as you like, named, each with its width, scrolling or shrinking when full. Split your pinned apps between them, and drag whole islands on the bar.
 - **Colours from your wallpaper**, if you like. The picture stays on your PC.
-- **Off until you want them**: a solid bar while a window is maximized, the wheel over an app for only its volume, a show-desktop button in every style, and auto-hide for each screen by itself.
+- **Off until you want them**: a solid bar while a window is maximized (in Islands, Floating and Bare), the wheel over an app for only its volume, a show-desktop button in the new styles, and auto-hide for each screen by itself.
 - **A guard** puts Windows' own taskbar back even if Nookly Taskbar is ended from outside.
 
 **Nookly Ambience (beta)**
@@ -30,14 +30,15 @@ Versions 0.1.x below were released before the Nookly name.
 - **Petals and leaves never stop falling**: they used to pause once many had landed. Now those that landed longest ago fade one by one, and new ones keep coming.
 - **Falls more like the real thing**: raindrops and sand grains of many sizes, each with its own speed; many small snowflakes and a few big ones; leaves and petals that pause and rise a little at each turn; and wet sand that stands steeper.
 
-**Lighter and smoother**
+**Lighter**
 
 - **Nookly sleeps until something is due**, instead of looking every second.
-- Opening, closing and switching panels run more smoothly on fast screens.
 
 **Fixed**
 
 - **Screen recording**: with Liquid Glass, a recorder could refuse to start and say Nookly was preventing it.
+- **After an update**, Nookly didn't always start again by itself.
+- **A pointer that stays perfectly still** on the notch no longer lets it close again right after opening.
 - **Toggles**: Wi-Fi and Bluetooth didn't change on the panel while the notch stayed open.
 
 ## 1.0.3: A better Settings window

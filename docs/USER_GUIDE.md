@@ -75,7 +75,7 @@ Open **Settings** and pick one under **Notch style**:
 | Islands | The clock, and an island beside it for each thing that runs | Seeing several things at once |
 | Bare | Only the text, with no background | The least on your screen while it's closed |
 
-**Floating, Islands and Bare** have options of their own under the styles: how far they sit from the edge, how round they are, and **Match my taskbar** to share the look of Nookly Taskbar.
+**Floating, Islands and Bare** have options of their own under the styles: how far they sit from the edge, how round they are, and **Match my taskbar** to share the look of Nookly Taskbar. Islands also has **Gap between islands** and **Most islands at once** (1 to 6).
 
 **Islands:** rest on an island and a card with just that thing opens under it, with a button for its panel in the full notch. The clock opens the full notch. Short alerts (volume, network, battery) show as a small pill in the row.
 
@@ -457,7 +457,7 @@ Everything is stored as plain text in `%APPDATA%\Nookly` (`settings.txt`, `todo.
 
 A taskbar that replaces Windows' own, in the notch's shape and theme or a style of its own. It comes with Nookly, switched off: turn it on at the top left of **Settings > Taskbar**. Until then nothing of it runs. While it's on it's its own small process; Windows' taskbar is hidden and always comes back when you switch it off, when it quits or if it crashes.
 
-- **Style** (Settings > Taskbar > Style): **Notch** (grown out of the edge, like the notch), **Islands** (a few rounded islands; clicks between them reach what's behind), **Floating** (one rounded bar a little off the edge), **Classic** (along the whole edge, like Windows' own) and **Bare** (no background). All but Notch have options: the **screen edge** (bottom, top, left or right), thickness, corners, the gap from the edge and how solid the background is.
+- **Style** (Settings > Taskbar > Style): **Notch** (grown out of the edge, like the notch), **Islands** (a few rounded islands; clicks between them reach what's behind), **Floating** (one rounded bar a little off the edge), **Classic** (along the whole edge, like Windows' own) and **Bare** (no background). All but Notch have options of their own, such as thickness, corners, gap and background, depending on the style, and go on any **screen edge** (bottom, top, left or right).
 
 - **Sections** (Settings > Taskbar > Sections): everything on the bar in one list, in sections of your own. Drag a row by its six dots, or a section's start to take everything in it along; click a section's name to rename it. Each section has its own width and either scrolls with the wheel or shrinks when it's full, and they can sit at the start, in the middle, at the end or spread out. **Split apps between sections** puts pinned apps in any of them. On the bar, drag an island by an empty part of it. Items (Start, Search, Hidden icons, keyboard language, Wi-Fi / sound / battery, Date and time, Notifications) have an on / off switch; widgets have their sizes and an x to take them off.
 - **Widgets** (Settings > Taskbar > Add widgets): 32 in five groups; click one to add it, again to remove it. Sizes S, M, L and W: the bigger, the more it shows. Hover (or click, if **Open on hover** is off) to open its own view in a bubble; inside, buttons go to the right place (Task Manager, Wi-Fi settings, Storage settings, Timer...). World clock and Currency are set up in their bubbles: pick up to four cities, or the base and the currency the widget shows.
@@ -475,7 +475,7 @@ A taskbar that replaces Windows' own, in the notch's shape and theme or a style 
 - **Typing**: click into a field in a widget's view (a new task, say) and type; the notch stays closed. Click elsewhere to go back.
 - **From the keyboard**: **Win+Alt+J** (Settings > Shortcuts > Taskbar from the keyboard) puts the keyboard on the taskbar. Left and Right move along it, Enter opens, Up shows an app's windows (the arrows then move through them), Shift+F10 opens its menu, 1 to 9 go straight to one of the first nine apps, and Esc goes back to what you were doing. What it's on has a ring around it, and screen readers are given its name.
 - **Without the notch**: switch the notch off in Settings > Notch and the taskbar goes on by itself, its widgets too.
-- **General**: Auto-hide (the Windows key brings it out with Start; **Auto-hide each screen by itself** sets it for one screen at a time), Open on hover, three sizes. Off until you want them: **Solid bar when a window is maximized**, **Volume with the wheel** (turn the wheel over an app for only its volume) and a **Show-desktop button**.
+- **General**: Auto-hide (the Windows key brings it out with Start; **Auto-hide each screen by itself** sets it for one screen at a time), Open on hover, three sizes. Off until you want them: **Solid bar when a window is maximized** (in Islands, Floating and Bare), **Volume with the wheel** (turn the wheel over an app for only its volume) and a **Show-desktop button** (in the new styles).
 - **Theme**: the same as the notch, or the taskbar's own: every theme, Liquid Glass and your own colours, just like the notch's. **Colours from your wallpaper** takes a deep shade of its strongest colour; the picture stays on your PC.
 - A widget works even when its feature's notch panel is hidden: the notch and the taskbar are separate.
 

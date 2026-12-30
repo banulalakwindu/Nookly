@@ -20,7 +20,7 @@ Nookly puts a small notch at the top of your screen. Rest the mouse on it and it
 
 Inside you choose what you want: music with synced lyrics, your calendar with a Join button for meetings, notes, to-do, timers and Pomodoro, weather, a volume mixer, clipboard history, a file shelf, countdowns, health reminders, prayer times, and tools such as a colour picker, calculator, converter and QR codes. What you switch off doesn't run at all.
 
-Make it yours: eight notch styles, ten themes plus Liquid Glass and your own colours, on any edge of any screen.
+Make it yours: eight notch styles, ten themes, Liquid Glass included, and your own colours, on any edge of any screen.
 
 Two extras are included, and both are off until you switch them on in Settings:
 
@@ -35,6 +35,18 @@ It's private too: no account, no ads and no tracking. Your data stays on your PC
 Nookly doesn't start with Windows until you switch that on in Settings > General.
 
 Free and open source (MIT License).
+
+## What's new in this version (1,500 characters at most)
+
+Version 1.1.0
+
+- Three new notch styles: Floating, Islands and Bare. In Islands, each thing that runs has an island of its own; rest on one and its card opens.
+- Nookly Taskbar has four new styles: Islands, Floating, Classic and Bare, on any edge of the screen. Arrange it in sections of your own, and take its colours from your wallpaper.
+- Nookly Ambience (beta) is much lighter, falls more like the real thing, and petals and leaves never stop falling.
+- Nookly tells you once when a new version is in the Store, and you can install it from Settings > General.
+- The Settings window can be minimized, and wears Liquid Glass with that theme.
+- Fixed: with Liquid Glass, some screen recorders refused to start.
+- Lighter at rest: Nookly sleeps until something is due.
 
 ## Features
 
