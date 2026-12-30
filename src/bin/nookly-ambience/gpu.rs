@@ -1,14 +1,14 @@
 //! The overlay's picture: D3D11 device, a composition swap chain with
-//! premultiplied alpha, DirectComposition to show it, and Direct2D drawing
-//! every sprite with one batch from a small atlas.
+//! premultiplied alpha, DirectComposition to show it, and two draw calls a
+//! frame: one clears the tiles that change, one draws every sprite on them
+//! from a small atlas (sprite.hlsl). The screens share one device.
 //!
-//! Only the 32 px tiles whose content changed are redrawn and handed to
-//! DWM, and a still picture presents nothing. What it costs is mostly DWM
-//! recomposing what changed, and that grows with the area that changes,
-//! though not in proportion (iGPU power at 1080p, 30 fps: one flake +55 mW,
-//! a 100 px band of snow +390 mW, the whole screen +600 mW; the number of
-//! dirty rectangles made no difference). So the levers are frame rate, how
-//! long things fall, and pausing; see main.rs.
+//! Only the 32 px tiles whose content changed are redrawn, and a still
+//! picture presents nothing. DWM is told of what changed in a few large
+//! rectangles, not many small ones: each rectangle costs the processor (the
+//! hundreds that snow or rain used to list were four fifths of all that
+//! Ambience cost it), while their area hardly does. The other levers are
+//! frame rate, how much of it can be seen, and pausing; see main.rs.
 //!
 //! A tile's content is fingerprinted by the sprites on it. The swap chain
 //! takes turns between two buffers, so the one drawn into holds the frame
@@ -16,9 +16,9 @@
 //! reported to DWM where it differs from the frame on screen. A frame that
 //! changes nothing presents nothing.
 
+use std::rc::Rc;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -36,7 +36,9 @@ const CELLS: u32 = 9;
 const GAP: u32 = 2;
 const SLOT: u32 = CELL + 2 * GAP;
 /// Dirty-tile size in pixels.
-const TILE: usize = 32;
+pub const TILE: usize = 32;
+/// Tiles along each side of a block: DWM is told of one rectangle in each.
+const BLOCK: usize = 16;
 
 /// What a sprite shows (an atlas cell).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +65,7 @@ pub enum Cell {
     Solid = 8,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sprite {
     pub rect: D2D_RECT_F,
     pub cell: Cell,
@@ -103,27 +105,42 @@ impl Sprite {
         }
     }
 
-    /// Its turn as a transform about its centre.
-    fn transform(&self) -> windows_numerics::Matrix3x2 {
-        let r = self.rect;
-        let (cx, cy) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
-        let (s, c) = self.rot.sin_cos();
-        windows_numerics::Matrix3x2 {
-            M11: c,
-            M12: s,
-            M21: -s,
-            M22: c,
-            M31: cx - cx * c + cy * s,
-            M32: cy - cx * s - cy * c,
-        }
-    }
+}
+
+/// A sprite as the graphics card gets it (sprite.hlsl).
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Quad {
+    rect: [f32; 4],
+    /// Premultiplied, as the atlas is; all nothing for clearing.
+    colour: [u8; 4],
+    rot: f32,
+    cell: f32,
+}
+
+/// What the screens share: the device, and how it draws sprites.
+pub struct Card {
+    d3d: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    factory: IDXGIFactory2,
+    comp: IDCompositionDevice,
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    layout: ID3D11InputLayout,
+    over: ID3D11BlendState,
+    solid: ID3D11RasterizerState,
+    smooth: ID3D11SamplerState,
+    atlas: ID3D11ShaderResourceView,
 }
 
 pub struct Surface {
     swap: IDXGISwapChain1,
-    dc: ID2D1DeviceContext3,
-    atlas: ID2D1Bitmap1,
-    batch: ID2D1SpriteBatch,
+    card: Rc<Card>,
+    view: ID3D11RenderTargetView,
+    screen: ID3D11Buffer,
+    /// This frame's quads, on the card; and how many fit.
+    buf: Option<ID3D11Buffer>,
+    room: usize,
     cols: usize,
     rows: usize,
     /// Buffer size in pixels (the last row and column of tiles stick out).
@@ -141,21 +158,19 @@ pub struct Surface {
     /// Per sprite: its tile range (c0, c1, r0, r1).
     span: Vec<(u16, u16, u16, u16)>,
     // Per frame scratch, kept to avoid allocating.
-    rects: Vec<D2D_RECT_F>,
-    srcs: Vec<D2D_RECT_U>,
-    colors: Vec<D2D1_COLOR_F>,
-    turns: Vec<windows_numerics::Matrix3x2>,
+    quads: Vec<Quad>,
     runs: Vec<RECT>,
     /// Presents so far, and frames with nothing to present (for the spike).
     pub presents: u64,
     pub skipped: u64,
+    /// Tiles redrawn so far (for the spike).
+    pub tiles: u64,
     /// Presents that didn't succeed, and the last such result.
     pub failed: u64,
     pub last_hr: i32,
     // Kept alive for as long as the picture shows.
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
-    _comp: IDCompositionDevice,
 }
 
 /// The atlas: premultiplied white cells.
@@ -219,28 +234,25 @@ fn atlas_pixels() -> Vec<u8> {
 
 /// A sprite's fingerprint (order-independent when summed).
 fn fingerprint(s: &Sprite) -> u64 {
+    let two = |a: f32, b: f32| (a.to_bits() as u64) << 32 | b.to_bits() as u64;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for v in [
-        s.rect.left.to_bits(),
-        s.rect.top.to_bits(),
-        s.rect.right.to_bits(),
-        s.rect.bottom.to_bits(),
-        s.alpha.to_bits(),
-        s.cell as u32,
-        s.rgb[0].to_bits(),
-        s.rgb[1].to_bits(),
-        s.rgb[2].to_bits(),
-        s.rot.to_bits(),
+        two(s.rect.left, s.rect.top),
+        two(s.rect.right, s.rect.bottom),
+        two(s.alpha, s.rot),
+        two(s.rgb[0], s.rgb[1]),
+        two(s.rgb[2], s.cell as u32 as f32),
     ] {
-        h = (h ^ v as u64).wrapping_mul(0x100_0000_01b3);
+        h = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 29;
     }
     h | 1
 }
 
-impl Surface {
-    pub fn new(hwnd: HWND, w: u32, h: u32) -> Result<Self> {
+impl Card {
+    pub fn new() -> Result<Rc<Card>> {
         unsafe {
-            let mut d3d = None;
+            let (mut d3d, mut ctx) = (None, None);
             // Hardware first; WARP if the GPU refuses (remote sessions, odd drivers).
             let mut made = Err(Error::from(E_FAIL));
             for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
@@ -248,21 +260,124 @@ impl Surface {
                     None,
                     kind,
                     HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    // (One thread draws, and little: no worker threads of
+                    // the driver's for it.)
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
                     None,
                     D3D11_SDK_VERSION,
                     Some(&mut d3d),
                     None,
-                    None,
+                    Some(&mut ctx),
                 );
                 if made.is_ok() {
                     break;
                 }
             }
             made?;
-            let d3d: ID3D11Device = d3d.ok_or_else(|| Error::from(E_FAIL))?;
+            let fail = || Error::from(E_FAIL);
+            let d3d: ID3D11Device = d3d.ok_or_else(fail)?;
+            let ctx = ctx.ok_or_else(fail)?;
             let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+
+            let vcode = include_bytes!("sprite.vs.cso");
+            let (mut vs, mut ps, mut layout) = (None, None, None);
+            d3d.CreateVertexShader(vcode, None, Some(&mut vs))?;
+            d3d.CreatePixelShader(include_bytes!("sprite.ps.cso"), None, Some(&mut ps))?;
+            let part = |name: PCSTR, format: DXGI_FORMAT, at: usize| D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: name,
+                Format: format,
+                AlignedByteOffset: at as u32,
+                InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
+                InstanceDataStepRate: 1,
+                ..Default::default()
+            };
+            let parts = [
+                part(s!("RECT"), DXGI_FORMAT_R32G32B32A32_FLOAT, std::mem::offset_of!(Quad, rect)),
+                part(s!("COLOUR"), DXGI_FORMAT_R8G8B8A8_UNORM, std::mem::offset_of!(Quad, colour)),
+                part(s!("ROT"), DXGI_FORMAT_R32_FLOAT, std::mem::offset_of!(Quad, rot)),
+                part(s!("CELL"), DXGI_FORMAT_R32_FLOAT, std::mem::offset_of!(Quad, cell)),
+            ];
+            d3d.CreateInputLayout(&parts, vcode, Some(&mut layout))?;
+
+            let mut blend = D3D11_BLEND_DESC::default();
+            blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut over = None;
+            d3d.CreateBlendState(&blend, Some(&mut over))?;
+            let mut solid = None;
+            d3d.CreateRasterizerState(
+                &D3D11_RASTERIZER_DESC {
+                    FillMode: D3D11_FILL_SOLID,
+                    CullMode: D3D11_CULL_NONE,
+                    DepthClipEnable: true.into(),
+                    ..Default::default()
+                },
+                Some(&mut solid),
+            )?;
+            let mut smooth = None;
+            d3d.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    ComparisonFunc: D3D11_COMPARISON_NEVER,
+                    ..Default::default()
+                },
+                Some(&mut smooth),
+            )?;
+
+            let px = atlas_pixels();
+            let (mut tex, mut atlas) = (None, None);
+            d3d.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: SLOT * CELLS,
+                    Height: CELL,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_IMMUTABLE,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                },
+                Some(&D3D11_SUBRESOURCE_DATA {
+                    pSysMem: px.as_ptr() as _,
+                    SysMemPitch: SLOT * CELLS * 4,
+                    SysMemSlicePitch: 0,
+                }),
+                Some(&mut tex),
+            )?;
+            d3d.CreateShaderResourceView(&tex.ok_or_else(fail)?, None, Some(&mut atlas))?;
+            Ok(Rc::new(Card {
+                comp: DCompositionCreateDevice(&dxgi)?,
+                factory,
+                vs: vs.ok_or_else(fail)?,
+                ps: ps.ok_or_else(fail)?,
+                layout: layout.ok_or_else(fail)?,
+                over: over.ok_or_else(fail)?,
+                solid: solid.ok_or_else(fail)?,
+                smooth: smooth.ok_or_else(fail)?,
+                atlas: atlas.ok_or_else(fail)?,
+                ctx,
+                d3d,
+            }))
+        }
+    }
+}
+
+impl Surface {
+    pub fn new(card: &Rc<Card>, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
+        unsafe {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: w,
                 Height: h,
@@ -275,44 +390,29 @@ impl Surface {
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 ..Default::default()
             };
-            let swap = factory.CreateSwapChainForComposition(&dxgi, &desc, None)?;
-
-            let d2f: ID2D1Factory4 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dev = d2f.CreateDevice(&dxgi)?;
-            let dc = dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let buffer: IDXGISurface = swap.GetBuffer(0)?;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            let swap = card.factory.CreateSwapChainForComposition(&card.d3d, &desc, None)?;
+            // (With this kind of swap chain, buffer 0 is always the one to
+            // draw into next.)
+            let back: ID3D11Texture2D = swap.GetBuffer(0)?;
+            let (mut view, mut screen) = (None, None);
+            card.d3d.CreateRenderTargetView(&back, None, Some(&mut view))?;
+            let atlas = (SLOT * CELLS) as f32;
+            let about = [2.0 / w as f32, 2.0 / h as f32, SLOT as f32 / atlas, GAP as f32 / atlas, CELL as f32 / atlas, 0.0, 0.0, 0.0];
+            card.d3d.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: std::mem::size_of_val(&about) as u32,
+                    Usage: D3D11_USAGE_IMMUTABLE,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
                 },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            };
-            let target = dc.CreateBitmapFromDxgiSurface(&buffer, Some(&props))?;
-            dc.SetTarget(&target);
-            // Sprite batches draw only without antialiasing.
-            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-
-            let px = atlas_pixels();
-            let aprops = D2D1_BITMAP_PROPERTIES1 {
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                ..props
-            };
-            let atlas = dc.CreateBitmap(
-                D2D_SIZE_U {
-                    width: SLOT * CELLS,
-                    height: CELL,
-                },
-                Some(px.as_ptr() as _),
-                SLOT * CELLS * 4,
-                &aprops,
+                Some(&D3D11_SUBRESOURCE_DATA {
+                    pSysMem: about.as_ptr() as _,
+                    ..Default::default()
+                }),
+                Some(&mut screen),
             )?;
-            let batch = dc.CreateSpriteBatch()?;
 
-            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let comp = &card.comp;
             let ctarget = comp.CreateTargetForHwnd(hwnd, true)?;
             let visual = comp.CreateVisual()?;
             visual.SetContent(&swap)?;
@@ -322,9 +422,11 @@ impl Surface {
             let n = cols * rows;
             Ok(Surface {
                 swap,
-                dc,
-                atlas,
-                batch,
+                card: card.clone(),
+                view: view.ok_or_else(|| Error::from(E_FAIL))?,
+                screen: screen.ok_or_else(|| Error::from(E_FAIL))?,
+                buf: None,
+                room: 0,
                 cols,
                 rows,
                 w: w as i32,
@@ -335,18 +437,15 @@ impl Surface {
                 dirty: vec![false; n],
                 changed: vec![false; n],
                 span: Vec::new(),
-                rects: Vec::new(),
-                srcs: Vec::new(),
-                colors: Vec::new(),
-                turns: Vec::new(),
+                quads: Vec::new(),
                 runs: Vec::new(),
                 presents: 0,
                 skipped: 0,
+                tiles: 0,
                 failed: 0,
                 last_hr: 0,
                 _target: ctarget,
                 _visual: visual,
-                _comp: comp,
             })
         }
     }
@@ -410,120 +509,83 @@ impl Surface {
                 break;
             }
         }
-        self.rects.clear();
-        self.srcs.clear();
-        self.colors.clear();
-        self.turns.clear();
-        let turned = sprites.iter().any(|s| s.rot != 0.0);
+        self.tiles += self.dirty.iter().filter(|d| **d).count() as u64;
+        self.quads.clear();
+        // Clear only the tiles being redrawn (runs of them along rows).
+        for ty in 0..self.rows {
+            let row = &self.dirty[ty * self.cols..(ty + 1) * self.cols];
+            let mut tx = 0;
+            while tx < self.cols {
+                if !row[tx] {
+                    tx += 1;
+                    continue;
+                }
+                let start = tx;
+                while tx < self.cols && row[tx] {
+                    tx += 1;
+                }
+                self.quads.push(Quad {
+                    rect: [(start * TILE) as f32, (ty * TILE) as f32, (tx * TILE) as f32, ((ty + 1) * TILE) as f32],
+                    colour: [0; 4],
+                    rot: 0.0,
+                    cell: 0.0,
+                });
+            }
+        }
+        let clears = self.quads.len();
         for (s, &(c0, _, r0, _)) in sprites.iter().zip(&self.span) {
             // (All of its tiles are dirty or none: the first one tells.)
             if !self.dirty[r0 as usize * self.cols + c0 as usize] {
                 continue;
             }
-            self.rects.push(s.rect);
-            let x = s.cell as u32 * SLOT + GAP;
-            self.srcs.push(D2D_RECT_U {
-                left: x,
-                top: 0,
-                right: x + CELL,
-                bottom: CELL,
+            let part = |v: f32| (v * s.alpha * 255.0 + 0.5) as u8;
+            self.quads.push(Quad {
+                rect: [s.rect.left, s.rect.top, s.rect.right, s.rect.bottom],
+                colour: [part(s.rgb[0]), part(s.rgb[1]), part(s.rgb[2]), part(1.0)],
+                rot: s.rot,
+                cell: s.cell as u32 as f32,
             });
-            // (Premultiplied, as the atlas is.)
-            let a = s.alpha;
-            self.colors.push(D2D1_COLOR_F {
-                r: s.rgb[0] * a,
-                g: s.rgb[1] * a,
-                b: s.rgb[2] * a,
-                a,
-            });
-            if turned {
-                self.turns.push(if s.rot == 0.0 {
-                    windows_numerics::Matrix3x2::identity()
-                } else {
-                    s.transform()
-                });
-            }
         }
         // What DWM recomposes: what changed on screen, and what was redrawn.
         for i in 0..self.changed.len() {
             self.changed[i] |= self.dirty[i];
         }
         self.runs.clear();
-        for ty in 0..self.rows {
-            let mut tx = 0;
-            while tx < self.cols {
-                if self.changed[ty * self.cols + tx] {
-                    let start = tx;
-                    while tx < self.cols && self.changed[ty * self.cols + tx] {
-                        tx += 1;
+        for by in (0..self.rows).step_by(BLOCK) {
+            for bx in (0..self.cols).step_by(BLOCK) {
+                let (mut l, mut t, mut r, mut b) = (usize::MAX, usize::MAX, 0, 0);
+                for y in by..(by + BLOCK).min(self.rows) {
+                    for x in bx..(bx + BLOCK).min(self.cols) {
+                        if self.changed[y * self.cols + x] {
+                            (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+                        }
                     }
+                }
+                if r > 0 {
                     // (DXGI refuses the whole present if a rectangle reaches
                     // past the buffer.)
                     self.runs.push(RECT {
-                        left: (start * TILE) as i32,
-                        top: (ty * TILE) as i32,
-                        right: ((tx * TILE) as i32).min(self.w),
-                        bottom: (((ty + 1) * TILE) as i32).min(self.h),
+                        left: (l * TILE) as i32,
+                        top: (t * TILE) as i32,
+                        right: ((r * TILE) as i32).min(self.w),
+                        bottom: ((b * TILE) as i32).min(self.h),
                     });
-                } else {
-                    tx += 1;
                 }
             }
         }
+        // (Nearly everywhere: one around them all.)
+        if self.runs.len() > 4 {
+            let all = self.runs.iter().copied().reduce(|a, b| RECT {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            });
+            self.runs.clear();
+            self.runs.extend(all);
+        }
         unsafe {
-            self.batch.Clear();
-            if !self.rects.is_empty() {
-                self.batch.AddSprites(
-                    self.rects.len() as u32,
-                    self.rects.as_ptr(),
-                    Some(self.srcs.as_ptr()),
-                    Some(self.colors.as_ptr()),
-                    if turned { Some(self.turns.as_ptr()) } else { None },
-                    std::mem::size_of::<D2D_RECT_F>() as u32,
-                    std::mem::size_of::<D2D_RECT_U>() as u32,
-                    std::mem::size_of::<D2D1_COLOR_F>() as u32,
-                    if turned {
-                        std::mem::size_of::<windows_numerics::Matrix3x2>() as u32
-                    } else {
-                        0
-                    },
-                )?;
-            }
-            self.dc.BeginDraw();
-            // Clear only the tiles being redrawn (runs of them along rows).
-            for ty in 0..self.rows {
-                let mut tx = 0;
-                while tx < self.cols {
-                    if !self.dirty[ty * self.cols + tx] {
-                        tx += 1;
-                        continue;
-                    }
-                    let start = tx;
-                    while tx < self.cols && self.dirty[ty * self.cols + tx] {
-                        tx += 1;
-                    }
-                    let r = D2D_RECT_F {
-                        left: (start * TILE) as f32,
-                        top: (ty * TILE) as f32,
-                        right: (tx * TILE) as f32,
-                        bottom: ((ty + 1) * TILE) as f32,
-                    };
-                    self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
-                    self.dc.Clear(Some(&D2D1_COLOR_F::default()));
-                    self.dc.PopAxisAlignedClip();
-                }
-            }
-            if !self.rects.is_empty() {
-                self.dc.DrawSpriteBatch(
-                    &self.batch,
-                    0,
-                    self.rects.len() as u32,
-                    &self.atlas,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    D2D1_SPRITE_OPTIONS_NONE,
-                );
-            }
-            self.dc.EndDraw(None, None)?;
+            self.paint(clears)?;
             // The first present of each buffer shows it whole.
             let hr = if self.held[1 - self.back].is_none() {
                 self.swap.Present(1, DXGI_PRESENT(0))
@@ -548,5 +610,62 @@ impl Surface {
             self.back = 1 - self.back;
             shown
         }
+    }
+
+    /// Clear the tiles (the first `clears` quads), then draw the sprites.
+    fn paint(&mut self, clears: usize) -> Result<()> {
+        let n = self.quads.len();
+        let c = &self.card;
+        unsafe {
+            if self.room < n || self.buf.is_none() {
+                self.room = n.next_power_of_two().max(512);
+                self.buf = None;
+                c.d3d.CreateBuffer(
+                    &D3D11_BUFFER_DESC {
+                        ByteWidth: (self.room * std::mem::size_of::<Quad>()) as u32,
+                        Usage: D3D11_USAGE_DYNAMIC,
+                        BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                        ..Default::default()
+                    },
+                    None,
+                    Some(&mut self.buf),
+                )?;
+            }
+            let buf = self.buf.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+            let mut to = D3D11_MAPPED_SUBRESOURCE::default();
+            c.ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut to))?;
+            std::ptr::copy_nonoverlapping(self.quads.as_ptr(), to.pData as *mut Quad, n);
+            c.ctx.Unmap(buf, 0);
+
+            // (Presenting lets go of the buffer drawn into, and another
+            // screen may have drawn since: say it all again.)
+            c.ctx.OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
+            c.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: self.w as f32,
+                Height: self.h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            c.ctx.RSSetState(&c.solid);
+            c.ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            c.ctx.IASetInputLayout(&c.layout);
+            let (stride, zero) = (std::mem::size_of::<Quad>() as u32, 0u32);
+            c.ctx.IASetVertexBuffers(0, 1, Some(&Some(buf.clone())), Some(&stride), Some(&zero));
+            c.ctx.VSSetShader(&c.vs, None);
+            c.ctx.VSSetConstantBuffers(0, Some(&[Some(self.screen.clone())]));
+            c.ctx.PSSetShader(&c.ps, None);
+            c.ctx.PSSetShaderResources(0, Some(&[Some(c.atlas.clone())]));
+            c.ctx.PSSetSamplers(0, Some(&[Some(c.smooth.clone())]));
+            c.ctx.OMSetBlendState(None, None, u32::MAX);
+            c.ctx.DrawInstanced(4, clears as u32, 0, 0);
+            if n > clears {
+                c.ctx.OMSetBlendState(&c.over, None, u32::MAX);
+                c.ctx.DrawInstanced(4, (n - clears) as u32, 0, clears as u32);
+            }
+        }
+        Ok(())
     }
 }

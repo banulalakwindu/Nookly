@@ -35,7 +35,7 @@
 //! Particles live in parallel arrays (one pass each, nothing allocated a
 //! frame); free slots are kept on a list.
 
-use crate::gpu::{Cell, Sprite};
+use crate::gpu::{Cell, Sprite, TILE};
 use crate::ledges::Scene;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -51,6 +51,9 @@ const SHAKE: f32 = 2200.0;
 /// Gravity for thrown things (droplets, drips, scooped snow), px/s² at
 /// 96 dpi.
 const GRAVITY: f32 = 2400.0;
+/// So this many pixels are a metre (what's light falls slower than that:
+/// it's seen from further away).
+const METRE: f32 = GRAVITY / 9.81;
 
 /// When things fall in front of windows too: the nearest of them (by `z`)
 /// do, the rest still land on the edges.
@@ -129,8 +132,12 @@ pub struct Pile {
     ends: bool,
     /// How rounded its window's corners are (pixels).
     round: f32,
-    /// Gives each pile its own gentle waves.
+    /// Gives each pile its own gentle waves, and where along it a thin film
+    /// of water draws together (per column).
     seed: f32,
+    bead: Vec<f32>,
+    /// There may be sand in its snow.
+    gritty: bool,
     /// Where its window was, and when (for riding along / shaking off).
     at: (i32, i32),
     when: Instant,
@@ -179,6 +186,8 @@ impl Pile {
             ends,
             round: 8.0,
             seed,
+            bead: Pile::beads(n, seed),
+            gritty: false,
             at: (x0, y),
             when: Instant::now(),
             moved: None,
@@ -193,6 +202,10 @@ impl Pile {
             rel: None,
             back: (0, 0),
         }
+    }
+
+    fn beads(n: usize, seed: f32) -> Vec<f32> {
+        (0..n).map(|c| (c as f32 * 0.41 + seed).sin() * (c as f32 * 0.13 + seed * 1.9).sin()).collect()
     }
 
     /// How deep snow and sand lie on column c.
@@ -377,6 +390,10 @@ impl Pile {
 
     fn resize(&mut self, width: i32) {
         let n = (width / COL + 1).max(1) as usize;
+        if n == self.h.len() {
+            return;
+        }
+        self.bead = Pile::beads(n, self.seed);
         self.h.resize(n, 0.0);
         self.sd.resize(n, 0.0);
         self.w.resize(n, 0.0);
@@ -425,8 +442,7 @@ impl Pile {
         if w < 0.12 {
             return 0.0;
         }
-        let x = c as f32;
-        let bead = (x * 0.41 + self.seed).sin() * (x * 0.13 + self.seed * 1.9).sin();
+        let bead = self.bead[c];
         let thin = (1.0 - w / 2.5).max(0.0);
         ((0.9 + 0.5 * w) * (1.0 + bead * 1.1 * thin)).clamp(0.0, 5.0)
     }
@@ -462,6 +478,153 @@ impl Pile {
         self.spill[k] += carried.0 - carried.2;
         self.spill_sand[k] += carried.1 + carried.2;
     }
+    /// All that how it looks from x `from` to `to` depends on.
+    fn look(&self, from: i32, to: i32, out: &mut Vec<f32>) {
+        out.clear();
+        let n = self.h.len() as i32;
+        let (a, b) = ((from - self.x0).div_euclid(COL), (to - self.x0).div_euclid(COL));
+        // (It's drawn smoothed over up to four columns each way.)
+        let near = (a - 4).clamp(0, n) as usize..(b + 5).clamp(0, n) as usize;
+        out.extend_from_slice(&self.h[near.clone()]);
+        out.extend_from_slice(&self.sd[near.clone()]);
+        if self.gritty {
+            out.extend_from_slice(&self.grit[near.clone()]);
+        }
+        if self.soaked > 0.01 {
+            out.extend_from_slice(&self.damp[near]);
+        }
+        // (Water is drawn in whole pixels: less than that doesn't show.)
+        out.extend((a.clamp(0, n) as usize..b.clamp(0, n) as usize).map(|c| self.film_seen(c)));
+    }
+
+    /// The film on column c as drawn: thinning round a rounded corner.
+    fn film_seen(&self, c: usize) -> f32 {
+        let w = self.film(c);
+        if w == 0.0 { 0.0 } else { (w * (0.45 + 0.55 * self.curve(c).1)).round() }
+    }
+
+    /// What lies on it from x `from` to `to` (no wider than a sprite's
+    /// cell), its edge at y `edge`: columns alike side by side are one
+    /// sprite.
+    fn draw(&self, edge: f32, from: i32, to: i32, [sand, snow, water]: &mut [Vec<Sprite>; 3], out: &mut Vec<Sprite>) {
+        // How soaked and how sandy the columns are, from four before the
+        // first (its drawing looks that far each way).
+        const NEAR: usize = TILE / COL as usize + 10;
+        let n = self.h.len() as i32;
+        let first = (from - self.x0).div_euclid(COL);
+        let (mut wets, mut grits) = ([0.0f32; NEAR], [0.0f32; NEAR]);
+        for (j, (wet, grit)) in wets.iter_mut().zip(&mut grits).enumerate() {
+            let c = (first - 4 + j as i32).clamp(0, n - 1) as usize;
+            if self.soaked > 0.01 {
+                *wet = self.soggy(c);
+            }
+            if self.gritty && self.h[c] > 0.5 {
+                *grit = (self.grit[c] / self.h[c]).min(1.0);
+            }
+        }
+        let add = |list: &mut Vec<Sprite>, s: Sprite| {
+            for l in list.iter_mut().rev().take(2) {
+                let joined = Sprite { rect: D2D_RECT_F { left: l.rect.left, ..s.rect }, ..s };
+                if l.rect.right == s.rect.left && (Sprite { rect: D2D_RECT_F { right: s.rect.right, ..l.rect }, ..*l }) == joined {
+                    *l = joined;
+                    return;
+                }
+            }
+            list.push(s);
+        };
+        let mut x = from;
+        while x + COL <= to {
+            // Drawn a little smoothed (a soft surface, not spikes).
+            let (h, sd, w) = self.col(x as f32).map_or((0.0, 0.0, 0.0), |c| {
+                let at = |v: &Vec<f32>, i: usize| v.get(i).copied().unwrap_or(v[c]);
+                let smooth = |v: &Vec<f32>| (at(v, c.wrapping_sub(2)) + 2.0 * at(v, c.wrapping_sub(1)) + 3.0 * v[c] + 2.0 * at(v, c + 1) + at(v, c + 2)) / 9.0;
+                (smooth(&self.h), smooth(&self.sd), self.film(c))
+            });
+            // Over a window's rounded corner (Windows 11: 8 px) the edge
+            // curves down, and the water follows it round, thinning, on
+            // its way down the side.
+            let (mut drop, mut thin) = (0.0, 1.0);
+            if let Some(c) = self.col(x as f32) {
+                let (d, near) = self.curve(c);
+                drop = d;
+                thin = 0.45 + 0.55 * near;
+            }
+            // (Snow and sand in quarters of a pixel, for a smooth
+            // surface: the drift's top fades in.)
+            let quarter = |v: f32| (v * 4.0).round() / 4.0;
+            // Wet sand is darker, slush greyer, and sand shows in the
+            // snow it fell on. (In steps, so still ones stay the same.)
+            let (soggy, sandy) = self.col(x as f32).map_or((0.0, 0.0), |c| {
+                let j = (c as i32 - first) as usize;
+                let at = |v: &[f32; NEAR]| v[j..j + 9].iter().sum::<f32>() / 9.0;
+                let (wet, grit) = (at(&wets), at(&grits));
+                ((wet * 12.0).round() / 12.0, (grit * 12.0).round() / 12.0)
+            });
+            let mix = |a: [f32; 3], b: [f32; 3], k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+            let sand_rgb = mix(SAND, WET_SAND, soggy);
+            let snow_rgb = mix(mix([1.0; 3], SAND, (sandy * 1.2).min(1.0)), SLUSH, soggy * 0.7);
+            let (h, sd, w) = (quarter(h), quarter(sd), (w * thin).round());
+            // (The snow's foot a little into the curve: no gap there.)
+            let y = edge + drop.ceil();
+            if sd >= 1.0 {
+                add(sand, Sprite {
+                    rect: D2D_RECT_F {
+                        left: x as f32,
+                        top: y - sd,
+                        right: (x + COL) as f32,
+                        bottom: y,
+                    },
+                    cell: Cell::Drift,
+                    alpha: 1.0,
+                    rgb: sand_rgb,
+                    rot: 0.0,
+                });
+            }
+            if h >= 1.0 {
+                // On a slope each pixel has its own height, not each
+                // column (steps would show).
+                let next = self.col((x + COL) as f32).map_or(h + sd, |c| self.depth(c));
+                let prev = self.col((x - COL) as f32).map_or(h + sd, |c| self.depth(c));
+                let tilt = (next - prev) * 0.125;
+                let foot = y - sd;
+                let halves = if tilt.abs() >= 0.12 {
+                    [Some((x as f32, x as f32 + 1.0, quarter(h - tilt))), Some((x as f32 + 1.0, x as f32 + 2.0, quarter(h + tilt)))]
+                } else {
+                    [Some((x as f32, (x + COL) as f32, h)), None]
+                };
+                for (left, right, h) in halves.into_iter().flatten().filter(|v| v.2 >= 0.5) {
+                    // (A sprite fades in over its top eighth: a deep one
+                    // is drawn in two, so its surface stays crisp.)
+                    let top = foot - h;
+                    let seam = (top + 14.0).floor();
+                    let parts = if h > 18.0 { [Some((top, seam, Cell::Drift)), Some((seam, foot, Cell::Solid))] } else { [Some((top, foot, Cell::Drift)), None] };
+                    for (top, bottom, cell) in parts.into_iter().flatten() {
+                        add(snow, Sprite { rgb: snow_rgb, ..Sprite::new(D2D_RECT_F { left, top, right, bottom }, cell, 1.0) });
+                    }
+                }
+            }
+            if w >= 1.0 {
+                let base = (edge - sd - h + drop).round();
+                add(water, Sprite {
+                    rect: D2D_RECT_F {
+                        left: x as f32,
+                        top: base - w,
+                        right: (x + COL) as f32,
+                        bottom: base,
+                    },
+                    cell: Cell::Film,
+                    alpha: 0.8,
+                    rgb: WATER,
+                    rot: 0.0,
+                });
+            }
+            x += COL;
+        }
+        out.clear();
+        out.append(sand);
+        out.append(snow);
+        out.append(water);
+    }
     fn col_x(&self, c: usize) -> f32 {
         (self.x0 + c as i32 * COL) as f32
     }
@@ -487,6 +650,29 @@ pub enum Wind {
     Breeze(f32),
     /// Strong gusts that turn about now and then.
     Storm,
+}
+
+/// How often water on the edges is moved on, seconds.
+const FLOW: f32 = 1.0 / 30.0;
+
+/// Heights the wind is worked out at each step, and how far past the
+/// screen's top and bottom they reach (px).
+const WINDS: usize = 64;
+const WIND_OVER: f32 = 100.0;
+
+/// What lies on a ledge, as sprites: in pieces one screen tile wide, each
+/// kept until something on it changes. (Most of the time nothing does, and
+/// working it out anew was much of the work.)
+#[derive(Default)]
+struct Strip {
+    key: [i64; 9],
+    pieces: Vec<Piece>,
+}
+#[derive(Default)]
+struct Piece {
+    /// What it was made from.
+    from: Vec<f32>,
+    sprites: Vec<Sprite>,
 }
 
 /// How many of each are kept falling.
@@ -595,11 +781,18 @@ pub struct World {
     rng: Rng,
     t: f32,
     melt_at: f32,
+    flow_due: f32,
     /// When the wind next moves what lies on the edges.
     drift_at: f32,
     pub opt: Options,
     pub pointer: Option<Pointer>,
     sprites: Vec<Sprite>,
+    /// The wind now, from above the screen to below it (`air`).
+    winds: [f32; WINDS],
+    /// What lies on each ledge as it was last listed (`strips`), and whether
+    /// anything seen was moving then.
+    strips: Vec<Strip>,
+    seen_moving: bool,
     /// For the spike report.
     pub landings: u64,
     pub shakes: u64,
@@ -646,10 +839,14 @@ impl World {
             rng: Rng(0x9e37_79b9),
             t: 0.0,
             melt_at: 3.0,
+            flow_due: 0.0,
             drift_at: 0.0,
             opt,
             pointer: None,
             sprites: Vec::new(),
+            winds: [0.0; WINDS],
+            strips: Vec::new(),
+            seen_moving: true,
             landings: 0,
             shakes: 0,
             touches: 0,
@@ -657,6 +854,7 @@ impl World {
             runs: 0,
             scoops: 0,
         };
+        wd.blow_on();
         for i in 0..steady {
             wd.spawn_top(i);
             // Start spread over the screen, not all at the top.
@@ -690,6 +888,7 @@ impl World {
             }
             wd
         };
+        wd.blow_on();
         // (Sand in the air falls as the new wind lets it.)
         for i in 0..wd.steady {
             if wd.kind[i] == Kind::Sand {
@@ -755,8 +954,26 @@ impl World {
         !self.opt.build_up || (!self.opt.around && self.z[i] < IN_FRONT)
     }
 
-    /// The air's sideways speed at height y (px/s): the wind, in gusts.
+    /// The air's sideways speed at height y (px/s).
     fn air(&self, y: f32) -> f32 {
+        let at = ((y + WIND_OVER) * (WINDS - 1) as f32 / (self.h + 2.0 * WIND_OVER)).clamp(0.0, (WINDS - 1) as f32);
+        let i = (at as usize).min(WINDS - 2);
+        self.winds[i] + (self.winds[i + 1] - self.winds[i]) * (at - i as f32)
+    }
+
+    /// The wind at this moment, once for all that falls through it.
+    fn blow_on(&mut self) {
+        for i in 0..WINDS {
+            self.winds[i] = if self.opt.wind == Wind::Still {
+                0.0
+            } else {
+                self.wind_at(i as f32 / (WINDS - 1) as f32 * (self.h + 2.0 * WIND_OVER) - WIND_OVER)
+            };
+        }
+    }
+
+    /// The wind at height y, in gusts.
+    fn wind_at(&self, y: f32) -> f32 {
         let t = self.t;
         let base = match self.opt.wind {
             Wind::Still => 0.0,
@@ -795,10 +1012,13 @@ impl World {
         self.life[i] = 0.0;
         match kind {
             Kind::Rain => {
-                // Drops of 1-4 mm: the bigger, the faster.
-                let d = self.rng.range(0.7, 1.4);
-                self.size[i] = d * s;
-                self.vy[i] = (950.0 + 550.0 * d) * s;
+                // Drops of 1-4 mm, as many of each size as fall in steady
+                // rain (Marshall and Palmer: the bigger, the fewer by far),
+                // each at its own measured speed (Atlas: 4 m/s at 1 mm,
+                // 6.5 at 2, levelling off near 9).
+                let mm = (1.0 - (1.0 - self.rng.next()).max(1e-6).ln() / 2.9).min(4.0);
+                self.size[i] = (0.45 + 0.25 * mm) * s;
+                self.vy[i] = (9.65 - 10.3 * (-0.6 * mm).exp()) * METRE * s;
             }
             Kind::Petal => {
                 self.size[i] = self.rng.range(7.0, 11.0) * s;
@@ -949,7 +1169,8 @@ impl World {
 
     /// A drop landing at (x, y) on `owner`'s edge (or loose water hitting
     /// it): its water stays, rain melts snow there, and it splashes.
-    fn splash(&mut self, owner: Option<isize>, x: f32, y: f32, vx: f32, strong: bool) {
+    /// How hard it lands: 0 just joins the water, 1 is a middling drop.
+    fn splash(&mut self, owner: Option<isize>, x: f32, y: f32, vx: f32, hard: f32) {
         let scale = self.scale;
         if let Some(p) = owner.and_then(|o| self.piles.get_mut(&o))
             && let Some(c) = p.col(x)
@@ -958,19 +1179,20 @@ impl World {
             // little at a time.
             let melt = p.h[c].min(0.06 * scale);
             p.h[c] -= melt;
-            let add = (if strong { 0.45 } else { 0.2 }) * scale + melt * 0.3;
+            let add = (if hard > 0.0 { 0.45 } else { 0.2 }) * scale + melt * 0.3;
             p.w[c] = (p.w[c] + add).min(5.0 * scale);
             p.wet += add;
         }
-        if !strong {
+        if hard <= 0.0 {
             return;
         }
         self.splashes += 1;
         // The crown of a splash: a few droplets thrown up and outward in a
         // small, even ring around where it landed, falling back at once;
-        // and a ripple spreading on the water.
-        let n = 3 + (self.rng.next() * 2.5) as usize;
-        let up = self.rng.range(0.8, 1.15);
+        // and a ripple spreading on the water. A small drop has little
+        // energy to spare: a droplet or two, or only the ripple.
+        let n = ((3.0 + self.rng.next() * 2.5) * hard.min(1.5)) as usize;
+        let up = self.rng.range(0.8, 1.15) * hard.clamp(0.6, 1.3).sqrt();
         for k in 0..n {
             let side = if k % 2 == 0 { -1.0 } else { 1.0 };
             let dvx = side * self.rng.range(20.0, 60.0) * scale + vx * 0.08;
@@ -978,7 +1200,7 @@ impl World {
             let s = self.rng.range(1.2, 2.0) * scale;
             self.spawn(Kind::Spray, x, y - 1.0, dvx, dvy, s, 0.35);
         }
-        let ring = self.rng.range(12.0, 18.0) * scale;
+        let ring = self.rng.range(12.0, 18.0) * hard.clamp(0.5, 1.4).sqrt() * scale;
         self.spawn(Kind::Ring, x, y, 0.0, 0.0, ring, 0.3);
     }
 
@@ -1177,6 +1399,7 @@ impl World {
                         // left when that melts).
                         p.h[c] += amount;
                         p.grit[c] += amount;
+                        p.gritty = true;
                     } else if sand {
                         p.sd[c] += amount;
                     } else {
@@ -1687,8 +1910,10 @@ impl World {
             // What's soaked up creeps on into the drier snow and sand beside it.
             if p.soaked > 0.01 {
                 for _ in 0..3 {
+                    let mut b = p.soaks(0);
                     for c in 0..n - 1 {
-                        let (a, b) = (p.soaks(c), p.soaks(c + 1));
+                        let a = b;
+                        b = p.soaks(c + 1);
                         if a > 0.1 && b > 0.1 {
                             let f = (p.damp[c] / a - p.damp[c + 1] / b) * a.min(b) * (12.0 * dt).min(0.4);
                             p.damp[c] -= f;
@@ -1836,6 +2061,7 @@ impl World {
     /// Advance by dt seconds.
     pub fn step(&mut self, dt: f32, scene: &Scene) {
         self.t += dt;
+        self.blow_on();
         let scale = self.scale;
         // Settled snow melts very slowly (it doesn't stay for ever after
         // the snow stops); sand stays.
@@ -1853,8 +2079,14 @@ impl World {
                 }
             }
         }
-        self.flow(dt);
-        for p in self.piles.values_mut() {
+        // (Water spreads in steps of its own, as fast at any frame rate.)
+        self.flow_due += dt;
+        while self.flow_due > FLOW * 0.9 {
+            self.flow_due -= FLOW;
+            self.flow(FLOW);
+        }
+        for p in self.piles.values_mut().filter(|p| p.gritty) {
+            p.gritty = p.grit.iter().any(|g| *g > 0.0);
             for c in 0..p.h.len() {
                 // Snow gone from round its sand: the sand is left.
                 if p.grit[c] > p.h[c] {
@@ -1870,7 +2102,7 @@ impl World {
         self.tumble(dt);
         let mut landed: Vec<(isize, f32, bool)> = Vec::new();
         let mut lie: Vec<(usize, isize, f32)> = Vec::new();
-        let mut hits: Vec<(Option<isize>, f32, f32, f32, bool)> = Vec::new();
+        let mut hits: Vec<(Option<isize>, f32, f32, f32, f32)> = Vec::new();
         let mut down: Vec<(isize, f32, f32, f32)> = Vec::new();
         for i in 0..self.x.len() {
             if !self.alive[i] {
@@ -2003,8 +2235,9 @@ impl World {
                         self.vx[i] + (self.t * 0.9 + self.phase[i]).sin() * 18.0 * scale
                     }
                     Kind::Rain => {
-                        // Heavy: bends with the wind slowly.
-                        self.vx[i] += (air - self.vx[i]) * (dt / 0.6).min(1.0);
+                        // Heavy: bends with the wind slowly, a big drop
+                        // more so (its speed over gravity: 0.4 to 0.9 s).
+                        self.vx[i] += (air - self.vx[i]) * (dt * GRAVITY * scale / self.vy[i]).min(1.0);
                         self.vx[i]
                     }
                     Kind::Petal | Kind::Leaf => {
@@ -2128,6 +2361,11 @@ impl World {
                     if x < l.x0 as f32 || x >= l.x1 as f32 || self.z[i] < l.depth || self.lump[i] && l.owner == self.hug_owner[i] {
                         continue;
                     }
+                    // (Nowhere near it: nothing lies that deep, nor does a
+                    // corner curve down so far.)
+                    if y < l.y as f32 - 130.0 * scale || py > l.y as f32 + 40.0 * scale {
+                        continue;
+                    }
                     let top = l.y as f32 - self.piles.get(&l.owner).map(|p| p.height(x)).unwrap_or(0.0);
                     if py <= top && y >= top && hit.is_none_or(|(_, t)| top < t) {
                         hit = Some((l.owner, top));
@@ -2167,17 +2405,19 @@ impl World {
                         }
                     }
                     Kind::Rain => {
-                        hits.push((Some(owner), x, top, self.vx[i], true));
+                        // (Its energy: as its size cubed times its speed squared.)
+                        let (d, v) = (self.size[i] / scale, self.vy[i] / (1500.0 * scale));
+                        hits.push((Some(owner), x, top, self.vx[i], d * d * d * v * v));
                         true
                     }
                     // A drip lands with a small splash; spray just joins
                     // the water there.
                     Kind::Drip => {
-                        hits.push((Some(owner), x, top, self.vx[i], self.size[i] > 2.5 * scale));
+                        hits.push((Some(owner), x, top, self.vx[i], if self.size[i] > 2.5 * scale { 1.0 } else { 0.0 }));
                         true
                     }
                     _ => {
-                        hits.push((Some(owner), x, top, 0.0, false));
+                        hits.push((Some(owner), x, top, 0.0, 0.0));
                         true
                     }
                 }
@@ -2199,8 +2439,8 @@ impl World {
                 self.y[i] += 2.0;
             }
         }
-        for (owner, x, y, vx, strong) in hits {
-            self.splash(owner, x, y, vx, strong);
+        for (owner, x, y, vx, hard) in hits {
+            self.splash(owner, x, y, vx, hard);
         }
         for (owner, face, wx, y) in down {
             self.run_down(scene, owner, face, wx, y);
@@ -2212,6 +2452,19 @@ impl World {
         self.steady > 0
             || self.alive.iter().zip(&self.rest).any(|(a, r)| *a && !*r)
             || self.piles.values().any(|p| p.wet > 0.01 || p.soaked > 0.01 || p.active > 0.0 || p.spill[0] + p.spill[1] > 1.0 || p.sides.iter().any(|s| *s > 0.5))
+    }
+
+    /// Nothing that can be seen moves (windows cover what falls), and the
+    /// pointer isn't by an edge: a few looks a second are enough. What falls
+    /// unseen still lands and builds up.
+    pub fn calm(&self) -> bool {
+        let near = 90.0 * self.scale;
+        !self.seen_moving
+            && !self.piles.values().any(|p| {
+                p.active > 0.0
+                    || p.slide.iter().any(|s| s.0 > 0.0)
+                    || self.pointer.is_some_and(|m| (m.y - p.y as f32).abs() < near && m.x > p.span.0 - near && m.x < p.span.1 + near)
+            })
     }
 
     /// Settled things per pile, for the spike report.
@@ -2238,12 +2491,15 @@ impl World {
     pub fn sprites(&mut self, scene: &Scene) -> &[Sprite] {
         let scale = self.scale;
         self.sprites.clear();
+        self.seen_moving = false;
         for i in 0..self.x.len() {
             if !self.alive[i] {
                 continue;
             }
             let (x, y, s) = (self.x[i], self.y[i], self.size[i]);
-            if y + 40.0 < 0.0 || y - 40.0 > self.h || x + 40.0 < 0.0 || x - 40.0 > self.w {
+            // (Off the screen; a streak reaches back up from its drop.)
+            let tail = if self.kind[i] == Kind::Rain { 60.0 * scale } else { s };
+            if y + s < 0.0 || y - tail > self.h || x + tail < 0.0 || x - tail > self.w {
                 continue;
             }
             // Around windows: only over the desktop (things on a window's
@@ -2251,7 +2507,11 @@ impl World {
             // recomposes less of the screen: that is most of the cost.
             let on_edge = self.rest[i] || !self.hug_x[i].is_nan() || !self.roll[i].is_nan() || matches!(self.kind[i], Kind::Ring | Kind::Runner) || (self.lump[i] || matches!(self.kind[i], Kind::Petal | Kind::Leaf)) && self.by_corner(i);
             // Never across Nookly's own windows, the bars and menus.
-            if !on_edge && if self.opt.around { scene.over_window(x, y) } else { scene.over_clear(x, y) } {
+            if !on_edge && {
+                // (Just off the screen counts as the screen's edge there.)
+                let (x, y) = (x.clamp(0.0, self.w - 1.0), y.clamp(0.0, self.h - 1.0));
+                if self.opt.around { scene.over_window(x, y) } else { scene.over_clear(x, y) }
+            } {
                 continue;
             }
             // (Whole pixels where it can: a still picture stays the same,
@@ -2410,96 +2670,36 @@ impl World {
                 }
             };
             self.sprites.push(sprite);
+            self.seen_moving |= !self.rest[i];
         }
-        for l in &scene.ledges {
+        self.strips.resize_with(scene.ledges.len(), Strip::default);
+        let mut from: Vec<f32> = Vec::new();
+        let mut layers: [Vec<Sprite>; 3] = Default::default();
+        for (l, strip) in scene.ledges.iter().zip(&mut self.strips) {
             let Some(p) = self.piles.get(&l.owner) else { continue };
-            let mut x = (l.x0 + 1) & !1;
-            while x + COL <= l.x1 {
-                // Drawn a little smoothed (a soft surface, not spikes).
-                let (h, sd, w) = p.col(x as f32).map_or((0.0, 0.0, 0.0), |c| {
-                    let at = |v: &Vec<f32>, i: usize| v.get(i).copied().unwrap_or(v[c]);
-                    let smooth = |v: &Vec<f32>| (at(v, c.wrapping_sub(2)) + 2.0 * at(v, c.wrapping_sub(1)) + 3.0 * v[c] + 2.0 * at(v, c + 1) + at(v, c + 2)) / 9.0;
-                    (smooth(&p.h), smooth(&p.sd), p.film(c))
-                });
-                // Over a window's rounded corner (Windows 11: 8 px) the edge
-                // curves down, and the water follows it round, thinning, on
-                // its way down the side.
-                let (mut drop, mut thin) = (0.0, 1.0);
-                if let Some(c) = p.col(x as f32) {
-                    let (d, near) = p.curve(c);
-                    drop = d;
-                    thin = 0.45 + 0.55 * near;
+            let key = [l.owner as i64, l.x0 as i64, l.x1 as i64, l.y as i64, p.x0 as i64, p.h.len() as i64, p.round.to_bits() as i64, p.ends as i64, p.seed.to_bits() as i64];
+            if strip.key != key {
+                *strip = Strip { key, pieces: Vec::new() };
+            }
+            let (start, end) = ((l.x0 + 1) & !1, l.x1);
+            let tile = TILE as i32;
+            let mut at = start;
+            let mut k = 0;
+            while at + COL <= end {
+                let to = ((at.div_euclid(tile) + 1) * tile).min(end);
+                if strip.pieces.len() == k {
+                    strip.pieces.push(Piece::default());
                 }
-                // (Snow and sand in quarters of a pixel, for a smooth
-                // surface: the drift's top fades in.)
-                let quarter = |v: f32| (v * 4.0).round() / 4.0;
-                // Wet sand is darker, slush greyer, and sand shows in the
-                // snow it fell on. (In steps, so still ones stay the same.)
-                let (soggy, sandy) = p.col(x as f32).map_or((0.0, 0.0), |c| {
-                    let at = |v: &dyn Fn(usize) -> f32| (-4i32..=4).map(|j| v((c as i32 + j).clamp(0, p.h.len() as i32 - 1) as usize)).sum::<f32>() / 9.0;
-                    let wet = if p.soaked > 0.01 { at(&|c| p.soggy(c)) } else { 0.0 };
-                    let grit = at(&|c| if p.h[c] > 0.5 { (p.grit[c] / p.h[c]).min(1.0) } else { 0.0 });
-                    ((wet * 12.0).round() / 12.0, (grit * 12.0).round() / 12.0)
-                });
-                let mix = |a: [f32; 3], b: [f32; 3], k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-                let sand_rgb = mix(SAND, WET_SAND, soggy);
-                let snow_rgb = mix(mix([1.0; 3], SAND, (sandy * 1.2).min(1.0)), SLUSH, soggy * 0.7);
-                let (h, sd, w) = (quarter(h), quarter(sd), (w * thin).round());
-                // (The snow's foot a little into the curve: no gap there.)
-                let y = l.y as f32 + drop.ceil();
-                if sd >= 1.0 {
-                    self.sprites.push(Sprite {
-                        rect: D2D_RECT_F {
-                            left: x as f32,
-                            top: y - sd,
-                            right: (x + COL) as f32,
-                            bottom: y,
-                        },
-                        cell: Cell::Drift,
-                        alpha: 1.0,
-                        rgb: sand_rgb,
-                        rot: 0.0,
-                    });
+                let piece = &mut strip.pieces[k];
+                p.look(at, to, &mut from);
+                // (Less than a twentieth of a pixel doesn't show.)
+                if piece.from.len() != from.len() || piece.from.iter().zip(&from).any(|(a, b)| (a - b).abs() > 0.05) {
+                    std::mem::swap(&mut piece.from, &mut from);
+                    p.draw(l.y as f32, at, to, &mut layers, &mut piece.sprites);
                 }
-                if h >= 1.0 {
-                    // On a slope each pixel has its own height, not each
-                    // column (steps would show).
-                    let next = p.col((x + COL) as f32).map_or(h + sd, |c| p.depth(c));
-                    let prev = p.col((x - COL) as f32).map_or(h + sd, |c| p.depth(c));
-                    let tilt = (next - prev) * 0.125;
-                    let foot = y - sd;
-                    let halves = if tilt.abs() >= 0.12 {
-                        [Some((x as f32, x as f32 + 1.0, quarter(h - tilt))), Some((x as f32 + 1.0, x as f32 + 2.0, quarter(h + tilt)))]
-                    } else {
-                        [Some((x as f32, (x + COL) as f32, h)), None]
-                    };
-                    for (left, right, h) in halves.into_iter().flatten().filter(|v| v.2 >= 0.5) {
-                        // (A sprite fades in over its top eighth: a deep one
-                        // is drawn in two, so its surface stays crisp.)
-                        let top = foot - h;
-                        let seam = (top + 14.0).floor();
-                        let parts = if h > 18.0 { [Some((top, seam, Cell::Drift)), Some((seam, foot, Cell::Solid))] } else { [Some((top, foot, Cell::Drift)), None] };
-                        for (top, bottom, cell) in parts.into_iter().flatten() {
-                            self.sprites.push(Sprite { rgb: snow_rgb, ..Sprite::new(D2D_RECT_F { left, top, right, bottom }, cell, 1.0) });
-                        }
-                    }
-                }
-                if w >= 1.0 {
-                    let base = (l.y as f32 - sd - h + drop).round();
-                    self.sprites.push(Sprite {
-                        rect: D2D_RECT_F {
-                            left: x as f32,
-                            top: base - w,
-                            right: (x + COL) as f32,
-                            bottom: base,
-                        },
-                        cell: Cell::Film,
-                        alpha: 0.8,
-                        rgb: WATER,
-                        rot: 0.0,
-                    });
-                }
-                x += COL;
+                self.sprites.extend_from_slice(&piece.sprites);
+                at = to;
+                k += 1;
             }
         }
         // Wet sides: a thin sheen down a window's side where water has run.
@@ -2572,6 +2772,35 @@ mod tests {
         w.sync(s);
         for _ in 0..(secs * 30.0) as usize {
             w.step(1.0 / 30.0, s);
+        }
+    }
+
+    /// What each effect costs to move and to list, a frame (microseconds):
+    /// `cargo test --release --bin nookly-ambience -- --ignored --nocapture cost`
+    #[test]
+    #[ignore]
+    fn cost_of_each() {
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let s = crate::ledges::staged(mon, crate::ledges::Stage::Desk);
+        let all = [("snow", 400, 0, 0, 0, 0), ("rain", 0, 450, 0, 0, 0), ("petals", 0, 0, 110, 0, 0), ("leaves", 0, 0, 0, 45, 0), ("sand", 0, 0, 0, 0, 700), ("all", 400, 450, 110, 45, 700)];
+        for (name, snow, rain, petals, leaves, sand) in all {
+            let c = Counts { snow, rain, petals, leaves, sand };
+            let mut w = World::new(c, 1920.0, 1080.0, 1.0, opt(Wind::Still));
+            run(&mut w, &s, 60.0);
+            let (mut a, mut b, mut f, mut n) = (0.0, 0.0, 0.0, 0);
+            for _ in 0..600 {
+                let t = Instant::now();
+                w.step(1.0 / 30.0, &s);
+                a += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                n += w.sprites(&s).len();
+                b += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                w.flow(1e-6);
+                f += t.elapsed().as_secs_f64();
+            }
+            let us = |v: f64| v * 1e6 / 600.0;
+            println!("{name:7} move {:6.1} (water {:5.1}) list {:6.1}, sprites {}, alive {}", us(a), us(f), us(b), n / 600, w.alive.iter().filter(|v| **v).count());
         }
     }
 

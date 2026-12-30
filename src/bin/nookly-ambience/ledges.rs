@@ -321,7 +321,7 @@ unsafe extern "system" fn walk_cb(h: HWND, lp: LPARAM) -> BOOL {
 }
 
 /// The windows on every screen, topmost first (screen pixels).
-fn windows_now() -> Vec<Win> {
+pub fn windows_now() -> Vec<Win> {
     let mut walk = Walk {
         me: unsafe { windows::Win32::System::Threading::GetCurrentProcessId() },
         list: Vec::new(),
@@ -334,9 +334,8 @@ fn windows_now() -> Vec<Win> {
 
 /// The window showing on all of the screen `mon` isn't merely maximized: a
 /// video or game there (also while you work on another screen).
-pub fn filled(mon: RECT) -> bool {
-    windows_now()
-        .iter()
+pub fn filled(mon: RECT, now: &[Win]) -> bool {
+    now.iter()
         .find(|w| w.holds && covers(w.rect, mon))
         .is_some_and(|w| !unsafe { IsZoomed(HWND(w.owner as *mut core::ffi::c_void)) }.as_bool())
 }
@@ -381,8 +380,9 @@ fn covers(r: RECT, mon: RECT) -> bool {
     r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom
 }
 
-/// Read the screen `mon` (its rectangle in screen pixels) as it is now.
-pub fn read(mon: RECT) -> Scene {
+/// The screen `mon` (its rectangle in screen pixels), with the windows there
+/// are now (`windows_now`).
+pub fn read(mon: RECT, now: &[Win]) -> Scene {
     let (ox, oy) = (mon.left, mon.top);
     let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
     let local = |r: RECT| RECT {
@@ -391,8 +391,9 @@ pub fn read(mon: RECT) -> Scene {
         right: r.right - ox,
         bottom: r.bottom - oy,
     };
-    let wins: Vec<Win> = windows_now()
-        .into_iter()
+    let wins: Vec<Win> = now
+        .iter()
+        .copied()
         // (A menu-like window over a whole screen counts only while it's in
         // use: Windows keeps some that show nothing.)
         .filter(|v| v.holds || !covers(v.rect, mon) || unsafe { GetForegroundWindow() }.0 as isize == v.owner)
@@ -440,6 +441,48 @@ pub fn read(mon: RECT) -> Scene {
     }
     all.extend(wins);
     Scene::build(w, h, &all, &extra)
+}
+
+/// A made-up desktop, to measure on (main.rs, `--stage`).
+#[derive(Clone, Copy)]
+pub enum Stage {
+    /// A window in the middle, another half behind it, and a taskbar.
+    Desk,
+    /// A maximized window, and the taskbar.
+    Covered,
+}
+
+pub fn staged(mon: RECT, stage: Stage) -> Scene {
+    let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
+    let bar = h - h * 48 / 1080;
+    let at = |l: i32, t: i32, r: i32, b: i32| RECT {
+        left: w * l / 100,
+        top: h * t / 100,
+        right: w * r / 100,
+        bottom: h * b / 100,
+    };
+    let win = |owner, rect, clear| Win {
+        owner,
+        rect,
+        holds: true,
+        clear,
+        round: ROUND,
+    };
+    let bar = win(
+        1,
+        RECT {
+            left: 0,
+            top: bar,
+            right: w,
+            bottom: h,
+        },
+        true,
+    );
+    let wins = match stage {
+        Stage::Desk => vec![bar, win(2, at(25, 35, 65, 80), false), win(3, at(50, 20, 85, 65), false)],
+        Stage::Covered => vec![bar, win(2, RECT { bottom: bar.rect.top, ..at(0, 0, 100, 100) }, false)],
+    };
+    Scene::build(w, h, &wins, &[])
 }
 
 #[cfg(test)]

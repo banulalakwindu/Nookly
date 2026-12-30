@@ -10,12 +10,17 @@
 //! they change (ledges.rs); the particles and what has settled are world.rs.
 //!
 //! It rests (draws nothing, does next to nothing) while a full-screen app or
-//! game runs, and on battery power if asked to.
+//! game runs, while the display is off or the PC locked, and on battery
+//! power if asked to. On a screen where windows cover all that falls it
+//! moves things on just a few times a second.
 //!
 //! For testing: `--spike <seconds>` runs that long and writes
 //! ambience_spike.txt next to the exe; `--snow N --rain N --petals N
 //! --leaves N --sand N --wind still|left|right|storm --over --fps N` stand
-//! in for the settings.
+//! in for the settings. In the self-test build (`--features selftest`)
+//! `--beside` runs it next to the one in use, and `--stage desk|covered`
+//! lets things fall on a made-up desktop, the same each time
+//! (tools/ambience measures with both).
 #![windows_subsystem = "windows"]
 
 mod config;
@@ -28,7 +33,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{GetSystemPowerStatus, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
@@ -37,7 +43,45 @@ use windows::Win32::UI::Shell::{QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_R
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-const CLASS: PCWSTR = w!("NooklyAmbience");
+/// Trying it out: next to the one in use, which the notch then leaves alone.
+fn beside() -> bool {
+    cfg!(feature = "selftest") && std::env::args().any(|a| a == "--beside")
+}
+
+fn class() -> PCWSTR {
+    if beside() { w!("NooklyAmbienceBeside") } else { w!("NooklyAmbience") }
+}
+
+/// The made-up desktop to measure on, if asked for: a window in the middle
+/// of the screen and a taskbar, or a maximized window over all of it.
+fn stage(args: &[String]) -> Option<ledges::Stage> {
+    if !cfg!(feature = "selftest") {
+        return None;
+    }
+    match arg::<String>(args, "--stage").as_deref() {
+        Some("desk") => Some(ledges::Stage::Desk),
+        Some("covered") => Some(ledges::Stage::Covered),
+        _ => None,
+    }
+}
+
+/// Processor cycles this thread has used (not while it waits).
+fn cycles() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> BOOL;
+    }
+    let mut c = 0u64;
+    if cfg!(feature = "selftest") {
+        unsafe {
+            let _ = QueryThreadCycleTime(GetCurrentThread(), &mut c);
+        }
+    }
+    c
+}
+
+/// How often things are moved on where nothing that moves can be seen.
+const CALM: Duration = Duration::from_millis(200);
 
 /// Windows moved, opened, closed...: read the ledges again.
 static SCENE_DIRTY: AtomicBool = AtomicBool::new(true);
@@ -45,6 +89,10 @@ static SCENE_DIRTY: AtomicBool = AtomicBool::new(true);
 static CONFIG_DIRTY: AtomicBool = AtomicBool::new(false);
 /// Screens added, removed or changed: make the overlays again.
 static SCREENS_DIRTY: AtomicBool = AtomicBool::new(false);
+/// The display is off.
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+/// Windows changed since full-screen apps were last looked for.
+static LOOK_AGAIN: AtomicBool = AtomicBool::new(true);
 /// Closing an overlay ourselves (screens changed), not quitting.
 static QUIET_DESTROY: AtomicBool = AtomicBool::new(false);
 
@@ -70,6 +118,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SCENE_DIRTY.store(true, Ordering::Relaxed);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
+            WM_POWERBROADCAST => {
+                if wp.0 as u32 == PBT_POWERSETTINGCHANGE
+                    && let Some(p) = (lp.0 as *const POWERBROADCAST_SETTING).as_ref()
+                    && p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
+                {
+                    DISPLAY_OFF.store(p.Data[0] == 0, Ordering::Relaxed);
+                }
+                LRESULT(1)
+            }
             WM_SETTINGCHANGE => {
                 SCENE_DIRTY.store(true, Ordering::Relaxed);
                 DefWindowProcW(hwnd, msg, wp, lp)
@@ -92,6 +149,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 extern "system" fn on_window(_h: HWINEVENTHOOK, _e: u32, hwnd: HWND, obj: i32, child: i32, _t: u32, _ms: u32) {
     if obj == OBJID_WINDOW.0 && child == CHILDID_SELF as i32 && !hwnd.is_invalid() && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd {
         SCENE_DIRTY.store(true, Ordering::Relaxed);
+        LOOK_AGAIN.store(true, Ordering::Relaxed);
     }
 }
 
@@ -117,7 +175,7 @@ fn create_window(r: RECT) -> Result<HWND> {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
-            lpszClassName: CLASS,
+            lpszClassName: class(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
@@ -125,7 +183,7 @@ fn create_window(r: RECT) -> Result<HWND> {
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(
             ex,
-            CLASS,
+            class(),
             w!("Nookly Ambience"),
             WS_POPUP,
             r.left,
@@ -140,6 +198,8 @@ fn create_window(r: RECT) -> Result<HWND> {
         // A layered window shows only once it has attributes; fully opaque
         // here, the swap chain's own alpha does the blending.
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        // (Says at once how it is now, too. It ends with the window.)
+        let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         Ok(hwnd)
     }
@@ -182,6 +242,11 @@ struct Screen {
     world: world::World,
     last_ptr: Option<(f32, f32)>,
     resting: bool,
+    /// Something full-screen is there.
+    filled: bool,
+    /// When it was last moved on, and whether nothing seen moves there.
+    last: Instant,
+    calm: bool,
     /// Frames in a row that couldn't be drawn.
     failed: u32,
 }
@@ -205,7 +270,15 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
     for sc in &old {
         close_quietly(sc.hwnd);
     }
+    LOOK_AGAIN.store(true, Ordering::Relaxed);
     let mut out = Vec::new();
+    let card = match gpu::Card::new() {
+        Ok(c) => c,
+        Err(e) => {
+            nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
+            return out;
+        }
+    };
     for (mon, scale) in monitors() {
         let (w, h) = ((mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32);
         let hwnd = match create_window(mon) {
@@ -215,7 +288,7 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
                 continue;
             }
         };
-        let gpu = match gpu::Surface::new(hwnd, w, h) {
+        let gpu = match gpu::Surface::new(&card, hwnd, w, h) {
             Ok(g) => g,
             Err(e) => {
                 nookly_core::store::write("ambience_crash.txt", &format!("gpu: {e}\n"));
@@ -236,6 +309,9 @@ fn make_screens(cfg: &config::Config, mut old: Vec<Screen>) -> Vec<Screen> {
             world,
             last_ptr: None,
             resting: false,
+            filled: false,
+            last: Instant::now(),
+            calm: false,
             failed: 0,
         });
     }
@@ -284,23 +360,21 @@ fn tray_signature() -> u64 {
     h
 }
 
-/// Nobody to see it: the PC is locked, or shows its screen saver.
-fn away() -> bool {
-    unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_NOT_PRESENT) }
+/// Nothing to be shown on any screen: the display is off, the PC is locked
+/// or shows its screen saver (nobody to see it), or, if `full` counts,
+/// Windows says a game or presentation runs.
+fn away(full: bool) -> bool {
+    DISPLAY_OFF.load(Ordering::Relaxed)
+        || unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_NOT_PRESENT || full && (s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE))
 }
 
 /// A full-screen app, game or presentation on this screen (Ambience rests).
-/// As the notch tells: Windows says so, or the window in front covers the
-/// whole screen without being merely maximized; or one does on this screen
-/// while you work on another.
-fn fullscreen(mon: RECT) -> bool {
+/// As the notch tells: the window in front covers the whole screen without
+/// being merely maximized; or one does on this screen while you work on
+/// another. (Or Windows says so: `away`.)
+fn fullscreen(mon: RECT, now: &[ledges::Win]) -> bool {
     unsafe {
-        if let Ok(state) = SHQueryUserNotificationState()
-            && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
-        {
-            return true;
-        }
-        if ledges::filled(mon) {
+        if ledges::filled(mon, now) {
             return true;
         }
         let fg = GetForegroundWindow();
@@ -402,7 +476,7 @@ fn main() {
         let args: Vec<String> = std::env::args().collect();
         let spike: Option<u64> = arg(&args, "--spike");
         let test = test_config(&args);
-        let _mutex = CreateMutexW(None, true, w!("Local\\Nookly.Ambience"));
+        let _mutex = CreateMutexW(None, true, if beside() { w!("Local\\Nookly.Ambience.Beside") } else { w!("Local\\Nookly.Ambience") });
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -421,11 +495,27 @@ fn main() {
         let mut tries = 0u32;
         watch_windows();
         let start = Instant::now();
-        let mut last = Instant::now();
+        // When the next frame is due.
+        let mut next = Instant::now();
         let (cpu0, mut frames, mut scans) = (cpu_time(), 0u64, 0u64);
         let mut last_bars = 0u64;
+        let stage = stage(&args);
+        // Cycles spent moving things, listing what to draw, and drawing.
+        let mut spent_on = [0u64; 3];
+        let mut drawn = 0u64;
+        // (`--warm <seconds>`: as if it had been falling that long.)
+        if let (Some(st), Some(warm)) = (stage, arg::<u32>(&args, "--warm")) {
+            for sc in screens.iter_mut() {
+                sc.scene = ledges::staged(sc.mon, st);
+                sc.world.sync(&sc.scene);
+                for _ in 0..warm * 30 {
+                    sc.world.step(1.0 / 30.0, &sc.scene);
+                }
+            }
+        }
         // Resting (full screen, battery): checked about once a second.
         let mut looked = Instant::now() - Duration::from_secs(5);
+        let mut looks = 0u32;
         let mut fine = Instant::now();
         let mut msg = MSG::default();
         'run: loop {
@@ -458,7 +548,6 @@ fn main() {
                     tries += 1;
                 }
                 std::thread::sleep(Duration::from_millis(250));
-                last = Instant::now();
                 continue;
             }
             if CONFIG_DIRTY.swap(false, Ordering::Relaxed) && test.is_none() {
@@ -473,9 +562,18 @@ fn main() {
             }
             if looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
-                let none = away() || (cfg.pause_battery && on_battery());
+                let none = away(cfg.pause_fullscreen) || (cfg.pause_battery && on_battery());
+                // (What's full-screen changes only when windows do; now and
+                // then anyway, should Windows not have said so.)
+                looks = looks.wrapping_add(1);
+                if !none && cfg.pause_fullscreen && (LOOK_AGAIN.swap(false, Ordering::Relaxed) || looks % 5 == 0) {
+                    let now = ledges::windows_now();
+                    for sc in screens.iter_mut() {
+                        sc.filled = fullscreen(sc.mon, &now);
+                    }
+                }
                 for sc in screens.iter_mut() {
-                    let rest = none || (cfg.pause_fullscreen && fullscreen(sc.mon));
+                    let rest = none || (cfg.pause_fullscreen && sc.filled);
                     if rest != sc.resting {
                         // Clear the screen once, then do (next to) nothing. The
                         // window goes too, so a game has the screen to itself.
@@ -488,14 +586,11 @@ fn main() {
                 }
             }
             if screens.iter().all(|sc| sc.resting) {
-                std::thread::sleep(Duration::from_millis(250));
-                last = Instant::now();
+                std::thread::sleep(Duration::from_millis(500));
                 continue;
             }
             let frame = Duration::from_secs_f64(1.0 / cfg.fps);
             let now = Instant::now();
-            let dt = (now - last).as_secs_f32().min(0.1);
-            last = now;
             // Windows' taskbar sliding in and out (auto-hide) may move its
             // window without an event reaching us: compare where it is now
             // (a few cheap calls a frame).
@@ -506,16 +601,25 @@ fn main() {
             }
             // (At most once a frame however many events came.)
             let read = SCENE_DIRTY.swap(false, Ordering::Relaxed);
-            let mut busy = false;
+            let wins = if read && stage.is_none() { ledges::windows_now() } else { Vec::new() };
+            let (mut busy, mut calm) = (false, true);
             for sc in screens.iter_mut() {
                 if read {
-                    sc.scene = ledges::read(sc.mon);
+                    sc.scene = stage.map_or_else(|| ledges::read(sc.mon, &wins), |st| ledges::staged(sc.mon, st));
                     sc.world.sync(&sc.scene);
                     scans += 1;
                 }
                 if sc.resting {
+                    sc.last = now;
                     continue;
                 }
+                // (Another screen may be drawn more often.)
+                if sc.calm && !read && now - sc.last + frame / 2 < CALM {
+                    busy |= sc.world.busy();
+                    continue;
+                }
+                let dt = (now - sc.last).as_secs_f32().min(if sc.calm { 0.3 } else { 0.1 });
+                sc.last = now;
                 let ptr = if cfg.pointer { pointer_now(sc.mon) } else { None };
                 sc.world.pointer = ptr.map(|(x, y, down, pressed)| {
                     let (vx, vy) = match sc.last_ptr {
@@ -532,9 +636,25 @@ fn main() {
                     }
                 });
                 sc.last_ptr = ptr.map(|p| (p.0, p.1));
-                sc.world.step(dt, &sc.scene);
+                let c0 = cycles();
+                // (Never far in one go: it would jump past what's there.)
+                let steps = (dt / 0.1).ceil().max(1.0);
+                for _ in 0..steps as u32 {
+                    sc.world.step(dt / steps, &sc.scene);
+                    if let Some(p) = &mut sc.world.pointer {
+                        p.pressed = false;
+                    }
+                }
+                let c1 = cycles();
+                let list = sc.world.sprites(&sc.scene);
+                drawn += list.len() as u64;
+                let c2 = cycles();
                 // (Lost: the graphics driver restarted or was updated.)
-                match sc.gpu.draw(sc.world.sprites(&sc.scene)) {
+                let shown = sc.gpu.draw(list);
+                for (sum, c) in spent_on.iter_mut().zip([c1 - c0, c2 - c1, cycles() - c2]) {
+                    *sum += c;
+                }
+                match shown {
                     Ok(()) => sc.failed = 0,
                     Err(_) => sc.failed += 1,
                 }
@@ -543,6 +663,8 @@ fn main() {
                     tries += 1;
                 }
                 busy |= sc.world.busy();
+                sc.calm = sc.world.calm();
+                calm &= sc.calm;
             }
             frames += 1;
             // Drawing well for a while: the next trouble is a new one.
@@ -575,6 +697,20 @@ fn main() {
                     cpu / secs * 100.0,
                     cpu / secs * 100.0 / cores
                 );
+                let t = Instant::now();
+                for _ in 0..50 {
+                    std::hint::black_box(ledges::read(sc.mon, &ledges::windows_now()));
+                }
+                let k = |c: u64| c as f64 / frames.max(1) as f64 / 1000.0;
+                report += &format!(
+                    "thousand cycles a frame: moving {:.1}, listing {:.1}, drawing {:.1}; sprites a frame {:.0}, tiles drawn {:.0}\none read of the windows {:.2} ms\n",
+                    k(spent_on[0]),
+                    k(spent_on[1]),
+                    k(spent_on[2]),
+                    drawn as f64 / frames.max(1) as f64,
+                    screens.iter().map(|s| s.gpu.tiles).sum::<u64>() as f64 / frames.max(1) as f64,
+                    t.elapsed().as_secs_f64() * 20.0
+                );
                 let wd = &sc.world;
                 report += &format!(
                     "landings {}, side touches {}, shakes {}, splashes {}, runs down sides {}, scooped {}\npresent failed {} last {:#x}\n{}",
@@ -593,14 +729,13 @@ fn main() {
                 }
                 break;
             }
-            // Present waits for the display; sleep off the rest of the frame.
+            // Sleep until the next frame is due (or now, when it's late).
             // Nothing falling or moving (every effect off, the water dried):
-            // just look now and then (the pointer, windows moving).
-            let frame = if busy { frame } else { Duration::from_millis(500) };
-            let spent = now.elapsed();
-            if spent < frame {
-                std::thread::sleep(frame - spent);
-            }
+            // just look now and then (the pointer, windows moving). The same,
+            // more often, where windows hide all that moves.
+            let wait = if !busy { Duration::from_millis(500) } else if calm { CALM } else { frame };
+            next = (next + wait).min(now + wait).max(Instant::now());
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
         for sc in screens.drain(..) {
             close_quietly(sc.hwnd);
