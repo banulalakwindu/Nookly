@@ -2954,6 +2954,83 @@ fn recordable(hwnd: HWND) -> String {
     format!("{:<4} Liquid Glass finds out what's behind the notch ({got} of {n} looks, live glass {has}), and no window is ever excluded from recordings ({bad} of {looks} checks)\n", if has && got == n && bad == 0 && looks > 200 { "OK" } else { "FAIL" })
 }
 
+/// NOOKLY_RENDER_ISLES: every island's card, every alert, and rows of one
+/// to six islands, in dark, light and glass (only for looking at).
+fn isle_pictures(a: &mut App, dir: &std::path::Path, scale: f32) {
+    let was = a.settings.clone();
+    a.settings.style = NotchStyle::Islands;
+    a.settings.seconds = false;
+    a.settings.personality = false;
+    a.settings.hidden_panels.clear();
+    let every = a.every_isle();
+    let pick = |id: &str| every.iter().find(|e| e.0 == id).cloned();
+    let rows: Vec<(String, ShownItem)> = ["weather", "net", "date", "uptime", "cpu", "water"].iter().filter_map(|id| pick(id)).collect();
+    for (name, theme, behind) in [("dark", "default", "light"), ("light", "paper", "color"), ("glassd", "glass", "color"), ("glassl", "glass", "light")] {
+        // (One of them: its name in the variable.)
+        if std::env::var("NOOKLY_RENDER_ISLES").is_ok_and(|v| v != "1" && v != name) {
+            continue;
+        }
+        a.settings.theme = theme.into();
+        // Safe: the doc renders run on one thread.
+        unsafe { std::env::set_var("NOOKLY_RENDER_BACKDROP", behind) };
+        for (edge, en) in [(Edge::Top, "t"), (Edge::Left, "l"), (Edge::Bottom, "b"), (Edge::Right, "r")] {
+            if edge != Edge::Top && theme == "paper" || en == "b" && theme != "default" || en == "r" && theme != "default" {
+                continue;
+            }
+            a.settings.edge = edge;
+            a.settings.style = NotchStyle::Islands;
+            a.hold_isles(Vec::new());
+            let put = |a: &mut App, n: &str| {
+                a.backdrop = None;
+                a.glass_raw = None;
+                a.settle_free(scale);
+                write_raw(&a.gfx, &dir.join(format!("i_{name}_{en}_{n}.raw")), None);
+            };
+            a.hold_isles(Vec::new());
+            put(a, "row0");
+            for n in 1..=rows.len() {
+                a.hold_isles(rows[..n].to_vec());
+                put(a, &format!("row{n}"));
+            }
+            let two = rows[..3].to_vec();
+            for (k, t) in super::free::sample_alerts().into_iter().enumerate() {
+                let key = t.key;
+                a.hold_isles(two.clone());
+                match super::free::pill(&t) {
+                    Some(w) => a.hold_isles(two.iter().cloned().chain([(String::new(), ShownItem::W(w, usize::MAX))]).collect()),
+                    None => a.toast = Some((t, f64::MAX)),
+                }
+                put(a, &format!("alert{k:02}_{key}"));
+                a.toast = None;
+            }
+            for off in [false, true] {
+                if off && en != "t" {
+                    continue;
+                }
+                a.settings.hidden_panels = if off { a.modules.iter().map(|m| m.title().to_string()).collect() } else { Vec::new() };
+                for (id, it) in &every {
+                    a.show_card(id, it);
+                    put(a, &format!("card{}_{id}", if off { "off" } else { "" }));
+                }
+                a.settings.hidden_panels.clear();
+            }
+            a.expanded = false;
+            // The same alerts in the styles of one piece.
+            for (s, n) in [(NotchStyle::Floating, "floating"), (NotchStyle::Bare, "bare")] {
+                a.settings.style = s;
+                for (k, t) in super::free::sample_alerts().into_iter().enumerate().filter(|x| [0, 5, 10, 14, 15].contains(&x.0)) {
+                    a.toast = Some((t, f64::MAX));
+                    put(a, &format!("{n}{k:02}"));
+                    a.toast = None;
+                }
+            }
+            a.mouse = (-1e4, -1e4);
+            a.hover = false;
+        }
+    }
+    a.settings = was;
+}
+
 pub fn render_docs(dir: &std::path::Path) -> String {
     let _ = std::fs::create_dir_all(dir);
     with_app(|a| {
@@ -2991,6 +3068,10 @@ pub fn render_docs(dir: &std::path::Path) -> String {
             if let Some(i) = find(a, t) {
                 act(a, i, id);
             }
+        }
+        if std::env::var_os("NOOKLY_RENDER_ISLES").is_some() {
+            isle_pictures(a, dir, scale);
+            return "islands\n".into();
         }
         bar_faces(a, dir, &[("default", false), ("paper", false), ("ocean", false), ("glass", false), ("glass", true)]);
         log += "bar faces\n";
@@ -4818,6 +4899,13 @@ impl App {
                 MAXIMIZED_OVERRIDE.store(at as _, std::sync::atomic::Ordering::Relaxed);
                 self.update_make_room();
             }
+            // One of the sample alerts (lParam).
+            30 => {
+                if let Some(t) = super::free::sample_alerts().into_iter().nth(at as usize) {
+                    self.push_toast(t);
+                }
+            }
+            31 => self.open_settings(),
             // A colour for the pretend song (NOOKLY_DEMO_MUSIC).
             20 => {
                 *crate::modules::music::ART_COLOR.lock().unwrap() = Some(hex(0xFF7A3D));

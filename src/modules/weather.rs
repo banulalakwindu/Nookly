@@ -11,6 +11,9 @@ use crate::time::unix_now;
 use crate::ui::Ui;
 
 const A_REFRESH: u32 = 1;
+const A_PLACE: u32 = 2;
+/// "Set your place" was clicked: the notch opens Settings > Location.
+pub static ASK_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const C_SKY: Color = Color { r: 0.45, g: 0.75, b: 1.0, a: 1.0 };
 const SUN: Color = Color { r: 1.0, g: 0.78, b: 0.25, a: 1.0 };
 const CLOUD: Color = Color { r: 0.82, g: 0.85, b: 0.92, a: 1.0 };
@@ -326,7 +329,9 @@ impl Module for Weather {
         let now = unix_now();
         let f = ctx.settings.place.fahrenheit;
         let (fresh, unit) = self.data.lock().unwrap().0.as_ref().map_or((0.0, f), |d| (d.at, d.fahrenheit));
-        let looked = now - self.seen_at < 3.0 || crate::barcfg::bar_wants(ctx.settings, "weather");
+        // (An island's card opens at once, so it has to have it by then.)
+        let isle = ctx.settings.style == crate::store::NotchStyle::Islands && ctx.settings.layout.contains("weather");
+        let looked = now - self.seen_at < 3.0 || isle || crate::barcfg::bar_wants(ctx.settings, "weather");
         if looked && (now - fresh > 1800.0 || unit != f) && now - self.asked > 60.0 {
             self.fetch(f);
         }
@@ -335,8 +340,10 @@ impl Module for Weather {
         self.seen_at = unix_now();
         let (data, busy, err) = self.data.lock().unwrap().clone();
         let Some(w) = data else {
-            let msg = err.unwrap_or_else(|| if busy { "Getting the weather...".into() } else { "Getting the weather for your place (Settings > Location)".into() });
-            ui.text(&msg, r, 12.0, col::DIM, Weight::Regular, Align::Center);
+            match err.filter(|_| !busy) {
+                Some(_) => ui.empty(r, "\u{E753}", "Couldn't get the weather", "Are you online? It tries again by itself.", Some(("Try again", A_REFRESH))),
+                None => ui.empty(r, "\u{E753}", "Getting the weather\u{2026}", "For the place in Settings.", Some(("Set your place", A_PLACE))),
+            }
             return;
         };
         let unit = if w.fahrenheit { "°F" } else { "°C" };
@@ -416,11 +423,15 @@ impl Module for Weather {
     fn action(&mut self, id: u32, _rel: Rel, ctx: &mut Ctx) {
         if id == A_REFRESH {
             self.fetch(ctx.settings.place.fahrenheit);
+        } else if id == A_PLACE {
+            ASK_PLACE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
     fn tip(&self, id: u32) -> &'static str {
         if id == A_REFRESH {
             "Get the weather now"
+        } else if id == A_PLACE {
+            "Pick your city in Settings"
         } else {
             ""
         }

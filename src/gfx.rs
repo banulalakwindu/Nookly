@@ -142,6 +142,8 @@ pub mod col {
     pub const DIM: Color = hex(0x9A9AA0);
     pub const FAINT: Color = hex(0x5A5A60);
     pub const BTN: Color = hex(0xFFFFFF).with_a(0.09);
+    /// White on something coloured: the same in every theme.
+    pub const ON_COLOR: Color = hex(0xFCFCFC);
     pub const BTN_HOVER: Color = hex(0xFFFFFF).with_a(0.17);
     pub const ACCENT: Color = hex(0xFF9F0A);
     pub const GREEN: Color = hex(0x30D158);
@@ -815,6 +817,8 @@ impl Gfx {
             with(t.over)
         } else if is(hex(0x2A2A2E)) {
             with(t.tip)
+        } else if is(col::ON_COLOR) {
+            c
         } else if t.tint < 1.0 {
             Color { r: c.r * t.tint, g: c.g * t.tint, b: c.b * t.tint, a: c.a }
         } else {

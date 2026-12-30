@@ -1120,7 +1120,7 @@ impl Module for Music {
         for i in 0..4 {
             let ph = ui.t * (5.0 + i as f64 * 1.7) + i as f64 * 1.3;
             let h = 3.0 + (ph.sin() * 0.5 + 0.5) as f32 * (r.h * 0.6).min(12.0);
-            ui.fill_rr(Rect::new(eq.x + i as f32 * 6.0, r.cy() - h / 2.0, 3.0, h), 1.5, col::ACCENT);
+            ui.fill_rr(Rect::new(eq.x + i as f32 * 6.0, eq.cy() - h / 2.0, 3.0, h), 1.5, col::ACCENT);
         }
     }
 

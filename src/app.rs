@@ -70,6 +70,8 @@ const SETTINGS: usize = usize::MAX - 2;
 const GEAR: u32 = 1000;
 /// The ⋯ button for the tabs that don't fit.
 const MORE: u32 = 1001;
+/// A card's button: the same panel in the full notch.
+const OPEN_FULL: u32 = 1002;
 /// Narrowest tab before the rest go under ⋯.
 const TAB_MIN: f32 = 26.0;
 /// Switch panels on hover: rest this long on an icon (seconds), having come
@@ -80,6 +82,8 @@ const TAB_MOVED: f32 = 12.0;
 /// Welcome tour panel content size, its hits' module index and action ids.
 const ONBOARD_SIZE: (f32, f32) = (600.0, 214.0);
 const ONBOARD: usize = usize::MAX - 3;
+/// What's in an island's card, where that isn't a panel (see app/free.rs).
+const CARD_HIT: usize = usize::MAX - 4;
 const O_NEXT: u32 = 1;
 /// Last tour step: finish and open Settings.
 const O_SETTINGS: u32 = 4;
@@ -245,7 +249,7 @@ struct GlassRaw {
 
 /// A widget's full view, open in its bubble on the taskbar.
 /// Where a widget's full view comes from.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum FullSrc {
     /// A notch panel about the same thing.
     Panel,
@@ -944,6 +948,10 @@ impl App {
         let mut open_tab = None;
         let mut keyboard = None;
         let mut close = false;
+        // (With its panel off, an island still says when what it shows ends.)
+        let on = self.enabled(i);
+        let shows = |a: &App| !on && a.isle_uses(i) && a.modules[i].live().is_some();
+        let had = shows(self);
         let r = {
             let mut ctx = Ctx {
                 now: Now::get(),
@@ -958,19 +966,23 @@ impl App {
             };
             f(self.modules[i].as_mut(), &mut ctx)
         };
-        let on = self.enabled(i);
+        let tells = on || had || shows(self);
         for t in toasts {
-            if on {
+            if tells {
                 self.push_toast(t);
             }
         }
-        if let Some(m) = open_tab.filter(|_| on) {
+        if let Some(m) = open_tab.filter(|m| on && self.tab_list().contains(m)) {
             self.tab = m;
+            self.free.card = None;
             self.expanded = true;
             self.leave_at = Some(self.t() + 2.5);
         }
         if crate::modules::calendar::PICK_ICS.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.deferred.push(Deferred::PickIcs);
+        }
+        if crate::modules::weather::ASK_PLACE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.open_settings_at(Some(settings::SEC_LOCATION));
         }
         // A module asked for the file picker (Launcher): right away.
         match crate::modules::launcher::PICK.swap(0, std::sync::atomic::Ordering::Relaxed) {
@@ -1012,6 +1024,9 @@ impl App {
         }
         match self.settings.alert_mode(t.key) {
             AlertMode::Off => return,
+            // Islands: a short one is a pill in the row, which shows all of
+            // it. (Behind a full-screen app it waits like the others.)
+            _ if !self.hidden && self.show_pill(&t) => return,
             // Small: a few seconds inside the closed notch (not for alerts
             // with buttons).
             AlertMode::Small if t.actions.is_empty() => {
@@ -1041,7 +1056,21 @@ impl App {
         }
     }
 
+    /// Islands: this alert as a pill, if it's short enough for one.
+    fn show_pill(&mut self, t: &Toast) -> bool {
+        let Some(w) = free::pill(t).filter(|_| self.has_isles()) else { return false };
+        if t.chime {
+            sound::chime();
+        }
+        self.small_alert = Some((w, self.t() + (t.secs as f64).clamp(1.5, 5.0)));
+        self.request_frame();
+        true
+    }
+
     fn grab_keyboard(&mut self, i: usize) {
+        if self.free.card.as_ref().is_some_and(|c| c.module != i) {
+            self.free.card = None;
+        }
         self.keyboard = Some(i);
         self.expanded = true;
         unsafe {
@@ -1930,6 +1959,7 @@ impl App {
                                 crate::fullviews::Act::Panel(title) => {
                                     if let Some(i) = self.modules.iter().position(|m| m.title() == title) {
                                         if self.tab_list().contains(&i) {
+                                            self.free.card = None;
                                             self.tab = i;
                                             self.expanded = true;
                                             self.request_frame();
@@ -2252,7 +2282,7 @@ impl App {
     /// shows one of its widgets. (Its alerts and opening its panel stay
     /// with the notch panel.)
     fn runs(&self, i: usize) -> bool {
-        self.enabled(i) || self.bar_uses(i)
+        self.on_notch(i) || self.bar_uses(i)
     }
 
     /// The status values of every feature that runs (for the taskbar's
@@ -2270,10 +2300,14 @@ impl App {
     /// Live activities (id, module, priority now) and widgets (with the
     /// module they come from) of the panels that are on.
     fn notch_items(&mut self) -> (Vec<(&'static str, usize, Option<u8>)>, Vec<(Widget, usize)>) {
+        self.notch_items_of(&|a, i| a.on_notch(i))
+    }
+
+    fn notch_items_of(&mut self, of: &dyn Fn(&App, usize) -> bool) -> (Vec<(&'static str, usize, Option<u8>)>, Vec<(Widget, usize)>) {
         let mut live = Vec::new();
         let mut widgets = Vec::new();
         for i in 0..self.modules.len() {
-            if !self.enabled(i) {
+            if !of(self, i) {
                 continue;
             }
             let id = self.modules[i].live_id();
@@ -2372,7 +2406,7 @@ impl App {
     /// The panel of what the closed notch shows first (clicking opens it).
     fn shown_owner(&self) -> Option<usize> {
         if self.has_isles() {
-            return self.isle_owner().filter(|&m| m < self.modules.len() && self.modules[m].has_tab() && self.enabled(m));
+            return self.isle_owner().filter(|&m| m < self.modules.len() && self.modules[m].has_tab() && self.on_notch(m));
         }
         let it = match self.notch_shown.as_ref()? {
             Shown::Wide(it) => it,
@@ -2386,6 +2420,23 @@ impl App {
     }
 
     /// Ids of what the closed notch shows now.
+    /// The panel a click on the closed notch opens: of what it shows, or
+    /// the nearest to that (the weather's own values come from Live &
+    /// status, which has none). Never one that's off.
+    fn shown_panel(&self) -> Option<usize> {
+        let it = match self.notch_shown.as_ref()? {
+            Shown::Wide(it) => it,
+            Shown::Pair(l, r) => l.as_ref().or(r.as_ref())?,
+        };
+        let (m, id) = match it {
+            ShownItem::Live(i) => (*i, self.modules[*i].live_id()),
+            ShownItem::W(w, i) => (*i, w.id),
+        };
+        let tabs = self.tab_list();
+        let near = free::near_panel(id);
+        tabs.iter().copied().find(|&i| self.modules[i].title() == near).or(Some(m).filter(|m| tabs.contains(m)))
+    }
+
     fn showing_ids(&self) -> Vec<String> {
         let id = |it: &ShownItem| match it {
             ShownItem::Live(i) => self.modules[*i].live_id().to_string(),
@@ -2400,7 +2451,9 @@ impl App {
 
     /// Everything the Widgets tab can put on the notch.
     fn notch_catalog(&mut self) -> Vec<CatalogItem> {
-        let (live, widgets) = self.notch_items();
+        // (An island works with its panel off: all of them can be picked.)
+        let isles = self.settings.style == NotchStyle::Islands;
+        let (live, widgets) = self.notch_items_of(&|a, i| a.on_notch(i) || isles && a.modules[i].has_tab() && a.modules[i].title() != "Widgets");
         let mut out: Vec<CatalogItem> = live
             .iter()
             .map(|(id, i, _)| {
@@ -2470,8 +2523,7 @@ impl App {
     }
 
     /// The theme to draw with (Liquid Glass picks light or dark glass from
-    /// how bright the backdrop is), and keep the notch out of screen
-    /// captures while Liquid Glass needs to see behind itself.
+    /// how bright the backdrop is).
     fn apply_theme(&mut self) {
         let th = crate::gfx::pick_theme(&self.settings, &self.free_theme(), self.glass_light);
         self.gfx.theme = th;
@@ -3209,6 +3261,9 @@ impl App {
         if self.mode() != Mode::Expanded {
             self.tab_wide = 0.0;
         }
+        if let Some((w, h)) = self.card_size() {
+            return panel(w, h, 26.0);
+        }
         match self.mode() {
             Mode::Expanded => {
                 // Every tab shares one panel size so the tab bar never moves;
@@ -3364,10 +3419,12 @@ impl App {
                 if let Some(next) = self.queue.pop_front() {
                     let end = t + next.secs as f64;
                     dlog(format!("shown: {}", next.key));
-                    if next.chime {
-                        sound::chime();
+                    if !self.show_pill(&next) {
+                        if next.chime {
+                            sound::chime();
+                        }
+                        self.toast = Some((next, end));
                     }
-                    self.toast = Some((next, end));
                     // Another always-on-top window may have covered us.
                     self.raise();
                 }
@@ -3376,9 +3433,17 @@ impl App {
 
         self.step_tab_rest(t);
 
+        // Never a panel that's off (switched off since, or all of them are).
+        if self.mode() == Mode::Expanded && self.onboarding.is_none() && !self.drag_files && self.free.card.is_none() {
+            let tabs = self.tab_list();
+            if !tabs.contains(&self.tab) {
+                self.tab = tabs.first().copied().unwrap_or(self.tab);
+            }
+        }
+
         // Switching tabs cross-fades the content.
         let shown = (self.tab, false);
-        if shown != self.shown {
+        if shown != self.shown && self.free.card.is_none() {
             if self.mode() == Mode::Expanded {
                 self.switch_t = t;
                 self.prev_shown = self.shown;
@@ -3468,8 +3533,9 @@ impl App {
                 if let Some((_, since)) = self.tab_rest {
                     want(until(since + TAB_REST, 150));
                 }
-                for i in [Some(self.tab).filter(|_| !self.more_open), self.keyboard].into_iter().flatten() {
-                    if i < self.modules.len() && self.enabled(i) && self.modules[i].animating() {
+                let open = self.free.card.as_ref().map_or(self.tab, |c| c.module);
+                for i in [Some(open).filter(|_| !self.more_open), self.keyboard].into_iter().flatten() {
+                    if i < self.modules.len() && self.on_notch(i) && self.modules[i].animating() {
                         want(self.modules[i].frame_ms());
                     }
                 }
@@ -3492,7 +3558,7 @@ impl App {
                 .chain(self.shown_owner())
                 .collect();
                 for i in shown {
-                    if i < self.modules.len() && self.enabled(i) && self.modules[i].animating() {
+                    if i < self.modules.len() && self.on_notch(i) && self.modules[i].animating() {
                         want(self.modules[i].frame_ms().max(33));
                     }
                 }
@@ -3559,7 +3625,7 @@ impl App {
             // (Fading in.)
             && t - self.mood_since > 0.8
             && !self.settings.extra.get("album_glow").is_some_and(|v| v == "1" && self.shown_owner().is_some())
-            && !(0..self.modules.len()).any(|i| self.enabled(i) && self.modules[i].animating());
+            && !(0..self.modules.len()).any(|i| self.on_notch(i) && self.modules[i].animating());
         if !alone {
             return None;
         }
@@ -3870,6 +3936,14 @@ impl App {
         let (tab_h, pad) = self.panel_metrics();
         let r = self.content_rect(goal, 6.0, pad, pad);
         let r = Rect::new(r.x, r.y + tab_h + 8.0, r.w, r.h - tab_h - 8.0);
+        // Every panel is off: it says so, instead of showing one of them.
+        if self.tab_list().is_empty() {
+            let mouse = self.mouse;
+            let mut ui = Ui { g: &mut self.gfx, hits: &mut self.hits, module: APP_HIT, mouse, t };
+            ui.empty(r, "\u{E8A9}", "All panels are off", "Switch on the ones you want in Settings.", Some(("Open Settings", GEAR)));
+            self.tab_bar = Rect::default();
+            return;
+        }
         let mut bar = self.content_rect(notch, 6.0, pad, pad).cut_top(tab_h, 8.0);
         let now = Now::get();
         let mouse = self.mouse;
@@ -4203,6 +4277,7 @@ impl App {
                         self.release_keyboard();
                     }
                 } else {
+                    self.free.card = None;
                     self.expanded = true;
                     if !self.hover {
                         self.leave_at = Some(t + 8.0);
@@ -4219,6 +4294,7 @@ impl App {
                 if !self.enabled(i) {
                     self.push_toast(Toast::new("feature_off", glyph::SETTINGS, col::ACCENT, &format!("{} is off", feature_name(title)), "Switch it on in Settings > Notch > Features").secs(4.0));
                 } else if id == 2 || id == 4 {
+                    self.free.card = None;
                     self.tab = i;
                     self.more_open = false;
                     self.expanded = true;
@@ -4973,11 +5049,10 @@ impl App {
                         return;
                     }
                     if !self.expanded {
-                        self.pick_isle();
-                        if let Some(m) = self.shown_owner() {
-                            if self.tab_list().contains(&m) {
-                                self.tab = m;
-                            }
+                        if self.has_isles() {
+                            self.pick_isle();
+                        } else if let Some(m) = self.shown_panel() {
+                            self.tab = m;
                         }
                     }
                     self.expanded = true;
@@ -4987,6 +5062,8 @@ impl App {
                     }
                 } else if hit.id == GEAR {
                     self.open_settings();
+                } else if hit.id == OPEN_FULL {
+                    self.card_to_panel();
                 } else if hit.id == MORE {
                     self.more_open = !self.more_open || self.t() - self.more_rest < 0.6;
                 } else {
@@ -5000,6 +5077,7 @@ impl App {
                 }
             }
             SETTINGS => self.settings_action(hit.id),
+            CARD_HIT => self.card_click(hit.id),
             ONBOARD => self.onboarding_action(hit.id),
             TOAST => {
                 // The mouse is still on the notch: don't let hover turn the
@@ -5042,6 +5120,13 @@ impl App {
         // Typing in a panel: the wheel scrolls it (Notes), never switches.
         if let Some(k) = self.keyboard {
             self.modules[k].scroll(delta);
+            return;
+        }
+        // A card scrolls what's in it; there's no other panel to switch to.
+        if let Some(c) = self.card().cloned() {
+            if c.src == FullSrc::Panel {
+                self.modules[c.module].scroll(delta);
+            }
             return;
         }
         if !over_bar && self.modules[self.tab].scroll(delta) {
@@ -5127,6 +5212,7 @@ impl App {
             return;
         }
         self.drag_files = true;
+        self.free.card = None;
         // An open tab that takes drops (Launcher) keeps them; otherwise
         // the first one that's on (Shelf).
         let keep = self.expanded && self.modules[self.tab].wants_drops() && self.enabled(self.tab);

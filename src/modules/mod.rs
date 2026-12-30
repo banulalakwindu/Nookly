@@ -154,10 +154,24 @@ pub struct CatalogItem {
     pub group: u8,
 }
 
+thread_local! {
+    /// How wide the last of these was, with all of its text (an island is as
+    /// wide as what it shows).
+    pub static SIDE_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// On a side edge an island has the two one above the other: the text's
+    /// middle, below the lead's (which is then the middle of `r`).
+    pub static STACKED: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
 /// Lay out a lead (icon, ring, art) and a text on one side of the clock:
 /// the lead faces outward, the text toward the clock; on the right side
 /// both hug the right edge. Returns (lead rect, text rect).
 pub fn side_rects(r: Rect, right: bool, lead_w: f32, text_w: f32, gap: f32) -> (Rect, Rect) {
+    SIDE_W.set(lead_w + gap + text_w);
+    if let Some(y) = STACKED.get() {
+        let tw = text_w.min(r.w);
+        return (Rect::new(r.cx() - lead_w / 2.0, r.y, lead_w, r.h), Rect::new(r.cx() - tw / 2.0, y - r.h / 2.0, tw + 1.0, r.h));
+    }
     let tw = text_w.min((r.w - lead_w - gap).max(0.0));
     let x0 = if right { r.r() - lead_w - gap - tw } else { r.x };
     (Rect::new(x0, r.y, lead_w, r.h), Rect::new(x0 + lead_w + gap, r.y, tw + 1.0, r.h))
