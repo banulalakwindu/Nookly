@@ -46,7 +46,7 @@ Version 1.1.0
 - Nookly tells you once when a new version is in the Store, and you can install it from Settings > General.
 - The Settings window can be minimized, and wears Liquid Glass with that theme.
 - Fixed: with Liquid Glass, some screen recorders refused to start.
-- Over 80% less processor time at rest than 1.0.3: Nookly sleeps until something is due.
+- Over 80% less processor time at rest than 1.0.3 (measured shortly after starting): Nookly sleeps until something is due.
 
 ## Features
 

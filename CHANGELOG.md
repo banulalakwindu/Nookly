@@ -32,7 +32,7 @@ Versions 0.1.x below were released before the Nookly name.
 
 **Lighter**
 
-- **Nookly sleeps until something is due**, instead of looking every second. The notch and the taskbar together use over 80% less processor time at rest than 1.0.3, with about the same memory.
+- **Nookly sleeps until something is due**, instead of looking every second. The notch and the taskbar together use over 80% less processor time at rest than 1.0.3 (measured shortly after starting), with about the same memory.
 
 **Fixed**
 

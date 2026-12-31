@@ -23,7 +23,7 @@ Free, open source, private, and light enough that you'll forget it's running.</p
 | | |
 |---|---|
 | **~3.6 MB** | The whole download, with the taskbar and Ambience inside: small programs, with no runtime, framework or browser engine to install alongside it |
-| **~30 MB of memory** | In everyday use, opening it and switching panels (about 13 MB at rest, as Task Manager shows it); much less than a browser tab |
+| **~30 MB of memory** | In everyday use, opening it and switching panels (about 15 MB at rest, as Task Manager shows it); much less than a browser tab |
 | **Under 0.5% CPU at rest** | It wakes for what happens (a song changes, you hover, a window moves), and sleeps the rest of the time |
 | **Only what you switch on** | A feature that's off doesn't run at all |
 
