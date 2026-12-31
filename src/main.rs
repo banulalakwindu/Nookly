@@ -173,6 +173,10 @@ fn main() {
         // Exit directly. OleUninitialize() while the app's COM objects (D2D,
         // audio callback, network list) are still alive never returns, and
         // worker threads may be mid-WinRT call; the OS cleans all of it up.
+        // (Not even through process::exit: once Liquid Glass and a new style
+        // had both been in use, Windows' own unloading of its libraries failed
+        // on the way out, 0xc000000d. The taskbar ends like this too.)
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
         std::process::exit(0);
     }
 }
