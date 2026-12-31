@@ -8,7 +8,8 @@ And if you want it, <b>Nookly Taskbar</b>: a whole new taskbar in the notch's sh
 Free, open source, private, and light enough that you'll forget it's running.</p>
 
 <p align="center">
-  <a href="https://github.com/banulalakwindu/Nookly/releases/latest"><b>⬇ Download for Windows</b></a> ·
+  <a href="https://apps.microsoft.com/detail/9P2F8T5G3KW2"><b>Microsoft Store</b></a> ·
+  <a href="https://github.com/banulalakwindu/Nookly/releases/latest"><b>⬇ Direct download</b></a> ·
   <a href="https://banulalakwindu.github.io/Nookly/">Website</a> ·
   <a href="docs/USER_GUIDE.md">User guide</a> ·
   <a href="CHANGELOG.md">What's new</a>
