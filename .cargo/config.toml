@@ -1,0 +1,9 @@
+# The Visual C++ runtime goes into the exes: a PC that never had it
+# installed couldn't start Nookly ("VCRUNTIME140.dll was not found"). The
+# rest of the C library is part of Windows 10 and 11, and stays there.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]
