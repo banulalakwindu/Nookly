@@ -431,7 +431,7 @@ The window has three tabs, each with a **master switch** at the top of its sideb
 
 - **Notch**: the switch turns the whole notch on or off. Off, the notch hides and none of its features run (no reminders, no shortcuts); the tray icon stays so you can come back and turn it on.
 - **Taskbar**: the optional **Nookly Taskbar** (see [Nookly Taskbar](#nookly-taskbar-optional)), off until you switch it on.
-- **Ambience**: the optional weather on your desktop (see [Nookly Ambience](#nookly-ambience-optional-beta)), off until you switch it on.
+- **Ambience**: the optional weather on your desktop (see [Nookly Ambience](#nookly-ambience-optional)), off until you switch it on.
 
 Under the Notch tab's switch are its eleven sections. At the bottom of each, a line explains whatever control the mouse is on.
 
@@ -485,9 +485,9 @@ A taskbar that replaces Windows' own, in the notch's shape and theme or a style 
 - **Theme**: the same as the notch, or the taskbar's own: every theme, Liquid Glass and your own colours, just like the notch's. **Colours from your wallpaper** takes a deep shade of its strongest colour; the picture stays on your PC.
 - A widget works even when its feature's notch panel is hidden: the notch and the taskbar are separate.
 
-## Nookly Ambience (optional, beta)
+## Nookly Ambience (optional)
 
-Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blowing sand, falling over the desktop and settling on the top edges of your windows. It comes with Nookly, switched off: turn it on with the switch at the top left of **Settings > Ambience**. Until then nothing of it runs. It's in **beta**: it works, and it's still being tuned.
+Weather on your desktop: snow, rain, cherry blossom petals, autumn leaves or blowing sand, falling over the desktop and settling on the top edges of your windows. It comes with Nookly, switched off: turn it on with the switch at the top left of **Settings > Ambience**. Until then nothing of it runs.
 
 <img src="images/settings-ambience.png" alt="Settings > Ambience">
 

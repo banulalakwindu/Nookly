@@ -4,7 +4,7 @@
 
 <p align="center"><b>A little notch that does a lot. For Windows 10 and 11.</b><br>
 Music, calendar, notes, timers, widgets, health and quick tools, one hover away at the top of your screen.<br>
-And if you want it, <b>Nookly Taskbar</b>: a whole new taskbar in the notch's shape, with live widgets, and <b>Nookly Ambience</b> (beta): snow, rain, petals, leaves or sand that settle on your windows.<br>
+And if you want it, <b>Nookly Taskbar</b>: a whole new taskbar in the notch's shape, with live widgets, and <b>Nookly Ambience</b>: snow, rain, petals, leaves or sand that settle on your windows.<br>
 Free, open source, private, and light enough that you'll forget it's running.</p>
 
 <p align="center">
@@ -93,7 +93,7 @@ A taskbar that replaces Windows' own, in the notch's bubble shape and theme (Liq
 - **Auto-hide** (and it comes out with the Windows key), or always there at full width, with maximized windows stopping above it; **open on hover or click**, three sizes, centred or left, and the **same theme as the notch or one of its own**.
 - **Separate from the notch**: hiding a feature's notch panel never takes its widget off the taskbar; use either, or both.
 
-## Nookly Ambience (optional, beta)
+## Nookly Ambience (optional)
 
 Weather on your desktop that knows where your windows are: **snow** piles up on their top edges and rounds off at the corners, **rain** splashes, runs round the corners and trickles down their sides, **petals** and **leaves** flutter down and rest on them, and **sand** falls straight in still air and drifts in the wind. Mix them and they act on each other: rain melts snow, darkens sand and makes petals stick. Pick one or more, how much, and the wind (still, either way, or stormy). Drag a window and what lies on it goes along, or is shaken off; your pointer stirs it, and moving along an edge pushes what lies there ahead of it and off the corner, further the faster you go. **[See it on its own page](https://banulalakwindu.github.io/Nookly/ambience.html).**
 
@@ -101,7 +101,7 @@ Weather on your desktop that knows where your windows are: **snow** piles up on 
 
 ## Settings, in its own window
 
-Click the gear in the notch, right-click the notch or click the tray icon. Three tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), **Taskbar**, for the optional taskbar (General, Style, Sections, Apps, Theme, Add widgets and Other screens), and **Ambience** (beta), for the optional desktop weather. Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
+Click the gear in the notch, right-click the notch or click the tray icon. Three tabs: **Notch**, with its on / off switch and every setting in eleven sections (Appearance, Theme, Mascot, Panels, Features, Live & status, Alerts, Location, Privacy, Shortcuts, General), **Taskbar**, for the optional taskbar (General, Style, Sections, Apps, Theme, Add widgets and Other screens), and **Ambience**, for the optional desktop weather. Drag your panels into the order you like in **Panels**, and set your place once in **Location**.
 
 <img src="docs/images/settings.png" alt="Settings window">
 

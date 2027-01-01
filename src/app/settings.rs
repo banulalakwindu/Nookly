@@ -1573,9 +1573,7 @@ impl App {
             ui.fill_rr(seg, 18.0, col::BTN);
             // Each tab as wide as what's in it, with the same room around.
             let names = ["Notch", "Taskbar", "Ambience"];
-            // Ambience is new: a small Beta tag beside its name.
-            let badge = beta_width(&mut ui) + 5.0;
-            let wide: Vec<f32> = names.iter().enumerate().map(|(k, n)| 18.0 + 7.0 + ui.measure(n, 12.5, Weight::Semi) + 1.0 + if k == 2 { badge } else { 0.0 }).collect();
+            let wide: Vec<f32> = names.iter().map(|n| 18.0 + 7.0 + ui.measure(n, 12.5, Weight::Semi) + 1.0).collect();
             let mut cells = seg.inset(3.0);
             let spare = (cells.w - 8.0 - wide.iter().sum::<f32>()) / 3.0;
             if let Some(v) = tight.as_mut().filter(|_| spare < 20.0) {
@@ -1594,9 +1592,6 @@ impl App {
                 let mut r = cell.centered(wide[k], cell.h);
                 mini_screen(&mut ui, r.cut_left(18.0, 7.0).centered(18.0, 13.0), k as u8, if sel { accent } else { fg });
                 ui.text(name, r.cut_left(lw + 1.0, 5.0), 12.5, fg, Weight::Semi, Align::Left);
-                if k == 2 {
-                    beta_tag(&mut ui, r.x, r.cy());
-                }
                 if k == 0 && !sel && waiting.is_some() {
                     ui.circle(cell.r() - 9.0, cell.y + 9.0, 3.0, col::GREEN);
                 }
@@ -2966,25 +2961,12 @@ fn amb_on(st: &Settings, key: &str) -> bool {
     crate::barcfg::flag(st, key, default)
 }
 
-/// The "Beta" tag's width, and the tag itself (its left edge at x,
-/// centred on cy): Ambience is new, and still settling in.
-fn beta_width(ui: &mut Ui) -> f32 {
-    ui.measure("Beta", 9.5, Weight::Semi) + 12.0
-}
-fn beta_tag(ui: &mut Ui, x: f32, cy: f32) {
-    let r = Rect::new(x, cy - 8.0, beta_width(ui), 16.0);
-    ui.fill_rr(r, 8.0, col::ACCENT.with_a(0.18));
-    ui.text("Beta", r, 9.5, col::ACCENT, Weight::Semi, Align::Center);
-}
-
 /// The Ambience tab once the add-on is installed.
 fn draw_ambience_tab(ui: &mut Ui, tight: &mut Tight, body: Rect, st: &Settings, on: bool) {
     let accent = col::ACCENT;
     let mut c = body;
     let title = c.cut_top(26.0, 0.0);
     ui.text("Ambience", title, 19.0, col::TEXT, Weight::Semi, Align::Left);
-    let tw = ui.measure("Ambience", 19.0, Weight::Semi);
-    beta_tag(ui, title.x + tw + 8.0, title.cy());
     let subr = c.cut_top(18.0, 14.0);
     if on {
         let sub = "Weather on your desktop that settles on your windows' edges";

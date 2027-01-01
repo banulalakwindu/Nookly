@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nookly Ambience: weather that settles on your windows</title>
-<meta name="description" content="Nookly Ambience (beta) lets snow, rain, petals, leaves or sand fall over your Windows desktop and settle on the edges of your windows. Free, and included with Nookly.">
+<meta name="description" content="Nookly Ambience lets snow, rain, petals, leaves or sand fall over your Windows desktop and settle on the edges of your windows. Free, and included with Nookly.">
 <meta property="og:title" content="Nookly Ambience: weather that settles on your windows">
-<meta property="og:description" content="Snow piles up on your windows, rain runs down their sides, petals and leaves come to rest. Free, and included with Nookly (beta).">
+<meta property="og:description" content="Snow piles up on your windows, rain runs down their sides, petals and leaves come to rest. Free, and included with Nookly.">
 <meta property="og:image" content="https://banulalakwindu.github.io/Nookly/images/logo.png">
 <meta property="og:url" content="https://banulalakwindu.github.io/Nookly/ambience.html">
 <meta name="twitter:card" content="summary_large_image">
@@ -18,8 +18,6 @@
 <style>
   .hero { padding-bottom: 20px; }
   .hero.am { padding-top: 72px; }
-  .beta { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .02em; color: #ff9f0a; background: rgba(255,159,10,.16); vertical-align: middle; }
-  h1 .beta { font-size: 16px; padding: 4px 12px; vertical-align: super; }
 
   /* The live demo: a small desktop with windows to drag. */
   @property --s1 { syntax: "<color>"; inherits: false; initial-value: rgba(92,140,225,.55); }
@@ -122,7 +120,7 @@
       <a class="hide-sm" href="taskbar.html">Taskbar</a>
       <a href="ambience.html" aria-current="page" style="color:var(--text)">Ambience</a>
       <a class="hide-sm" href="#features">Features</a>
-      <a class="hide-sm" href="https://github.com/banulalakwindu/Nookly/blob/main/docs/USER_GUIDE.md#nookly-ambience-optional-beta">Guide</a>
+      <a class="hide-sm" href="https://github.com/banulalakwindu/Nookly/blob/main/docs/USER_GUIDE.md#nookly-ambience-optional">Guide</a>
       <a class="hide-sm" href="https://github.com/banulalakwindu/Nookly">GitHub</a>
       <a class="btn store small" href="https://apps.microsoft.com/detail/9P2F8T5G3KW2" aria-label="Get Nookly from the Microsoft Store" title="Microsoft Store"><svg class="ms" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7V5.2C8 4 9 3 10.2 3h3.6C15 3 16 4 16 5.2V7" fill="none" stroke="#0078d4" stroke-width="1.8"/><path d="M2.5 7h19v11.2a2.8 2.8 0 0 1-2.8 2.8H5.3a2.8 2.8 0 0 1-2.8-2.8z" fill="#0a5ea8"/><path d="M7.6 9.6h4v4h-4z" fill="#f25022"/><path d="M12.4 9.6h4v4h-4z" fill="#7fba00"/><path d="M7.6 14.4h4v4h-4z" fill="#00a4ef"/><path d="M12.4 14.4h4v4h-4z" fill="#ffb900"/></svg><span>Microsoft Store</span></a>
       <a class="btn primary small" href="https://github.com/banulalakwindu/Nookly/releases/latest" data-dl aria-label="Download the Nookly installer" title="Direct download"><svg class="dl" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"/></svg><span>Download</span></a>
@@ -132,7 +130,7 @@
 
 <header class="hero am">
   <div class="wrap">
-    <div class="eyebrow">Nookly Ambience · included with Nookly <span class="beta">Beta</span></div>
+    <div class="eyebrow">Nookly Ambience · included with Nookly</div>
     <h1>Weather that knows<br><span class="grad">where your windows are</span></h1>
     <p class="lead">Snow piles up on the top edges of your windows, rain splashes and runs down their sides, petals and leaves come to rest on them, and sand drifts in the wind. It never takes a click, and it's only on your PC if you want it.</p>
     <div class="cta">
@@ -220,7 +218,6 @@
   <div class="wrap">
     <div class="center"><h2>Good to know</h2><p class="sub">&nbsp;</p></div>
     <div class="faq">
-      <details><summary>Why "beta"?</summary><p>It works, and it's still being tuned: how things fall and settle, and how little power it takes. Tell us what you'd like on <a href="https://github.com/banulalakwindu/Nookly/issues">GitHub</a>.</p></details>
       <details><summary>Does it get in the way of my clicks?</summary><p>Never. It's drawn in a window that every click passes through. Your pointer is only read (where it is, whether its button is down), never hooked, so your apps get every click as usual. You can switch the pointer's effect off too.</p></details>
       <details><summary>What does it cost my PC?</summary><p>A little CPU while things fall (about 1% of a 12-thread PC for heavy snow on two screens at 60 fps). Like a moving wallpaper, it keeps your graphics chip a little busier while things are moving, and draws nothing once everything has settled. It rests while a game, video or presentation fills the screen, and on battery if you like; Light and 30 fps keep it lowest.</p></details>
       <details><summary>Is it private?</summary><p>Yes. It knows where your windows and taskbars are (their edges, never what's in them) and, if you let it, where your pointer is. Nothing is stored or sent anywhere, and it never looks at your screen. <a href="https://github.com/banulalakwindu/Nookly/blob/main/PRIVACY.md">Read the privacy policy</a>.</p></details>

@@ -2,6 +2,11 @@
 
 Versions 0.1.x below were released before the Nookly name.
 
+## Next
+
+- **Nookly Ambience is out of beta**: it's much lighter since 1.1.0, and petals and leaves keep falling.
+- **Fixed**: quitting Nookly could end with an error that only Windows saw, after Liquid Glass and one of the new styles had both been in use.
+
 ## 1.1.0: New shapes, and everything in one download
 
 **One download**

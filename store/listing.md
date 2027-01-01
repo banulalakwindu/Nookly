@@ -26,7 +26,7 @@ Two extras are included, and both are off until you switch them on in Settings:
 
 Nookly Taskbar shows a taskbar in the notch's shape and theme, or in one of four other styles, with live widgets, in place of Windows' own. Switch it off, or close Nookly, and the Windows taskbar comes back as it was.
 
-Nookly Ambience (beta) lets snow, rain, petals, leaves or sand drift over your desktop and settle on the edges of your windows. It never takes a click.
+Nookly Ambience lets snow, rain, petals, leaves or sand drift over your desktop and settle on the edges of your windows. It never takes a click.
 
 Nookly is light: a small download, about 30 MB of memory in everyday use and next to no CPU while it rests.
 
@@ -42,7 +42,7 @@ Version 1.1.0
 
 - Three new notch styles: Floating, Islands and Bare. In Islands, each thing that runs has an island of its own; rest on one and its card opens.
 - Nookly Taskbar has four new styles: Islands, Floating, Classic and Bare, on any edge of the screen. Arrange it in sections of your own, and take its colours from your wallpaper.
-- Nookly Ambience (beta) is much lighter, falls more like the real thing, and petals and leaves never stop falling.
+- Nookly Ambience is much lighter, falls more like the real thing, and petals and leaves never stop falling.
 - Nookly tells you once when a new version is in the Store, and you can install it from Settings > General.
 - The Settings window can be minimized, and wears Liquid Glass with that theme.
 - Fixed: with Liquid Glass, some screen recorders refused to start.
@@ -60,7 +60,7 @@ Version 1.1.0
 - Live widgets on the closed notch
 - Ten themes, Liquid Glass included, and your own
 - Optional taskbar with live widgets
-- Optional snow, rain, petals, leaves and sand (beta)
+- Optional snow, rain, petals, leaves and sand
 
 ## Search terms (seven at most)
 
@@ -82,7 +82,7 @@ no marketing text in them.
 | 7-themes.png | Ten themes, or your own colours |
 | 8-taskbar-styles.png | The optional taskbar, in five styles |
 | 9-settings.png | Every setting in one place |
-| 10-ambience.png | Optional Ambience (beta): snow, rain, petals, leaves or sand that settle on your windows |
+| 10-ambience.png | Optional Ambience: snow, rain, petals, leaves or sand that settle on your windows |
 
 ## Logos (store/logos, drawn by store/logos.py)
 
