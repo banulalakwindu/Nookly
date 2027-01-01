@@ -38,15 +38,12 @@ Free and open source (MIT License).
 
 ## What's new in this version (1,500 characters at most)
 
-Version 1.1.0
+Version 1.1.1
 
-- Three new notch styles: Floating, Islands and Bare. In Islands, each thing that runs has an island of its own; rest on one and its card opens.
-- Nookly Taskbar has four new styles: Islands, Floating, Classic and Bare, on any edge of the screen. Arrange it in sections of your own, and take its colours from your wallpaper.
-- Nookly Ambience is much lighter, falls more like the real thing, and petals and leaves never stop falling.
-- Nookly tells you once when a new version is in the Store, and you can install it from Settings > General.
-- The Settings window can be minimized, and wears Liquid Glass with that theme.
-- Fixed: with Liquid Glass, some screen recorders refused to start.
-- Over 80% less processor time at rest than 1.0.3 (measured shortly after starting): Nookly sleeps until something is due.
+- Nookly Ambience is out of beta. It's much lighter since 1.1.0, and petals and leaves keep falling.
+- Fixed: Nookly didn't start on a PC without Microsoft's Visual C++ runtime. It needs nothing extra now.
+- Fixed: after the screen had been off, the notch could stand still, its clock too.
+- Fixed: quitting Nookly could end with an error that only Windows saw.
 
 ## Features
 

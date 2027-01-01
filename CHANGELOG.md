@@ -2,7 +2,7 @@
 
 Versions 0.1.x below were released before the Nookly name.
 
-## Next
+## 1.1.1: Ambience out of beta, and fixes
 
 - **Nookly Ambience is out of beta**: it's much lighter since 1.1.0, and petals and leaves keep falling.
 - **Fixed**: Nookly didn't start on a PC without Microsoft's Visual C++ runtime ("VCRUNTIME140.dll was not found"). It needs nothing extra now.
