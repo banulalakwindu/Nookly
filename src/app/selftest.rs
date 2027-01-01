@@ -2633,6 +2633,15 @@ pub fn selftest() -> String {
                     break;
                 }
             }
+            // The display goes off and on while the notch is in the middle of
+            // something (as it is now): heard all the same.
+            let tell = |state: u8| {
+                let p = windows::Win32::System::Power::POWERBROADCAST_SETTING { PowerSetting: windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DataLength: 1, Data: [state] };
+                unsafe { SendMessageW(a.hwnd, WM_POWERBROADCAST, Some(WPARAM(PBT_POWERSETTINGCHANGE as usize)), Some(LPARAM(&p as *const _ as isize))) };
+                crate::watch::screen_off()
+            };
+            let (mid, off, on) = (with_app(|_| ()).is_none(), tell(0), tell(1));
+            out += &format!("{:<4} the display going off and on is heard in the middle of something else (busy {mid}, off {off}, still off {on})\n", if mid && off && !on { "OK" } else { "FAIL" });
             let aumid = HSTRING::from(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe");
             // (Three, at different moments: each within about a second.)
             crate::watch::set_away(crate::watch::SCREEN_OFF | crate::watch::LOCKED, false);
@@ -4940,7 +4949,7 @@ impl App {
             }
             // The display goes off or on; a countdown starts.
             4 | 5 => {
-                self.screen_off = what == 4;
+                crate::watch::set_away(crate::watch::SCREEN_OFF, what == 4);
                 self.tick();
             }
             6 => {

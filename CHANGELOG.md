@@ -6,6 +6,7 @@ Versions 0.1.x below were released before the Nookly name.
 
 - **Nookly Ambience is out of beta**: it's much lighter since 1.1.0, and petals and leaves keep falling.
 - **Fixed**: Nookly didn't start on a PC without Microsoft's Visual C++ runtime ("VCRUNTIME140.dll was not found"). It needs nothing extra now.
+- **Fixed**: after the screen had been off, the notch could stand still, its clock too, until the screen went off again.
 - **Fixed**: quitting Nookly could end with an error that only Windows saw, after Liquid Glass and one of the new styles had both been in use.
 
 ## 1.1.0: New shapes, and everything in one download

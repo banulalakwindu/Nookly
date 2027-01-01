@@ -333,8 +333,6 @@ pub struct App {
     trims: usize,
     /// How many times in a row something was due at once.
     hurried: u32,
-    /// The display is off: nothing is drawn.
-    screen_off: bool,
     /// The taskbar mascot waits for the pointer to move again.
     pet_still: bool,
     looking: bool,
@@ -735,7 +733,6 @@ impl App {
                 trim_at: when::NEVER,
                 trims: 0,
                 hurried: 0,
-                screen_off: false,
                 pet_still: false,
                 looking: false,
                 poll_ptr: (0, 0),
@@ -1243,7 +1240,7 @@ impl App {
 
     /// Nobody can see the notch.
     fn unseen(&self) -> bool {
-        self.hidden || self.screen_off
+        self.hidden || crate::watch::screen_off()
     }
 
     /// Sleep until the earliest thing that's due: the clock's next minute, a
@@ -1292,7 +1289,7 @@ impl App {
             due.extend(self.widget_seen.values().filter(|v| t - v.1 < 3.0).map(|v| at(v.1 + 3.0)));
         }
         // ...and the taskbar's widgets.
-        let out = !self.screen_off && self.bar_out && bar_window().is_some();
+        let out = !crate::watch::screen_off() && self.bar_out && bar_window().is_some();
         let on_bar: Vec<crate::barcfg::Placed> =
             if out { crate::barcfg::placed(&self.settings).into_iter().enumerate().filter(|(k, _)| *k >= 64 || self.bar_seen & (1 << k) != 0).map(|(_, p)| p).collect() } else { Vec::new() };
         for p in &on_bar {
@@ -1446,17 +1443,10 @@ impl App {
     /// The display went off or on, the charger or battery changed, or the PC
     /// woke up.
     fn on_power(&mut self, wp: WPARAM, lp: LPARAM) {
-        use windows::Win32::System::Power::POWERBROADCAST_SETTING;
-        use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
-        if wp.0 as u32 == PBT_POWERSETTINGCHANGE {
-            let Some(p) = (unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() }) else { return };
-            if p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
-                self.screen_off = p.Data[0] == 0;
-                crate::watch::set_away(crate::watch::SCREEN_OFF, self.screen_off);
-                crate::modules::notifs::look();
-                self.sync_glass_probe();
-                self.follow_pointer();
-            }
+        if crate::watch::display(wp, lp) {
+            crate::modules::notifs::look();
+            self.sync_glass_probe();
+            self.follow_pointer();
         }
         self.tick();
     }
@@ -3333,7 +3323,7 @@ impl App {
         // Hidden (a game or a video fills the screen, the notch is off):
         // nothing to draw until it's back.
         // (With only the display off, a reminder still comes and chimes.)
-        let quiet = self.hidden || self.screen_off && self.toast.is_none() && self.queue.is_empty();
+        let quiet = self.hidden || crate::watch::screen_off() && self.toast.is_none() && self.queue.is_empty();
         if quiet && self.mode() != Mode::Expanded && !crate::modules::agents::ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
             self.set_frame_timer(0);
             return;
@@ -6227,11 +6217,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
+    // The display going off or on (or the PC locked) is told once, and can come in the middle of
+    // something else. (Missed when it came on, the notch stood still, its
+    // clock too, until the display had been off again.)
+    let told = msg == WM_POWERBROADCAST && crate::watch::display(wp, lp) || msg == WM_WTSSESSION_CHANGE && crate::watch::session(wp.0);
     let res = with_app(|a| {
         let r = a.handle(msg, wp, lp);
         a.after_message();
         (r, std::mem::take(&mut a.deferred))
     });
+    if told && res.is_none() {
+        // (The rest of it after that.)
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
     if let Some((r, deferred)) = res {
         run_deferred(deferred);
         run_open_later();

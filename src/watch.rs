@@ -15,7 +15,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
+use windows::Win32::UI::WindowsAndMessaging::{PBT_POWERSETTINGCHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
 
 /// Wakes a thread that sleeps in `wait`.
 pub struct Bell(isize);
@@ -97,6 +97,28 @@ pub const LOCKED: u8 = 2;
 /// Remember that the screen went off (or was locked), or is back.
 pub fn set_away(what: u8, on: bool) {
     if on { AWAY.fetch_or(what, Ordering::Relaxed) } else { AWAY.fetch_and(!what, Ordering::Relaxed) };
+}
+
+/// The display is off.
+pub fn screen_off() -> bool {
+    AWAY.load(Ordering::Relaxed) & SCREEN_OFF != 0
+}
+
+/// WM_POWERBROADCAST: remember it when it says that the display went off or
+/// on. True: it did. (Said once, and never again: call this before anything
+/// that could turn the message away.)
+pub fn display(wp: WPARAM, lp: LPARAM) -> bool {
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    if wp.0 as u32 != PBT_POWERSETTINGCHANGE {
+        return false;
+    }
+    let Some(p) = (unsafe { (lp.0 as *const POWERBROADCAST_SETTING).as_ref() }) else { return false };
+    let told = p.PowerSetting == GUID_CONSOLE_DISPLAY_STATE;
+    if told {
+        set_away(SCREEN_OFF, p.Data[0] == 0);
+    }
+    told
 }
 
 /// Hear (WM_WTSSESSION_CHANGE, for `session`) when the PC is locked.
